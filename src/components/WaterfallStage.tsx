@@ -268,7 +268,7 @@ export function WaterfallStage({
       {!hiddenUi && (
         <aside className="waterfall-inspector">
           <div className="inspector-title-row">
-            <div><span className="eyebrow">Trifle 舞台</span><h2>画面设置</h2></div>
+            <div><h2>画面设置</h2></div>
             <SegmentedControl size="xs" value={settings.colorMode} onChange={(v) => update((d) => { d.colorMode = v as any })} data={[{ label: '按通道', value: 'channel' }, { label: '按轨道', value: 'track' }]} />
           </div>
           <Accordion multiple defaultValue={['notes', 'keyboard', 'export']} variant="separated" chevronPosition="left" className="inspector-accordion">

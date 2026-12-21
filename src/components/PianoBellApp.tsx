@@ -4,15 +4,11 @@ import { useNavigate } from '@tanstack/react-router'
 import { useStore } from '@tanstack/react-store'
 import { strFromU8 } from 'fflate'
 import {
-  ActionIcon, Alert, Badge, Button, Code, Divider, Drawer, Group, Modal, Paper, Progress,
-  Stack, Text, TextInput, ThemeIcon, Tooltip,
+  Alert, Badge, Button, Code, Divider, Drawer, Group, Modal, Paper, Progress,
+  Stack, Text, TextInput,
 } from '@mantine/core'
 import { notifications } from '@mantine/notifications'
-import {
-  IconAlertCircle, IconChevronRight, IconCloudOff, IconCpu, IconDeviceFloppy,
-  IconFileMusic, IconHelpCircle, IconHome, IconInfoCircle, IconPlayerPlay, IconSettings,
-  IconSparkles, IconUpload, IconWaveSine,
-} from '@tabler/icons-react'
+import { IconAlertCircle, IconInfoCircle } from '@tabler/icons-react'
 import type { AppMode, CleanupOptions, EngravingConfig, ParsedMidi, ProjectRecord } from '../lib/types'
 import { DEFAULT_CLEANUP_OPTIONS, DEFAULT_ENGRAVING_CONFIG } from '../lib/types'
 import { buildProjectRecord, patchStudio, setProgress, studioStore } from '../lib/store'
@@ -61,7 +57,6 @@ export function PianoBellApp({ routeMode }: { routeMode?: AppMode }) {
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [helpOpen, setHelpOpen] = useState(false)
   const [modelSources, setSources] = useState<ModelSources>(() => getDefaultModelSources())
-  const [saving, setSaving] = useState(false)
   const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const recentQuery = useQuery({ queryKey: ['recent-projects'], queryFn: listProjects, staleTime: 0 })
 
@@ -399,39 +394,24 @@ export function PianoBellApp({ routeMode }: { routeMode?: AppMode }) {
 
   return (
     <div className={`piano-app mode-${mode}`} onDragOver={(e) => { if (e.dataTransfer.types.includes('Files')) e.preventDefault() }}>
-      <header className="app-topbar">
-        <button className="brand" onClick={() => navigate({ to: '/' })} aria-label="Piano Bell 首页"><span className="brand-mark"><IconWaveSine size={18} /></span><span><strong>Piano Bell</strong><small>端侧钢琴工作台</small></span></button>
-        <button className="project-crumb" onClick={() => navigateMode('input')} title="回到输入">
-          <span>{state.projectName || '新项目'}</span>{state.sourceKind && <Badge size="xs" variant="light" color="gray">{state.sourceKind.toUpperCase()}</Badge>}
-        </button>
-        <nav className="mode-nav" aria-label="工作阶段">
-          {tabs.map((tab, i) => <button key={tab.mode} className={`${mode === tab.mode ? 'active' : ''}`} disabled={tab.disabled || (state.busy && mode !== tab.mode)} onClick={() => navigateMode(tab.mode)}><span>{String(i + 1).padStart(2, '0')}</span>{tab.label}</button>)}
-        </nav>
-        <div className="topbar-actions">
-          <Tooltip label={state.gpu.label}><Badge className="gpu-badge" variant="light" color={state.gpu.supported ? 'teal' : state.gpu.checked ? 'felt' : 'gray'} leftSection={<IconCpu size={12} />}>{state.gpu.checked ? (state.gpu.supported ? 'WebGPU 就绪' : '无 WebGPU') : '检测中'}</Badge></Tooltip>
-          {state.projectId && <Tooltip label="保存到本机项目库"><ActionIcon variant="subtle" color="dark" loading={saving} onClick={async () => { setSaving(true); await saveNow(false); setSaving(false) }}><IconDeviceFloppy size={18} /></ActionIcon></Tooltip>}
-          <Tooltip label="模型与设备设置"><ActionIcon variant="subtle" color="dark" onClick={() => setSettingsOpen(true)}><IconSettings size={18} /></ActionIcon></Tooltip>
-          <Tooltip label="使用说明与许可"><ActionIcon variant="subtle" color="dark" onClick={() => setHelpOpen(true)}><IconHelpCircle size={18} /></ActionIcon></Tooltip>
-        </div>
-      </header>
-
+      <nav className="floating-mode-nav" aria-label="工作阶段">
+        {tabs.map((tab) => (
+          <button
+            type="button"
+            key={tab.mode}
+            className={mode === tab.mode ? 'active' : ''}
+            aria-current={mode === tab.mode ? 'page' : undefined}
+            disabled={tab.disabled || (state.busy && mode !== tab.mode)}
+            onClick={() => navigateMode(tab.mode)}
+          >
+            {tab.label}
+          </button>
+        ))}
+      </nav>
       <div className="app-body">
-        <aside className="workflow-rail">
-          <div className="rail-head"><span className="eyebrow">工作流程</span><strong>{state.projectName || '等待输入'}</strong></div>
-          <div className="rail-steps">
-            {tabs.map((tab, i) => <button key={tab.mode} className={`rail-step ${mode === tab.mode ? 'active' : ''} ${tab.disabled ? 'disabled' : ''}`} disabled={tab.disabled || (state.busy && mode !== tab.mode)} onClick={() => navigateMode(tab.mode)}>
-              <span className="rail-step-icon">{i === 0 ? <IconUpload size={15} /> : i === 1 ? <IconWaveSine size={15} /> : i === 2 ? <IconSparkles size={15} /> : i === 3 ? <IconFileMusic size={15} /> : <IconPlayerPlay size={15} />}</span>
-              <span><strong>{tab.label}</strong><small>{i === 0 ? '文件与项目库' : i === 1 ? 'Transkun → MIDI' : i === 2 ? '清理与 DuET' : i === 3 ? 'MusicXML / 导出' : 'Trifle 瀑布流'}</small></span>
-              {mode === tab.mode && <IconChevronRight size={15} />}
-            </button>)}
-          </div>
-          <div className="rail-note"><ThemeIcon size={28} radius="xl" variant="light" color="teal"><IconCloudOff size={15} /></ThemeIcon><div><strong>数据不出端</strong><span>音频、视频、MIDI 与项目文件不经过 Cloudflare；模型只从外部源按需下载。</span></div></div>
-          {state.projectId && <Button mt="auto" variant="subtle" color="gray" size="xs" leftSection={<IconHome size={14} />} onClick={resetToNew}>新建项目</Button>}
-        </aside>
-
         <main className="app-main">
           {state.error && mode !== 'transcribe' && <Alert className="global-alert" color="red" icon={<IconAlertCircle size={18} />} title="当前任务没有完成" withCloseButton onClose={() => patchStudio({ error: null })}><Text size="sm">{state.error}</Text></Alert>}
-          {mode === 'input' && <InputStage gpu={state.gpu} dragging={dragging} onDragState={setDragging} onFile={handleFile} recent={state.recentProjects} onOpenProject={openProject} onDeleteProject={removeProject} onDemo={handleDemo} onOpenSettings={() => setSettingsOpen(true)} onImportProject={importProjectBundle} />}
+          {mode === 'input' && <InputStage gpu={state.gpu} dragging={dragging} onDragState={setDragging} onFile={handleFile} recent={state.recentProjects} onOpenProject={openProject} onDeleteProject={removeProject} onDemo={handleDemo} onOpenSettings={() => setSettingsOpen(true)} onOpenHelp={() => setHelpOpen(true)} onImportProject={importProjectBundle} />}
           {mode === 'transcribe' && <TranscribeStage busy={state.busy} progress={state.progress} waveform={state.waveform} performance={state.performanceMidi} hasTranskun={!!state.transkunResult || !!state.performanceMidi} onRetryDuet={() => runDuet(undefined, state.sourceKind === 'midi' ? 0.4 : 0.5)} error={state.error} />}
           {mode === 'review' && <ReviewStage raw={state.performanceMidi} playback={state.playbackMidi} cleaned={state.cleanedResult} cleanup={state.cleanupOptions} engraving={state.engravingConfig} duet={state.duetArtifacts} busy={state.busy} onCleanupChange={handleCleanupChange} onEngravingChange={handleEngravingChange} onRunDuet={() => runDuet(undefined, 0.1)} onReengrave={handleReengrave} onOpenScore={() => navigateMode('score')} />}
           {mode === 'score' && <ScoreStage duet={state.duetArtifacts} song={state.playbackMidi} sourceUrl={state.sourceUrl} sourceKind={state.sourceKind} projectName={state.projectName} scoreSettings={state.visualSettings.score} onScoreSettingsChange={handleScoreSettingsChange} onExportMusicXML={exportMusicXML} onExportScoreMidi={exportScoreMidi} onExportReview={exportReview} onExportProject={exportProject} onOpenPerform={() => navigateMode('perform')} onSaveProject={() => saveNow(false)} />}
@@ -442,7 +422,7 @@ export function PianoBellApp({ routeMode }: { routeMode?: AppMode }) {
       <Drawer opened={settingsOpen} onClose={() => setSettingsOpen(false)} position="right" size="md" title="模型、设备与本地数据" overlayProps={{ backgroundOpacity: 0.35, blur: 2 }}>
         <Stack gap="lg">
           <Paper radius="md" p="md" className="drawer-card">
-            <Group justify="space-between" mb="sm"><div><span className="eyebrow">WebGPU</span><strong>当前设备</strong></div><Badge color={state.gpu.supported ? 'teal' : 'felt'} variant="light">{state.gpu.supported ? '可用' : '不可用'}</Badge></Group>
+            <Group justify="space-between" mb="sm"><div><strong>当前设备</strong></div><Badge color={state.gpu.supported ? 'teal' : 'felt'} variant="light">{state.gpu.supported ? '可用' : '不可用'}</Badge></Group>
             <Text size="sm" c="dimmed">{state.gpu.label}</Text>
             <Text size="xs" c="dimmed" mt="xs">完整体验要求桌面 Chrome / Edge 与 WebGPU。Transkun 可在失败时回退 WASM；DuET FP32 需要 WebGPU 才能实用。</Text>
           </Paper>
@@ -458,11 +438,11 @@ export function PianoBellApp({ routeMode }: { routeMode?: AppMode }) {
 
       <Modal opened={helpOpen} onClose={() => setHelpOpen(false)} size="lg" title="Piano Bell 使用说明" centered>
         <Stack gap="md" className="help-copy">
-          <div><span className="eyebrow">工作流</span><h3>输入 → 转写 → 整理 → 乐谱 → 演奏</h3><p>音频/视频先由 MediaBunny + WebCodecs 在端侧提取 44.1 kHz 单声道 PCM，再由 Transkun 2.0.1 转成原始演奏 MIDI。MIDI 输入直接进入这条流水线。</p></div>
+          <div><h3>输入 → 转写 → 整理 → 乐谱 → 演奏</h3><p>音频/视频先由 MediaBunny + WebCodecs 在端侧提取 44.1 kHz 单声道 PCM，再由 Transkun 2.0.1 转成原始演奏 MIDI。MIDI 输入直接进入这条流水线。</p></div>
           <Alert color="teal" variant="light" icon={<IconInfoCircle size={17} />}><Text size="sm"><strong>清理边界：</strong>DuET 永远读取 Transkun / 导入的原始 MIDI。piano-midi-cleanup 风格清理默认关闭，开启后只生成用于瀑布流和“保存当前演奏 MIDI”的第二份文件，不会改变 DuET 的输入或 MusicXML。</Text></Alert>
-          <div><span className="eyebrow">DuET</span><h3>原始 FP32 精度</h3><p>编码器与单步解码器由官方 DuET epoch83 权重导出为 ONNX，保持 FP32；编码器处理 8 秒历史 + 32 秒窗口，解码器逐音约束预测，再把原始记录交给 Pyodide 中运行的 DuET 1.3.2 原版 Python 可读化引擎。</p></div>
-          <div><span className="eyebrow">Trifle 舞台</span><h3>舞台、效果与导出</h3><p>舞台按 Trifle 的参数体系提供音符、键盘、接触线、发光、粒子、背景、曲谱同步、音频偏移、Web MIDI 与逐帧视频导出。视频导出使用同一个渲染器与 WebCodecs；H.265/4K/60 实际可用性由设备编码器决定，不支持时会明确报错。</p></div>
-          <div><span className="eyebrow">常见问题</span><h3>为什么第一次很慢？</h3><p>Transkun 约 57 MB，DuET FP32 包约 436 MB；下载后浏览器会复用 Worker 会话缓存。DuET 的 8 层双流 Transformer 主要计算在 WebGPU 上，短曲子会明显快于整首流行曲。</p></div>
+          <div><h3>原始 FP32 精度</h3><p>编码器与单步解码器由官方 DuET epoch83 权重导出为 ONNX，保持 FP32；编码器处理 8 秒历史 + 32 秒窗口，解码器逐音约束预测，再把原始记录交给 Pyodide 中运行的 DuET 1.3.2 原版 Python 可读化引擎。</p></div>
+          <div><h3>舞台、效果与导出</h3><p>舞台按 Trifle 的参数体系提供音符、键盘、接触线、发光、粒子、背景、曲谱同步、音频偏移、Web MIDI 与逐帧视频导出。视频导出使用同一个渲染器与 WebCodecs；H.265/4K/60 实际可用性由设备编码器决定，不支持时会明确报错。</p></div>
+          <div><h3>为什么第一次很慢？</h3><p>Transkun 约 57 MB，DuET FP32 包约 436 MB；下载后浏览器会复用 Worker 会话缓存。DuET 的 8 层双流 Transformer 主要计算在 WebGPU 上，短曲子会明显快于整首流行曲。</p></div>
           <Divider />
           <Text size="xs" c="dimmed">Piano Bell 是本地优先实验性工作台。请自行确认输入音频、视频和乐谱的版权；模型许可证与第三方声明见仓库 <Code>THIRD_PARTY_NOTICES.md</Code>。</Text>
         </Stack>
