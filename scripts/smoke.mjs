@@ -14,16 +14,28 @@ console.log('h1:', await page.locator('h1').first().textContent())
 console.log('webgpu:', await page.evaluate(async () => ({ hasGpu: !!navigator.gpu, adapter: !!(navigator.gpu && await navigator.gpu.requestAdapter()), isolated: crossOriginIsolated })))
 const shell = await page.evaluate(() => {
   const nav = document.querySelector('.floating-mode-nav')
+  const dock = document.querySelector('.floating-utility-dock')
+  const navRect = nav?.getBoundingClientRect()
+  const dockRect = dock?.getBoundingClientRect()
   return {
     topbar: !!document.querySelector('.app-topbar'),
     sidebar: !!document.querySelector('.workflow-rail'),
     navPosition: nav ? getComputedStyle(nav).position : null,
-    modes: [...document.querySelectorAll('.floating-mode-nav button')].map((button) => button.textContent?.trim()),
+    dockPosition: dock ? getComputedStyle(dock).position : null,
+    navRight: navRect ? Math.round(navRect.right) : 0,
+    dockLeft: dockRect ? Math.round(dockRect.left) : 0,
+    dockRightGap: dockRect ? Math.round(window.innerWidth - dockRect.right) : 999,
+    modes: [...document.querySelectorAll('.floating-mode-tabs button')].map((button) => button.textContent?.trim()),
+    tools: [...document.querySelectorAll('.floating-nav-tool')].map((button) => button.textContent?.trim()),
+    capabilityStrip: !!document.querySelector('.capability-strip'),
   }
 })
 console.log('shell:', shell)
 if (shell.topbar || shell.sidebar) throw new Error('Legacy topbar or workflow sidebar is still rendered')
 if (shell.navPosition !== 'fixed' || shell.modes.join(',') !== '输入,转写,整理,乐谱,演奏') throw new Error('Floating stage navigation is incomplete')
+if (shell.tools.join(',') !== '模型源设置,使用说明') throw new Error('Global tools are missing from the top-right dock')
+if (shell.dockPosition !== 'fixed' || shell.dockRightGap > 24 || shell.dockLeft <= shell.navRight) throw new Error('Global tools should sit at the top-right without overlapping the stage nav')
+if (shell.capabilityStrip) throw new Error('Legacy capability strip should be removed')
 const shot = path.join(os.tmpdir(), 'piano-bell-smoke-home.png')
 await page.screenshot({ path: shot, fullPage: true })
 console.log('screenshot:', shot)

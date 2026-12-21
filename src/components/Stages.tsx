@@ -4,9 +4,9 @@ import {
   SegmentedControl, Slider, Stack, Switch, Text, ThemeIcon, Tooltip,
 } from '@mantine/core'
 import {
-  IconAlertCircle, IconArrowRight, IconCheck, IconCloudOff, IconCpu, IconDeviceFloppy, IconDownload, IconFileMusic,
-  IconFileUpload, IconGauge, IconHelpCircle, IconHistory, IconInfoCircle, IconPlayerPause,
-  IconPlayerPlay, IconPlayerStop, IconRefresh, IconSettings, IconSparkles, IconTrash, IconWaveSine,
+  IconAlertCircle, IconArrowRight, IconCheck, IconDeviceFloppy, IconDownload, IconFileMusic,
+  IconFileUpload, IconHistory, IconInfoCircle, IconPlayerPause,
+  IconPlayerPlay, IconPlayerStop, IconRefresh, IconSparkles, IconTrash, IconWaveSine,
 } from '@tabler/icons-react'
 import type { CleanupOptions, DuetArtifacts, EngravingConfig, ParsedMidi, ProjectRecord } from '../lib/types'
 import type { CleanedResult } from '../lib/types'
@@ -23,8 +23,7 @@ function formatDuration(seconds: number): string {
   return `${m}:${String(s).padStart(2, '0')}`
 }
 
-export function InputStage({ gpu, dragging, onDragState, onFile, recent, onOpenProject, onDeleteProject, onDemo, onOpenSettings, onOpenHelp, onImportProject }: {
-  gpu: { checked: boolean; supported: boolean; label: string }
+export function InputStage({ dragging, onDragState, onFile, recent, onOpenProject, onDeleteProject, onDemo, onImportProject }: {
   dragging: boolean
   onDragState: (dragging: boolean) => void
   onFile: (file: File) => void
@@ -32,8 +31,6 @@ export function InputStage({ gpu, dragging, onDragState, onFile, recent, onOpenP
   onOpenProject: (project: ProjectRecord) => void
   onDeleteProject: (id: string) => void
   onDemo: () => void
-  onOpenSettings: () => void
-  onOpenHelp: () => void
   onImportProject: (file: File) => void
 }) {
   const inputRef = useRef<HTMLInputElement>(null)
@@ -69,13 +66,6 @@ export function InputStage({ gpu, dragging, onDragState, onFile, recent, onOpenP
               <span>WAV / MP3 / FLAC / M4A / MP4 / MOV / WebM / MID</span>
             </div>
           </div>
-        </section>
-
-        <section className="capability-strip">
-          <div className="cap-item"><ThemeIcon variant="light" color={gpu.supported ? 'teal' : 'felt'} radius="xl"><IconCpu size={18} /></ThemeIcon><div><strong>{gpu.checked ? (gpu.supported ? 'WebGPU 就绪' : 'WebGPU 不可用') : '正在检测 WebGPU'}</strong><span>{gpu.label}</span></div></div>
-          <div className="cap-item"><ThemeIcon variant="light" color="brass" radius="xl"><IconGauge size={18} /></ThemeIcon><div><strong>DuET FP32</strong></div></div>
-          <div className="cap-item"><ThemeIcon variant="light" color="dark" radius="xl"><IconCloudOff size={18} /></ThemeIcon><div><strong>本地项目库</strong></div></div>
-          <Group gap={2} ml="auto"><Button variant="subtle" color="dark" size="xs" leftSection={<IconSettings size={15} />} onClick={onOpenSettings}>模型源设置</Button><Button variant="subtle" color="dark" size="xs" leftSection={<IconHelpCircle size={15} />} onClick={onOpenHelp}>使用说明</Button></Group>
         </section>
 
         <section className="library-section">

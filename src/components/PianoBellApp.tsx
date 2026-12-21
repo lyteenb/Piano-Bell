@@ -8,7 +8,7 @@ import {
   Stack, Text, TextInput,
 } from '@mantine/core'
 import { notifications } from '@mantine/notifications'
-import { IconAlertCircle } from '@tabler/icons-react'
+import { IconAlertCircle, IconHelpCircle, IconSettings } from '@tabler/icons-react'
 import type { AppMode, CleanupOptions, EngravingConfig, ParsedMidi, ProjectRecord } from '../lib/types'
 import { DEFAULT_CLEANUP_OPTIONS, DEFAULT_ENGRAVING_CONFIG } from '../lib/types'
 import { buildProjectRecord, patchStudio, setProgress, studioStore } from '../lib/store'
@@ -402,23 +402,33 @@ export function PianoBellApp({ routeMode }: { routeMode?: AppMode }) {
   return (
     <div className={`piano-app mode-${mode}`} onDragOver={(e) => { if (e.dataTransfer.types.includes('Files')) e.preventDefault() }}>
       <nav className="floating-mode-nav" aria-label="工作阶段">
-        {tabs.map((tab) => (
-          <button
-            type="button"
-            key={tab.mode}
-            className={mode === tab.mode ? 'active' : ''}
-            aria-current={mode === tab.mode ? 'page' : undefined}
-            disabled={tab.disabled || (state.busy && mode !== tab.mode)}
-            onClick={() => navigateMode(tab.mode)}
-          >
-            {tab.label}
-          </button>
-        ))}
+        <div className="floating-mode-tabs">
+          {tabs.map((tab) => (
+            <button
+              type="button"
+              key={tab.mode}
+              className={mode === tab.mode ? 'active' : ''}
+              aria-current={mode === tab.mode ? 'page' : undefined}
+              disabled={tab.disabled || (state.busy && mode !== tab.mode)}
+              onClick={() => navigateMode(tab.mode)}
+            >
+              {tab.label}
+            </button>
+          ))}
+        </div>
       </nav>
+      <div className="floating-utility-dock" role="group" aria-label="全局工具">
+        <button type="button" className="floating-nav-tool" title="模型源设置" onClick={() => setSettingsOpen(true)}>
+          <IconSettings size={15} stroke={1.9} /><span>模型源设置</span>
+        </button>
+        <button type="button" className="floating-nav-tool" title="使用说明" onClick={() => setHelpOpen(true)}>
+          <IconHelpCircle size={15} stroke={1.9} /><span>使用说明</span>
+        </button>
+      </div>
       <div className="app-body">
         <main className="app-main">
           {state.error && mode !== 'transcribe' && <Alert className="global-alert" color="red" icon={<IconAlertCircle size={18} />} title="当前任务没有完成" withCloseButton onClose={() => patchStudio({ error: null })}><Text size="sm">{state.error}</Text></Alert>}
-          {mode === 'input' && <InputStage gpu={state.gpu} dragging={dragging} onDragState={setDragging} onFile={handleFile} recent={state.recentProjects} onOpenProject={openProject} onDeleteProject={removeProject} onDemo={handleDemo} onOpenSettings={() => setSettingsOpen(true)} onOpenHelp={() => setHelpOpen(true)} onImportProject={importProjectBundle} />}
+          {mode === 'input' && <InputStage dragging={dragging} onDragState={setDragging} onFile={handleFile} recent={state.recentProjects} onOpenProject={openProject} onDeleteProject={removeProject} onDemo={handleDemo} onImportProject={importProjectBundle} />}
           {mode === 'transcribe' && <TranscribeStage busy={state.busy} progress={state.progress} waveform={state.waveform} performance={state.performanceMidi} hasTranskun={!!state.transkunResult || !!state.performanceMidi} hasDuet={!!state.duetArtifacts} onRetryDuet={() => runDuet(undefined, state.sourceKind === 'midi' ? 0.4 : 0.5)} error={state.error} />}
           {mode === 'review' && <ReviewStage raw={state.performanceMidi} playback={state.playbackMidi} cleaned={state.cleanedResult} cleanup={state.cleanupOptions} engraving={state.engravingConfig} duet={state.duetArtifacts} busy={state.busy} onCleanupChange={handleCleanupChange} onEngravingChange={handleEngravingChange} onRunDuet={() => runDuet(undefined, 0.1)} onReengrave={handleReengrave} onOpenScore={() => navigateMode('score')} />}
           {mode === 'score' && <ScoreStage duet={state.duetArtifacts} song={state.playbackMidi} sourceUrl={state.sourceUrl} sourceKind={state.sourceKind} projectName={state.projectName} scoreSettings={state.visualSettings.score} onScoreSettingsChange={handleScoreSettingsChange} onExportMusicXML={exportMusicXML} onExportScoreMidi={exportScoreMidi} onExportReview={exportReview} onExportProject={exportProject} onOpenPerform={() => navigateMode('perform')} onSaveProject={() => saveNow(false)} />}
