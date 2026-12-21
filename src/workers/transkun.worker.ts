@@ -2,7 +2,7 @@
 import { loadTranskunBuffers, type TranskunBuffers } from '../lib/transkun/buffers'
 import { TranskunHeadsModel, TranskunModel } from '../lib/transkun/onnxModel'
 import { TranskunTranscriber } from '../lib/transkun/transcriber'
-import { fetchWithProgress, withTrailingSlash } from '../lib/modelSource'
+import { fetchRangeFile, fetchWithProgress, RangeNotSupportedError, withTrailingSlash } from '../lib/modelSource'
 import type { TranskunProgress, TranskunResult } from '../lib/types'
 
 declare const self: DedicatedWorkerGlobalScope
@@ -26,13 +26,29 @@ async function loadEngine(
   emit({ stage: 'models', segmentsDone: 0, segmentsTotal: 0, progress: 0.02, message: '下载 Transkun 前端参数' })
   const buffers = await loadTranskunBuffers(root)
   emit({ stage: 'models', segmentsDone: 0, segmentsTotal: 0, progress: 0.1, message: '下载 Transkun 主模型（约 57 MB）' })
-  const modelBuffer = await fetchWithProgress(root + 'transkun.onnx', (loaded, total) => {
-    const p = total ? loaded / total : 0.5
-    emit({ stage: 'models', segmentsDone: 0, segmentsTotal: 0, progress: 0.1 + p * 0.55, message: `下载 Transkun 主模型 ${(p * 100).toFixed(0)}%` })
-  })
+  const warn = (message: string) => emit({ stage: 'models', segmentsDone: 0, segmentsTotal: 0, progress: 0.1, message })
+  let modelBytes: Uint8Array
+  try {
+    const ranged = await fetchRangeFile(root + 'transkun.onnx', 53_391_226, {
+      cacheKeyBase: 'transkun-onnx/transkun.onnx',
+      onCacheWarning: warn,
+      onProgress: (loaded, total) => {
+        const p = total ? loaded / total : 0.5
+        emit({ stage: 'models', segmentsDone: 0, segmentsTotal: 0, progress: 0.1 + p * 0.55, message: `下载 Transkun 主模型 ${(p * 100).toFixed(0)}%` })
+      },
+    })
+    modelBytes = ranged.buffer
+  } catch (error) {
+    if (!(error instanceof RangeNotSupportedError)) throw error
+    const full = await fetchWithProgress(root + 'transkun.onnx', (loaded, total) => {
+      const p = total ? loaded / total : 0.5
+      emit({ stage: 'models', segmentsDone: 0, segmentsTotal: 0, progress: 0.1 + p * 0.55, message: `下载 Transkun 主模型 ${(p * 100).toFixed(0)}%` })
+    }, undefined, true, 'transkun-onnx/transkun.onnx', warn)
+    modelBytes = new Uint8Array(full)
+  }
   emit({ stage: 'models', segmentsDone: 0, segmentsTotal: 0, progress: 0.66, message: '下载 Transkun 属性头' })
-  const headsBuffer = await fetchWithProgress(root + 'transkun-heads.onnx')
-  const model = new TranskunModel(new Uint8Array(modelBuffer))
+  const headsBuffer = await fetchWithProgress(root + 'transkun-heads.onnx', undefined, undefined, true, 'transkun-onnx/transkun-heads.onnx', warn)
+  const model = new TranskunModel(modelBytes)
   const heads = new TranskunHeadsModel(new Uint8Array(headsBuffer))
   const eps = source === 'wasm' ? ['wasm'] : ['webgpu', 'wasm']
   await model.load(eps)
@@ -63,7 +79,7 @@ self.onmessage = async (event: MessageEvent) => {
       engine = await loadEngine(data.sourceBase, data.executionProvider ?? 'webgpu', emit)
     } catch (primaryError) {
       if (!data.fallbackBase || data.fallbackBase === data.sourceBase) throw primaryError
-      emit({ stage: 'models', segmentsDone: 0, segmentsTotal: 0, progress: 0.02, message: 'hf-mirror 不可用，切换 Hugging Face 官方源' })
+      emit({ stage: 'models', segmentsDone: 0, segmentsTotal: 0, progress: 0.02, message: `主模型源不可用，切换备用源：${primaryError instanceof Error ? primaryError.message : String(primaryError)}` })
       cachedEngine = null
       engine = await loadEngine(data.fallbackBase, data.executionProvider ?? 'webgpu', emit)
     }

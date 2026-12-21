@@ -1,0 +1,40 @@
+# Third-party notices
+
+Piano Bell is a non-commercial open-source project. Original application code in this repository is licensed under AGPL-3.0-only (`LICENSE`), which is compatible with the AGPL-licensed Trifle and piano-midi-cleanup projects referenced below.
+
+## Browser transcription and music models
+
+### Transkun / TranskunWeb
+- Upstream model: Yujia Yan, Frank Cwitkowitz, Zhiyao Duan — `Yujia-Yan/Transkun` (MIT).
+- ONNX export and decode specification: `TuesdayCrowd/transkun-onnx` (MIT); C# reference decoder `TuesdayCrowd/audio-claudio` (Unlicense).
+- Browser TypeScript core: ported from `manh9011/TranskunWeb`. The repository does not contain a root LICENSE file; the underlying model/export/decoder sources are MIT / Unlicense. The original notices and model license are retained in this repository.
+
+### DuET
+- Code: `wei-zeng98/DuET` (MIT). The readable engraving Python modules under `public/python/duet/readable/`, plus `codec.py`, `score.py`, and `assembly.py`, are copied from DuET and run unmodified in Pyodide.
+- Weights: `Wayne42/DuET` epoch83 (CC BY-NC 4.0). Non-commercial use only. The original weights are not modified; this project exports the official weights to ONNX FP32 and adds cross-cache/beat/phase graph outputs.
+- ONNX FP32 pack: `ioprlef/Piano-Bell-DuET-ONNX` on Hugging Face (CC BY-NC 4.0). Export script: `scripts/models/export_duet_onnx.py`.
+
+## Visualizer, score and optional cleanup references
+
+### Trifle
+- Upstream: `luoyily/Trifle` (AGPL-3.0).
+- Piano Bell reimplements the browser-side waterfall stage, settings schema, playback/audio offset behavior, score strip interaction model, project recovery concepts, Web MIDI output, and video-export workflow in TypeScript / WebGL-compatible Canvas 2D + WebCodecs. The original Godot/C# runtime is not embedded.
+
+### piano-midi-cleanup
+- Upstream: `hibikiwtnb/piano-midi-cleanup` (AGPL-3.0-only).
+- Piano Bell implements an optional, conservatively scoped cleanup pass inspired by its rules. It is **never** applied to the input of DuET; it only builds a second performance MIDI used by the waterfall and the “save current performance MIDI” action. High-phantom removal is intentionally omitted because it was tuned on Pianotrans' pedal-extended durations; semitone-pair removal is off by default.
+
+## Runtime libraries
+- MediaBunny — MPL-2.0
+- OpenSheetMusicDisplay — BSD-3-Clause
+- ONNX Runtime Web — MIT
+- Pyodide — MPL-2.0
+- React / React DOM — MIT
+- TanStack Start / Router / Query / Store — MIT
+- Mantine — MIT
+- Tailwind CSS — MIT
+- fflate — MIT
+- midi-file — MIT
+- Tabler Icons — MIT
+
+All third-party trademarks and copyrights remain with their respective owners.

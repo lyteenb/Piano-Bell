@@ -10,7 +10,7 @@ import {
 } from '@tabler/icons-react'
 import type { ParsedMidi, SyncMap } from '../lib/types'
 import {
-  cloneSettings, DEFAULT_EXPORT_SETTINGS, fromHexInput, toHexInput,
+  cloneSettings, cssColor, DEFAULT_EXPORT_SETTINGS, fromHexInput, toHexInput,
   TRIFLE_CHANNEL_COLORS, type ExportSettings, type VisualSettings,
 } from '../lib/visualizer/settings'
 import { TrifleRenderer, type StageAssets } from '../lib/visualizer/renderer'
@@ -256,7 +256,7 @@ export function WaterfallStage({
           {sourceKind === 'audio' && sourceUrl && <audio ref={mediaRef as any} src={sourceUrl} preload="auto" className="media-proxy" />}
           {(bgImageUrl || bgVideoUrl) && <div className="bg-assets-proxy" aria-hidden>{bgImageUrl && <img ref={bgImageRef} src={bgImageUrl} alt="" />}{bgVideoUrl && <video ref={bgVideoRef} src={bgVideoUrl} muted loop playsInline />}</div>}
           {settings.score.enabled && musicxml && (
-            <div className={`waterfall-score ${settings.score.removeBackground ? 'transparent' : ''}`} style={{ left: `${((1 - settings.score.width) / 2) * 100}%`, width: `${settings.score.width * 100}%`, top: `${settings.score.y * 100}%`, opacity: Math.max(0.15, Math.min(1, settings.score.brightness)) }}>
+            <div className={`waterfall-score ${settings.score.removeBackground ? 'transparent' : ''}`} style={{ left: `${((1 - settings.score.width) / 2) * 100}%`, width: `${settings.score.width * 100}%`, top: `${settings.score.y * 100}%`, opacity: Math.max(0.15, Math.min(1, settings.score.brightness)), ['--score-main-color' as any]: cssColor(settings.score.mainColor), ['--score-cursor-color' as any]: cssColor(settings.score.cursorColor) }}>
               <ScoreView ref={scoreRef} musicxml={musicxml} sync={sync} scoreSettings={settings.score} compact />
             </div>
           )}
@@ -320,6 +320,7 @@ export function WaterfallStage({
                   <SwitchSetting label="显示接触线" checked={settings.contactLine.lineEnabled} onChange={(v) => update((d) => { d.contactLine.lineEnabled = v })} />
                   <SwitchSetting label="显示光带" checked={settings.contactLine.haloEnabled} onChange={(v) => update((d) => { d.contactLine.haloEnabled = v })} />
                   <SwitchSetting label="跟随音符着色" checked={settings.contactLine.tintWithNotes} onChange={(v) => update((d) => { d.contactLine.tintWithNotes = v })} />
+                  <SwitchSetting label="光带随接触线变色" checked={settings.contactLine.haloFollowsLine} onChange={(v) => update((d) => { d.contactLine.haloFollowsLine = v })} />
                   <Group grow><ColorInput size="xs" label="接触线颜色" value={toHexInput(settings.contactLine.lineColor)} onChange={(v) => update((d) => { d.contactLine.lineColor = fromHexInput(v) })} /><ColorInput size="xs" label="光带颜色" value={toHexInput(settings.contactLine.haloColor)} onChange={(v) => update((d) => { d.contactLine.haloColor = fromHexInput(v) })} /></Group>
                   <SliderSetting label="光带亮度" value={settings.contactLine.haloEmission} min={0} max={3} step={0.05} onChange={(v) => update((d) => { d.contactLine.haloEmission = v })} />
                   <SliderSetting label="线亮度" value={settings.contactLine.lineEmission} min={0} max={3} step={0.05} onChange={(v) => update((d) => { d.contactLine.lineEmission = v })} />
@@ -376,6 +377,8 @@ export function WaterfallStage({
                     <Button component="label" size="xs" variant="light" color="dark" leftSection={<IconVideo size={14} />}>背景视频<input hidden type="file" accept="video/mp4,video/mov,video/webm,video/mkv" onChange={(e) => chooseBackgroundVideo(e.currentTarget.files?.[0])} /></Button>
                   </Group>
                   <Text size="xs" c="dimmed">{settings.background.imageName || settings.background.video.name || '未选择外部背景素材'}</Text>
+                  <SwitchSetting label="背景视频循环" checked={settings.background.video.loop} onChange={(v) => update((d) => { d.background.video.loop = v })} />
+                  <SliderSetting label="背景视频偏移" value={settings.background.video.offsetSeconds} min={-10} max={10} step={0.05} unit="s" onChange={(v) => update((d) => { d.background.video.offsetSeconds = v })} />
                 </Stack>
               </Accordion.Panel>
             </Accordion.Item>

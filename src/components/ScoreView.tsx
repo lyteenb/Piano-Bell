@@ -106,6 +106,8 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
     setError('')
     if (!musicxml) return
     try {
+      const currentSettings = settingsRef.current
+      const cursorColor = currentSettings ? `#${currentSettings.cursorColor.slice(0, 6)}` : '#00a8cf'
       const osmd = new OpenSheetMusicDisplay(host, {
         backend: 'svg',
         autoResize: false,
@@ -119,7 +121,7 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
         followCursor: true,
         renderSingleHorizontalStaffline: true,
         drawFromMeasureNumber: 1,
-        cursorsOptions: [{ type: 0, color: '#00a8cf', alpha: 0.9, follow: true }],
+        cursorsOptions: [{ type: 0, color: cursorColor, alpha: currentSettings ? Math.max(0.1, Math.min(1, currentSettings.cursorBrightness)) : 0.9, follow: true }],
       } as any)
       osmd.EngravingRules.RenderSingleHorizontalStaffline = true
       osmdRef.current = osmd

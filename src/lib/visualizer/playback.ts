@@ -68,7 +68,6 @@ export class PlaybackEngine {
   private audioEnabled = true
   private synth = new SynthPiano()
   private lastDriftCheck = 0
-  private mediaUrl: string | null = null
 
   setSong(song: ParsedMidi): void {
     this.pause()
@@ -87,8 +86,7 @@ export class PlaybackEngine {
     this.media = element
     this.mediaOffset = offsetSeconds
     this.audioEnabled = enabled
-    if (this.mediaUrl && this.mediaUrl !== url) URL.revokeObjectURL(this.mediaUrl)
-    this.mediaUrl = url
+    void url
   }
 
   setAudioEnabled(enabled: boolean): void { this.audioEnabled = enabled }
@@ -172,8 +170,6 @@ export class PlaybackEngine {
   dispose(): void {
     this.pause()
     this.synth.stopAll()
-    if (this.mediaUrl) URL.revokeObjectURL(this.mediaUrl)
-    this.mediaUrl = null
   }
 }
 

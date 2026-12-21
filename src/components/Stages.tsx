@@ -20,7 +20,7 @@ function formatDuration(seconds: number): string {
   return `${m}:${String(s).padStart(2, '0')}`
 }
 
-export function InputStage({ gpu, dragging, onDragState, onFile, recent, onOpenProject, onDeleteProject, onDemo, onOpenSettings }: {
+export function InputStage({ gpu, dragging, onDragState, onFile, recent, onOpenProject, onDeleteProject, onDemo, onOpenSettings, onImportProject }: {
   gpu: { checked: boolean; supported: boolean; label: string }
   dragging: boolean
   onDragState: (dragging: boolean) => void
@@ -30,8 +30,10 @@ export function InputStage({ gpu, dragging, onDragState, onFile, recent, onOpenP
   onDeleteProject: (id: string) => void
   onDemo: () => void
   onOpenSettings: () => void
+  onImportProject: (file: File) => void
 }) {
   const inputRef = useRef<HTMLInputElement>(null)
+  const projectInputRef = useRef<HTMLInputElement>(null)
   return (
     <div className="stage-scroll">
       <div className="stage-container input-stage">
@@ -43,7 +45,9 @@ export function InputStage({ gpu, dragging, onDragState, onFile, recent, onOpenP
             <Group mt="lg">
               <Button size="md" color="felt" leftSection={<IconFileUpload size={18} />} onClick={() => inputRef.current?.click()}>选择音频 / 视频 / MIDI</Button>
               <Button size="md" variant="light" color="dark" leftSection={<IconSparkles size={17} />} onClick={onDemo}>载入示例演奏</Button>
+              <Button size="md" variant="subtle" color="gray" leftSection={<IconDeviceFloppy size={16} />} onClick={() => projectInputRef.current?.click()}>导入项目包</Button>
             </Group>
+            <input ref={projectInputRef} hidden type="file" accept=".zip,.pianobell.zip,application/zip" onChange={(e) => { const f = e.currentTarget.files?.[0]; if (f) onImportProject(f); e.currentTarget.value = '' }} />
             <input ref={inputRef} hidden type="file" accept=".wav,.mp3,.flac,.ogg,.m4a,.aac,.mp4,.mov,.m4v,.webm,.mkv,.mid,.midi,audio/*,video/*" onChange={(e) => { const f = e.currentTarget.files?.[0]; if (f) onFile(f); e.currentTarget.value = '' }} />
             <div className="privacy-line"><IconCloudOff size={15} /><span>不上传文件 · 不使用 Workers AI · 模型按需从 hf-mirror / Hugging Face 下载</span></div>
           </div>
@@ -231,7 +235,7 @@ export function ReviewStage({ raw, playback, cleaned, cleanup, engraving, duet, 
             <span className="eyebrow">DuET review</span><h3>需要人判断的地方</h3>
             {!duet && <div className="empty-note"><IconSparkles size={22} /><span>运行 DuET 后，这里会列出调号、拼写、连音、滑音与节奏疑点。</span></div>}
             {duet && duet.review.length === 0 && <div className="empty-note"><IconCheck size={22} /><span>本次没有产生 review 项。</span></div>}
-            {duet && duet.review.length > 0 && <ScrollArea.Autosize mah={430} type="auto" mt="md"><Stack gap="xs">{(duet.review as any[]).map((item, i) => <div className="review-item" key={i}><Badge size="xs" variant="light" color="brass">{String(item.kind ?? item.type ?? item.category ?? 'review')}</Badge><strong>{String(item.title ?? item.message ?? item.reason ?? `第 ${i + 1} 项`)}</strong>{item.detail && <small>{String(item.detail)}</small>}</div>)}</Stack></ScrollArea.Autosize>}
+            {duet && duet.review.length > 0 && <ScrollArea.Autosize mah={430} type="auto" mt="md"><Stack gap="xs">{(duet.review as any[]).map((item, i) => <div className="review-item" key={item.id ?? i}><Group gap={5}><Badge size="xs" variant="light" color="brass">{String(item.kind ?? item.type ?? item.category ?? 'review')}</Badge>{item.bars && <Badge size="xs" variant="outline" color="gray">小节 {String(item.bars)}</Badge>}{item.priority && <Badge size="xs" variant="dot" color="gray">{String(item.priority)}</Badge>}</Group><strong>{String(item.question ?? item.title ?? item.message ?? item.reason ?? `第 ${i + 1} 项`)}</strong>{item.evidence && <small>{String(item.evidence)}{Array.isArray(item.options) ? ` · ${item.options.length} 个可选处理` : ''}</small>}</div>)}</Stack></ScrollArea.Autosize>}
           </Paper>
           <Paper radius="md" p="lg" className="review-side-card">
             <span className="eyebrow">DuET 产出</span><h3>结构化结果</h3>

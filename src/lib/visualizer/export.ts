@@ -1,5 +1,5 @@
 import {
-  AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output, Quality, WebMOutputFormat,
+  AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output, WebMOutputFormat,
 } from 'mediabunny'
 import type { ParsedMidi } from '../types'
 import type { ExportSettings, VisualSettings } from './settings'
@@ -27,6 +27,12 @@ export function exportFrameCount(settings: ExportSettings): number {
   const rounded = Math.round(frames)
   const normalized = rounded > 0 && Math.abs(frames - rounded) < 1e-9 ? rounded : frames
   return Math.max(0, Math.ceil(normalized))
+}
+
+function targetVideoBitrate(settings: ExportSettings): number {
+  const crfFactor = settings.crf <= 16 ? 0.18 : settings.crf <= 18 ? 0.14 : settings.crf <= 20 ? 0.12 : settings.crf <= 23 ? 0.09 : settings.crf <= 28 ? 0.06 : 0.035
+  const presetFactor = /ultra|super|very|faster/.test(settings.preset) ? 1.08 : /slow/.test(settings.preset) ? 0.88 : 1
+  return Math.round(Math.max(1_000_000, Math.min(60_000_000, settings.width * settings.height * settings.fps * crfFactor * presetFactor)))
 }
 
 export async function encoderSupport(kind: ExportSettings['encoder'], width: number, height: number, fps: number): Promise<boolean> {
@@ -57,7 +63,7 @@ export async function exportWaterfallVideo(options: ExportVideoOptions): Promise
   const target = new BufferTarget()
   const output = new Output({ format, target })
   const codec = exportSettings.encoder === 'h265' ? 'hevc' : exportSettings.encoder === 'av1' ? 'av1' : exportSettings.encoder === 'vp9' ? 'vp9' : 'avc'
-  const videoSource = new CanvasSource(canvas, { codec, bitrate: new Quality('high') })
+  const videoSource = new CanvasSource(canvas, { codec, bitrate: targetVideoBitrate(exportSettings) })
   output.addVideoTrack(videoSource)
   let audioSource: AudioBufferSource | null = null
   if (audioBuffer && !isWebM) {

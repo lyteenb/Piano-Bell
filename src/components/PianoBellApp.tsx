@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useNavigate } from '@tanstack/react-router'
 import { useStore } from '@tanstack/react-store'
+import { strFromU8 } from 'fflate'
 import {
   ActionIcon, Alert, Badge, Button, Code, Divider, Drawer, Group, Modal, Paper, Progress,
   Stack, Text, TextInput, ThemeIcon, Tooltip,
@@ -22,13 +23,13 @@ import { parseMidiFile, writeMidi } from '../lib/midi'
 import { cleanPerformanceMidi } from '../lib/cleanup'
 import { performanceFromTranskun, reengraveWithConfig, runDuetPipeline } from '../lib/pipeline'
 import {
-  buildProjectBundleWithSource, deleteProject, deleteProjectMedia, downloadBlob,
+  buildProjectBundleWithSource, deleteProject, deleteProjectMedia, downloadBlob, parseProjectBundle,
   downloadText, duetFromProjectRecord, duetToProjectRecord, listProjects, loadProjectMedia, newProjectId,
   safeDownloadBase, saveProject, saveProjectMedia,
 } from '../lib/projectStore'
 import { clearWorkerCaches, transcribePcm } from '../lib/workers'
 import { createDemoPerformance } from '../lib/demo'
-import { DEFAULT_MODEL_SOURCES, getModelSources, setModelSources, type ModelSources } from '../lib/modelSource'
+import { getDefaultModelSources, getModelSources, setModelSources, type ModelSources } from '../lib/modelSource'
 import { cloneSettings, DEFAULT_VISUAL_SETTINGS, type VisualSettings } from '../lib/visualizer/settings'
 import { InputStage, ReviewStage, ScoreStage, TranscribeStage } from './Stages'
 import { WaterfallStage } from './WaterfallStage'
@@ -59,10 +60,10 @@ export function PianoBellApp({ routeMode }: { routeMode?: AppMode }) {
   const [dragging, setDragging] = useState(false)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [helpOpen, setHelpOpen] = useState(false)
-  const [modelSources, setSources] = useState<ModelSources>(DEFAULT_MODEL_SOURCES)
+  const [modelSources, setSources] = useState<ModelSources>(() => getDefaultModelSources())
   const [saving, setSaving] = useState(false)
   const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
-  const recentQuery = useQuery({ queryKey: ['recent-projects'], queryFn: listProjects, initialData: [] as ProjectRecord[] })
+  const recentQuery = useQuery({ queryKey: ['recent-projects'], queryFn: listProjects, staleTime: 0 })
 
   useEffect(() => { setSources(getModelSources()) }, [])
   useEffect(() => {
@@ -141,7 +142,47 @@ export function PianoBellApp({ routeMode }: { routeMode?: AppMode }) {
     }
   }
 
+  const importProjectBundle = async (file: File) => {
+    try {
+      const { manifest, files } = parseProjectBundle(new Uint8Array(await file.arrayBuffer()))
+      const saved = manifest.project as ProjectRecord
+      if (!saved || !saved.performanceMidi) throw new Error('项目包缺少 performanceMidi 数据。')
+      const oldUrl = studioStore.state.sourceUrl
+      if (oldUrl) URL.revokeObjectURL(oldUrl)
+      const musicxml = files['score.musicxml'] ? strFromU8(files['score.musicxml']) : saved.duet?.musicxml
+      const duet = saved.duet && musicxml ? duetFromProjectRecord({ ...saved.duet, musicxml }) : null
+      const sourceKey = Object.keys(files).find((k) => k.startsWith('source.'))
+      const ext = sourceKey?.split('.').pop()?.toLowerCase() ?? ''
+      const mime = ext === 'mp4' || ext === 'm4v' || ext === 'mov' ? 'video/mp4' : ext === 'webm' ? 'video/webm' : ext === 'mid' || ext === 'midi' ? 'audio/midi' : ext === 'mp3' ? 'audio/mpeg' : ext === 'wav' ? 'audio/wav' : ext === 'flac' ? 'audio/flac' : 'application/octet-stream'
+      const blob = sourceKey ? new Blob([files[sourceKey] as BlobPart], { type: mime }) : null
+      const url = blob ? URL.createObjectURL(blob) : null
+      const id = newProjectId()
+      const cleanup = { ...DEFAULT_CLEANUP_OPTIONS, ...(saved.cleanupOptions ?? {}) }
+      const { playback, cleaned } = updatePlaybackFromCleanup(cleanup, saved.performanceMidi)
+      const visual = cloneSettings(DEFAULT_VISUAL_SETTINGS)
+      const savedVisual = (saved.visualSettings ?? {}) as Partial<VisualSettings>
+      for (const key of Object.keys(savedVisual) as Array<keyof VisualSettings>) {
+        const value = savedVisual[key]
+        if (value && typeof value === 'object' && !Array.isArray(value) && visual[key] && typeof visual[key] === 'object') (visual as any)[key] = { ...(visual as any)[key], ...(value as any) }
+        else if (value !== undefined) (visual as any)[key] = value
+      }
+      patchStudio({
+        projectId: id, projectName: `${saved.name || '导入项目'}`, sourceFile: null, sourceBlob: blob, sourceUrl: url,
+        sourceKind: saved.sourceKind, sourceName: sourceKey ?? saved.sourceName, performanceMidi: saved.performanceMidi,
+        transkunResult: saved.transkunResult ?? null, cleanedResult: cleaned, playbackMidi: playback, duetArtifacts: duet,
+        cleanupOptions: cleanup, engravingConfig: { ...DEFAULT_ENGRAVING_CONFIG, ...(saved.duet?.engravingConfig ?? {}) },
+        visualSettings: visual, waveform: [], error: null, busy: false, mode: duet ? 'score' : 'review',
+        progress: { stage: '', progress: 0, message: '' },
+      })
+      await saveNow(true)
+      notifications.show({ color: 'teal', title: '项目包已导入', message: '已恢复到当前浏览器项目库。' })
+    } catch (error) {
+      notifications.show({ color: 'red', title: '项目包导入失败', message: error instanceof Error ? error.message : String(error) })
+    }
+  }
+
   const handleFile = async (file: File) => {
+    if (/\.zip$/i.test(file.name)) { await importProjectBundle(file); return }
     const oldUrl = studioStore.state.sourceUrl
     if (oldUrl) URL.revokeObjectURL(oldUrl)
     const id = newProjectId()
@@ -335,8 +376,8 @@ export function PianoBellApp({ routeMode }: { routeMode?: AppMode }) {
 
   const applyModelSources = () => {
     const cleaned: ModelSources = {
-      transkunBase: modelSources.transkunBase.trim() || DEFAULT_MODEL_SOURCES.transkunBase,
-      duetBase: modelSources.duetBase.trim() || DEFAULT_MODEL_SOURCES.duetBase,
+      transkunBase: modelSources.transkunBase.trim() || getDefaultModelSources().transkunBase,
+      duetBase: modelSources.duetBase.trim() || getDefaultModelSources().duetBase,
     }
     setModelSources(cleaned); setSources(cleaned); clearWorkerCaches()
     notifications.show({ color: 'teal', title: '模型源已保存', message: '已清空当前 Worker 会话缓存，下一次任务使用新地址。' })
@@ -390,7 +431,7 @@ export function PianoBellApp({ routeMode }: { routeMode?: AppMode }) {
 
         <main className="app-main">
           {state.error && mode !== 'transcribe' && <Alert className="global-alert" color="red" icon={<IconAlertCircle size={18} />} title="当前任务没有完成" withCloseButton onClose={() => patchStudio({ error: null })}><Text size="sm">{state.error}</Text></Alert>}
-          {mode === 'input' && <InputStage gpu={state.gpu} dragging={dragging} onDragState={setDragging} onFile={handleFile} recent={state.recentProjects} onOpenProject={openProject} onDeleteProject={removeProject} onDemo={handleDemo} onOpenSettings={() => setSettingsOpen(true)} />}
+          {mode === 'input' && <InputStage gpu={state.gpu} dragging={dragging} onDragState={setDragging} onFile={handleFile} recent={state.recentProjects} onOpenProject={openProject} onDeleteProject={removeProject} onDemo={handleDemo} onOpenSettings={() => setSettingsOpen(true)} onImportProject={importProjectBundle} />}
           {mode === 'transcribe' && <TranscribeStage busy={state.busy} progress={state.progress} waveform={state.waveform} performance={state.performanceMidi} hasTranskun={!!state.transkunResult || !!state.performanceMidi} onRetryDuet={() => runDuet(undefined, state.sourceKind === 'midi' ? 0.4 : 0.5)} error={state.error} />}
           {mode === 'review' && <ReviewStage raw={state.performanceMidi} playback={state.playbackMidi} cleaned={state.cleanedResult} cleanup={state.cleanupOptions} engraving={state.engravingConfig} duet={state.duetArtifacts} busy={state.busy} onCleanupChange={handleCleanupChange} onEngravingChange={handleEngravingChange} onRunDuet={() => runDuet(undefined, 0.1)} onReengrave={handleReengrave} onOpenScore={() => navigateMode('score')} />}
           {mode === 'score' && <ScoreStage duet={state.duetArtifacts} song={state.playbackMidi} sourceUrl={state.sourceUrl} sourceKind={state.sourceKind} projectName={state.projectName} scoreSettings={state.visualSettings.score} onScoreSettingsChange={handleScoreSettingsChange} onExportMusicXML={exportMusicXML} onExportScoreMidi={exportScoreMidi} onExportReview={exportReview} onExportProject={exportProject} onOpenPerform={() => navigateMode('perform')} onSaveProject={() => saveNow(false)} />}
@@ -406,12 +447,12 @@ export function PianoBellApp({ routeMode }: { routeMode?: AppMode }) {
             <Text size="xs" c="dimmed" mt="xs">完整体验要求桌面 Chrome / Edge 与 WebGPU。Transkun 可在失败时回退 WASM；DuET FP32 需要 WebGPU 才能实用。</Text>
           </Paper>
           <Divider label="模型源（端侧直连）" labelPosition="left" />
-          <TextInput label="Transkun 模型目录 URL" description="默认优先 hf-mirror；目录内包含 transkun.onnx、transkun-heads.onnx、params.json 与 .f32/.i32 前端缓冲。" value={modelSources.transkunBase} onChange={(e) => setSources((s) => ({ ...s, transkunBase: e.currentTarget.value }))} />
-          <TextInput label="DuET ONNX FP32 模型包 URL" description="本应用上游没有官方 ONNX；默认通过 jsDelivr GitHub CDN 下载由原版 epoch83 权重导出的 FP32 分片包，失败时回退 GitHub Release 官方地址。可改为任何镜像目录。" value={modelSources.duetBase} onChange={(e) => setSources((s) => ({ ...s, duetBase: e.currentTarget.value }))} />
-          <Group grow><Button color="felt" onClick={applyModelSources}>保存并清空 Worker 缓存</Button><Button variant="light" color="dark" onClick={() => { setSources(DEFAULT_MODEL_SOURCES); }}>恢复默认</Button></Group>
+          <TextInput label="Transkun 模型目录 URL" description="开发/本地预览默认使用 /local-models/transkun/（gitignored，不进入构建）；生产环境默认优先 hf-mirror。目录内包含 transkun.onnx、transkun-heads.onnx、params.json 与 .f32/.i32 前端缓冲。" value={modelSources.transkunBase} onChange={(e) => setSources((s) => ({ ...s, transkunBase: e.currentTarget.value }))} />
+          <TextInput label="DuET ONNX FP32 模型包 URL" description="开发/本地预览默认使用 /local-models/duet-onnx-v1/；生产环境从 hf-mirror 下载由原版 epoch83 权重导出的 FP32 ONNX 包（ioprlef/Piano-Bell-DuET-ONNX），失败时回退 Hugging Face 官方地址。模型不托管在 Cloudflare 或 GitHub。可改为任何镜像目录。" value={modelSources.duetBase} onChange={(e) => setSources((s) => ({ ...s, duetBase: e.currentTarget.value }))} />
+          <Group grow><Button color="felt" onClick={applyModelSources}>保存并清空 Worker 缓存</Button><Button variant="light" color="dark" onClick={() => { setSources(getDefaultModelSources()); }}>恢复默认</Button></Group>
           <Divider label="模型说明" labelPosition="left" />
           <Alert color="brass" variant="light" icon={<IconInfoCircle size={17} />}><Text size="xs">Transkun：MIT，模型与论文来自 Yujia Yan 等；DuET：代码 MIT，Wayne42/DuET epoch83 权重 CC BY-NC 4.0；piano-midi-cleanup 策略：AGPL-3.0-only；Trifle 视觉与交互参考：AGPL-3.0。本项目为非商业开源项目。</Text></Alert>
-          <Text size="xs" c="dimmed">如果 hf-mirror 请求失败，Transkun Worker 会自动切换到 huggingface.co 官方地址。DuET ONNX 包需要完整下载约 436 MB 后才会初始化。</Text>
+          <Text size="xs" c="dimmed">如果 hf-mirror 请求失败，Transkun Worker 会自动切换到 huggingface.co 官方地址。DuET ONNX 包（约 436 MB）由 hf-mirror / Hugging Face 提供，下载完成后才会初始化。</Text>
         </Stack>
       </Drawer>
 

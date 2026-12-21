@@ -1,1 +1,165 @@
-# Piano-Bell
+# Piano Bell
+
+**端侧钢琴工具箱 All-in-One。** 上传音频、视频或 MIDI，在浏览器内完成 Transkun 转写、DuET FP32 乐谱规范化、MusicXML 排版、可选的演奏 MIDI 清理、Trifle 风格瀑布流播放与逐帧视频导出。Cloudflare 只托管应用壳，不接收用户文件，也不托管模型权重。
+
+> 工作名：Piano Bell / 谱台。仓库：[lyteenb/Piano-Bell](https://github.com/lyteenb/Piano-Bell)
+
+## 已实现能力
+
+- **输入**：WAV / MP3 / FLAC / M4A / 常见 MP4 / MOV / WebM 音轨提取，或直接导入 `.mid` / `.midi`。
+- **Transkun 2.0.1 端侧转写**：WebCodecs + MediaBunny 提取 44.1 kHz 单声道 PCM；ONNX Runtime Web WebGPU 推理，自动回退 WASM；16 秒窗口 / 8 秒步进、semi-CRF Viterbi、力度与踏板。
+- **DuET epoch83 FP32 端侧推理**：官方 1.07 亿参数权重导出为两个 ONNX 图（encoder / constrained decoder step），动态长度 + 8 层 KV cache；不存在量化精度损失。
+- **DuET 1.3.2 原版可读化**：`readable/`、`codec.py`、`assembly.py` 原样在 Pyodide 中运行，输出 `score.musicxml`、`review.json`、结构统计与可读化 summary。
+- **乐谱**：OSMD 横向单行排版，光标线 / 打字机同步，打印另存 PDF，MusicXML / 试听 MIDI / review.json / 项目包导出。
+- **可选 MIDI 清理（默认关闭）**：采用 piano-midi-cleanup 的保守策略；**DuET 永远读取 Transkun / 导入的原始 MIDI**，清理只生成用于瀑布流和“保存当前演奏 MIDI”的第二份文件。
+- **完整 Trifle 舞台参数体系**：音符、通道路由、键盘布局与灯光、接触线/光带、HDR 式发光、粒子/流线、纯色/渐变/图片/视频背景、曲谱宽度/位置/颜色、音频偏移、项目恢复、Web MIDI 输出、逐帧视频导出（1080p/1440p/4K · 24/30/60 FPS · H.264/H.265/VP9/AV1 按浏览器编码能力）。
+- **本地项目库**：IndexedDB 保存项目与素材，Cache Storage 按 16 MiB HTTP Range 分片缓存模型；中断后只补下缺失分片。
+- **Cloudflare Workers**：TanStack Start + Cloudflare Vite plugin + `cf` 1.2；仅使用 Workers Static Assets / Worker SSR，不用 D1、R2、Queues、Workers AI 或 Containers 保存用户数据。
+
+## 模型托管策略（重要）
+
+模型文件**不提交到 GitHub，不进入 Cloudflare 构建产物，也不从 Cloudflare 托管**。
+
+### 生产 / 部署环境
+
+- 默认优先 **hf-mirror.com**，失败自动回退 Hugging Face 官方源：
+  - Transkun：`TuesdayCrowd/transkun-onnx`
+  - DuET FP32 ONNX 导出包：`ioprlef/Piano-Bell-DuET-ONNX`
+- DuET 上游没有官方 ONNX；该仓库由 `Wayne42/DuET` 原始权重导出，保持 FP32，详情和验证误差见模型仓库 README / `validation.json`。
+- ORT WASM 运行时与 Pyodide 核心由 jsDelivr 提供；删除 Vite 自动生成的 28.7 MiB ORT WASM 资产，避免超过 Cloudflare 单文件 25 MiB 限制。
+
+### 本地开发 / 测试环境
+
+`pnpm dev` 默认使用 gitignored 的 `local-models/`，E2E 不需要反复下载模型：
+
+```text
+local-models/
+  transkun/
+    params.json
+    freq2mels.f32
+    windows.f32
+    symbols.i32
+    transkun.onnx
+    transkun-heads.onnx
+  duet-onnx-v1/
+    manifest.json
+    duet-encoder.onnx
+    duet-step.onnx
+    validation.json
+```
+
+Vite 仅在 `dev` / `preview` 中通过本地中间件提供 `/local-models/*`（支持 HTTP Range）；这些文件不会进入生产构建。若本地目录缺失，Worker 自动回退 hf-mirror。
+
+生成 DuET ONNX 包（需要单独的 Python 环境，至少包含 `torch`、`safetensors`、`numpy`、`onnx`、`onnxruntime` 和 DuET 源码）：
+
+```powershell
+python scripts/models/export_duet_onnx.py `
+  --duet-src <DuET/src> `
+  --weights <Wayne42-DuET/model.safetensors> `
+  --output-dir local-models/duet-onnx-v1
+```
+
+导出脚本已在本机验证：encoder 最大绝对误差约 `3.8e-6`，decoder step 约 `7.6e-6`（FP32 vs ONNX Runtime CPU）。
+
+也可以构建自测用的本地模型源：
+
+```powershell
+$env:VITE_LOCAL_MODELS='1'
+pnpm build
+pnpm preview
+```
+
+## 开发与验证
+
+要求：Node.js 当前 LTS/active（本机验证于 Node 26.15）、`pnpm@12`、桌面 Edge/Chrome、WebGPU、Playwright 使用的 Edge。
+
+```powershell
+# 安装依赖（项目 .npmrc 指向 npm 官方 registry，避免镜像缺包）
+pnpm install
+
+# 开发（若系统 pnpm shim 损坏，可直接调用 %APPDATA%\npm\pnpm.cmd）
+pnpm dev
+
+# 类型检查与生产构建
+pnpm typecheck
+pnpm build
+
+# 本机端侧冒烟（需先启动 dev server）
+pnpm test:smoke
+pnpm test:e2e      # 示例 MIDI → DuET → OSMD → 瀑布流 → 清理开关
+pnpm test:audio    # 自动生成 7 秒钢琴 WAV → Transkun → DuET → MusicXML
+```
+
+E2E 使用持久浏览器 profile 与 Cache Storage，不要把测试脚本改回一次性 `chromium.launch()` + `newContext()`：否则每次都会清空缓存并重新下载模型。持久 profile 默认位于 `%TEMP%\piano-bell-e2e-profile`。
+
+### 本机已跑通的验证
+
+- 示例演奏：160 个音符 / 3 个 DuET 窗口 / 1842 个拍点帧 / 24 个 review 项；本地模型初始化约 3 秒、WebGPU 推理与 Pyodide 可读化总计约 61 秒。
+- 合成 7 秒钢琴 WAV：Transkun 识别 14 个音符，随后 DuET 生成 MusicXML 与 1 个 review 项，总计约 45 秒。
+- 瀑布流：画布 956×940 视口内渲染，共享播放头、OSMD 白字曲谱、键盘灯光、接触线、播放时钟推进正常。
+- 清理开关：默认关闭；开启后只更新播放版本与清理报告，不修改 DuET 输入。
+
+## Cloudflare 部署
+
+新项目采用 Cloudflare CLI `cf` 1.2，配置在 `cloudflare.config.ts`，不使用 Wrangler 配置文件。
+
+```powershell
+cf auth whoami
+pnpm cf:build
+cf deploy --dry-run     # 先检查
+pnpm cf:deploy          # 部署到账号
+```
+
+Worker 名称：`piano-bell`。入口 `src/server.ts` 为 TanStack Start 默认 handler 添加 COOP/COEP、CORP、nosniff、Referrer-Policy 与 Permissions-Policy；`public/_headers` 为静态资源添加相同响应头和不可变缓存。
+
+## 目录结构
+
+```text
+src/
+  components/           工作台 UI、乐谱、瀑布流、各阶段
+  lib/
+    transkun/           TranskunWeb 核心 TS 端侧移植
+    duet/               DuET 性能特征、vocabulary
+    visualizer/         Trifle 参数体系、渲染器、播放、导出、Web MIDI
+    cleanup.ts          可选演奏 MIDI 清理
+    pipeline.ts         DuET → Pyodide 可读化 → MusicXML / 同步映射
+    midi.ts             MIDI 解析、FIFO note 配对、输入清理、写出
+    media.ts            MediaBunny / WebCodecs 音轨提取
+    modelSource.ts      hf-mirror / 本地模型 / Range 分片缓存
+    projectStore.ts     IndexedDB 项目、项目包导入导出
+    store.ts            TanStack Store 状态
+  workers/              Transkun / DuET / Pyodide 排版 Worker
+public/
+  python/duet/          DuET 原版可读化 Python 模块
+  python/duet_bridge.py 浏览器内 Python 桥接
+scripts/
+  models/export_duet_onnx.py
+  smoke.mjs / e2e-full.mjs / e2e-audio.mjs
+```
+
+## 与 Trifle 的对应关系
+
+| Trifle | Piano Bell 浏览器实现 |
+|---|---|
+| Godot HDR 2D + Shader 发光 | Canvas 2D HDR 风格合成（screen / lighter、shadow glow） |
+| 键盘、下落音符、接触线、粒子 | 同一参考画布坐标与完整参数范围 |
+| 外部音频同步与 0.08 秒漂移修正 | Web Audio / HTMLMediaElement + 同阈值修正；无音频时内置合成钢琴 |
+| MuseScore 乐谱包 + 光标/打字机 | OSMD 横向单行 + DuET `sync.json` + 光标/遮罩打字机 |
+| Windows MIDI Loopback | Web MIDI API（桌面 Chrome/Edge） |
+| FFmpeg 逐帧导出 | 同一渲染器逐帧 Canvas + MediaBunny + WebCodecs |
+| 项目文件与恢复 | 本机 IndexedDB 自动保存 + `.pianobell.zip` 项目包 |
+| C# 桌面 UI | 全新 Mantine + Tailwind 工作台 UI（不复用 Trifle 桌面 UI） |
+
+## 已知边界
+
+- 完整体验目标为桌面 Chrome / Edge + WebGPU；无 WebGPU 时 DuET 会失败并给出明确提示。
+- DuET FP32 计算量较大：4 分钟 / 2000 音符约 2.1 TFLOPs 量级，实际耗时取决于 GPU；当前演示曲（160 音符）已验证，长曲仍应在目标硬件上测量。
+- 视频导出 H.265 / 4K / 60 FPS 依赖设备 WebCodecs 硬件编码支持，不支持时会明确报错；导出当前在内存中封装 MP4/WebM，较长 4K 视频建议先按区间导出。
+- 外部 `.mscz` 乐谱导入未移植；本工具的曲谱来源为 DuET 生成的 MusicXML。Trifle 的视觉、交互、参数、播放、导出与项目能力已按浏览器能力重写。
+- 清理阈值沿用 Transkun / Pianotrans 调参经验，默认关闭；高音幻觉规则未移植，半音双音删除默认关闭。
+
+## 授权
+
+- 本项目：AGPL-3.0-only（`LICENSE`）。
+- DuET 权重：CC BY-NC 4.0，仅非商业使用。
+- 详见 `THIRD_PARTY_NOTICES.md`。

@@ -8,7 +8,7 @@ import {
   DUET_MAX_NOTES,
   type DuetWindowBatch,
 } from '../lib/duet/features'
-import { fetchWithProgress, withTrailingSlash } from '../lib/modelSource'
+import { fetchRangeFile, fetchWithProgress, RangeNotSupportedError, withTrailingSlash } from '../lib/modelSource'
 import type { DuetFrame, DuetRecord, MidiNoteEvent } from '../lib/types'
 
 declare const self: DedicatedWorkerGlobalScope
@@ -101,13 +101,24 @@ async function loadSessions(base: string, emit: (progress: Record<string, unknow
   const manifestRes = await fetch(root + 'manifest.json')
   if (!manifestRes.ok) throw new Error(`DuET 模型清单下载失败（HTTP ${manifestRes.status}）`)
   const manifest = (await manifestRes.json()) as {
+    weights_sha256?: string
     files?: Array<{ file: string; bytes?: number; chunks?: Array<{ file: string; bytes: number }> }>
   }
   const files = manifest.files
   if (!files?.length) throw new Error('DuET 模型清单为空。')
+  const cacheVersion = manifest.weights_sha256 || 'duet-epoch83-v1'
   const totalBytes = Math.max(1, files.reduce((sum, f) => sum + Number(f.bytes ?? 0), 0))
   let completed = 0
   const buffers: Uint8Array[] = []
+  const warn = (message: string) => emit({ stage: 'models', progress: 0.02 + (completed / totalBytes) * 0.28, message })
+  const report = (file: string, extra = '') => (loaded: number, total: number | null | undefined) => {
+    const chunkTotal = total ?? Number(files.find((f) => f.file === file)?.bytes ?? totalBytes)
+    const p = (completed + Math.min(loaded, Number(chunkTotal))) / totalBytes
+    emit({
+      stage: 'models', progress: 0.02 + p * 0.28,
+      message: `模型 ${file}${extra} · ${(p * 100).toFixed(0)}%`,
+    })
+  }
   for (const file of files) {
     const chunks = file.chunks
     if (chunks?.length) {
@@ -115,27 +126,37 @@ async function loadSessions(base: string, emit: (progress: Record<string, unknow
       let offset = 0
       for (let ci = 0; ci < chunks.length; ci++) {
         const chunk = chunks[ci]
-        const data = await fetchWithProgress(root + chunk.file, (loaded, total) => {
-          const chunkTotal = total ?? chunk.bytes
-          const p = (completed + Math.min(loaded, chunkTotal)) / totalBytes
-          emit({
-            stage: 'models', progress: 0.02 + p * 0.28,
-            message: `下载 DuET ${file.file} · 分片 ${ci + 1}/${chunks.length} · ${(p * 100).toFixed(0)}%`,
-          })
-        })
+        const data = await fetchWithProgress(
+          root + chunk.file, report(file.file, ` · 分片 ${ci + 1}/${chunks.length}`), undefined, true,
+          `duet/${cacheVersion}/${file.file}/${chunk.file}`, warn,
+        )
         target.set(new Uint8Array(data), offset)
         offset += data.byteLength
         completed += data.byteLength
       }
       buffers.push(target)
     } else {
-      const data = await fetchWithProgress(root + file.file, (loaded, total) => {
-        const chunkTotal = total ?? Number(file.bytes ?? totalBytes)
-        const p = (completed + Math.min(loaded, chunkTotal)) / totalBytes
-        emit({ stage: 'models', progress: 0.02 + p * 0.28, message: `下载 DuET ${file.file} · ${(p * 100).toFixed(0)}%` })
-      })
-      buffers.push(new Uint8Array(data))
-      completed += data.byteLength
+      const bytes = Number(file.bytes ?? 0)
+      if (bytes > 0) {
+        try {
+          const ranged = await fetchRangeFile(root + file.file, bytes, {
+            cacheKeyBase: `duet/${cacheVersion}/${file.file}`,
+            onProgress: report(file.file),
+            onCacheWarning: warn,
+          })
+          buffers.push(ranged.buffer)
+          completed += bytes
+        } catch (error) {
+          if (!(error instanceof RangeNotSupportedError)) throw error
+          const data = await fetchWithProgress(root + file.file, report(file.file), undefined, true, `duet/${cacheVersion}/${file.file}`, warn)
+          buffers.push(new Uint8Array(data))
+          completed += data.byteLength
+        }
+      } else {
+        const data = await fetchWithProgress(root + file.file, report(file.file), undefined, true, `duet/${cacheVersion}/${file.file}`, warn)
+        buffers.push(new Uint8Array(data))
+        completed += data.byteLength
+      }
     }
   }
   const [encoderBytes, stepBytes] = buffers
@@ -379,7 +400,7 @@ self.onmessage = async (event: MessageEvent) => {
     } catch (primaryError) {
       if (!data.fallbackBase || data.fallbackBase === data.modelBase) throw primaryError
       cached = null
-      emit({ stage: 'models', progress: 0.02, message: '代理镜像不可用，切换 GitHub Release 官方源' })
+      emit({ stage: 'models', progress: 0.02, message: `主模型源不可用，切换备用源：${primaryError instanceof Error ? primaryError.message : String(primaryError)}` })
       sessions = await loadSessions(data.fallbackBase, emit)
     }
     const result = await runDuet(sessions, data.notes, data.pedal ?? [], Number(data.duration ?? 0), emit)

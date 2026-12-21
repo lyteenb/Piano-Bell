@@ -263,7 +263,7 @@ export class TrifleRenderer {
     ctx.globalCompositeOperation = 'lighter'
     if (line.haloEnabled) {
       const baseHalo = cssColor(line.haloColor, 1)
-      const halo = line.tintWithNotes && noteColor ? noteColor : baseHalo
+      const halo = line.haloFollowsLine && line.tintWithNotes && noteColor ? noteColor : baseHalo
       const grad = ctx.createLinearGradient(0, contactY - line.lineWidth * scale * 1.7, 0, contactY + line.lineWidth * scale * 0.7)
       grad.addColorStop(0, 'rgba(0,0,0,0)')
       grad.addColorStop(0.55, halo)

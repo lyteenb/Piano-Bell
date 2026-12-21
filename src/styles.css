@@ -182,7 +182,9 @@ p { color: var(--muted); line-height: 1.7; }
 .score-stage .score-transport { margin: 12px -24px -24px; }
 
 /* Waterfall / Trifle stage */
-.piano-app.mode-perform .app-main { background: var(--stage); }
+.piano-app.mode-perform { height: 100vh; overflow: hidden; }
+.piano-app.mode-perform .app-body { height: calc(100vh - 60px); min-height: 0; overflow: hidden; }
+.piano-app.mode-perform .app-main { height: 100%; min-height: 0; overflow: hidden; background: var(--stage); }
 .piano-app.mode-perform .workflow-rail { background: #111f28; border-color: #263946; color: #dce6e8; }
 .piano-app.mode-perform .workflow-rail .eyebrow { color: #ffb1ba; }
 .piano-app.mode-perform .workflow-rail .rail-step { color: #cbd9dd; }
@@ -192,22 +194,22 @@ p { color: var(--muted); line-height: 1.7; }
 .piano-app.mode-perform .workflow-rail .rail-step-icon { background: #243a46; color: #cce3e8; }
 .piano-app.mode-perform .workflow-rail .rail-note { border-color: #263946; }
 .piano-app.mode-perform .workflow-rail .rail-note span { color: #8299a1; }
-.waterfall-layout { flex: 1; display: flex; min-height: 0; height: calc(100vh - 60px); background: var(--stage); color: #eaf1f2; }
+.waterfall-layout { flex: 1; display: flex; min-height: 0; height: 100%; max-height: 100%; background: var(--stage); color: #eaf1f2; overflow: hidden; }
 .waterfall-layout.ui-hidden { height: 100vh; }
-.waterfall-main { flex: 1; min-width: 0; display: flex; }
-.waterfall-stage { position: relative; flex: 1; min-width: 0; min-height: 560px; overflow: hidden; background: var(--stage); isolation: isolate; }
+.waterfall-main { flex: 1; min-width: 0; min-height: 0; height: 100%; display: flex; }
+.waterfall-stage { position: relative; flex: 1; min-width: 0; height: 100%; min-height: 0; overflow: hidden; background: var(--stage); isolation: isolate; }
 .waterfall-canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
 .media-proxy, .bg-assets-proxy { position: absolute; width: 1px; height: 1px; opacity: 0; pointer-events: none; overflow: hidden; }
-.waterfall-score { position: absolute; z-index: 5; max-height: 48%; overflow: hidden; padding: 8px 10px 4px; border: 1px solid rgba(255, 255, 255, 0.12); border-radius: 10px; background: linear-gradient(180deg, rgba(6, 14, 20, 0.86), rgba(6, 14, 20, 0.36)); backdrop-filter: blur(4px); pointer-events: none; }
+.waterfall-score { position: absolute; z-index: 5; height: clamp(180px, 24vh, 232px); max-height: 34%; overflow: hidden; padding: 8px 10px 4px; border: 1px solid rgba(255, 255, 255, 0.12); border-radius: 10px; background: linear-gradient(180deg, rgba(6, 14, 20, 0.86), rgba(6, 14, 20, 0.36)); backdrop-filter: blur(4px); pointer-events: none; }
 .waterfall-score.transparent { border-color: transparent; background: transparent; backdrop-filter: none; }
-.waterfall-score .score-osmd-host { overflow: hidden; padding: 0; }
-.waterfall-score .score-osmd-host svg { min-width: 0; width: 100% !important; height: auto !important; }
+.waterfall-score .score-osmd-host { height: 100%; overflow: hidden; padding: 0; }
+.waterfall-score .score-osmd-host svg { min-width: 0; }
 .waterfall-score .score-osmd-host svg path,
 .waterfall-score .score-osmd-host svg text,
 .waterfall-score .score-osmd-host svg line,
 .waterfall-score .score-osmd-host svg rect,
 .waterfall-score .score-osmd-host svg polygon,
-.waterfall-score .score-osmd-host svg polyline { fill: #eef5f5 !important; stroke: #eef5f5 !important; }
+.waterfall-score .score-osmd-host svg polyline { fill: var(--score-main-color, #eef5f5) !important; stroke: var(--score-main-color, #eef5f5) !important; }
 .waterfall-score .score-empty, .waterfall-score .score-error { display: none; }
 .stage-top-actions { position: absolute; z-index: 8; top: 14px; left: 16px; right: 16px; display: flex; align-items: center; justify-content: space-between; pointer-events: none; }
 .stage-top-actions > * { pointer-events: auto; }
@@ -262,8 +264,11 @@ p { color: var(--muted); line-height: 1.7; }
   .drop-panel { min-height: 330px; }
   .capability-strip { flex-wrap: wrap; }
   .cap-item { flex: 1 1 180px; }
-  .waterfall-layout { height: auto; flex-direction: column; }
-  .waterfall-stage { min-height: 58vh; }
+  .piano-app.mode-perform { height: auto; overflow: visible; }
+  .piano-app.mode-perform .app-body, .piano-app.mode-perform .app-main { height: auto; overflow: visible; }
+  .waterfall-layout { height: auto; max-height: none; flex-direction: column; overflow: visible; }
+  .waterfall-main { height: auto; }
+  .waterfall-stage { height: 58vh; min-height: 440px; }
   .waterfall-inspector { width: 100%; flex-basis: auto; height: auto; border-left: 0; border-top: 1px solid var(--line); }
   .waterfall-transport { bottom: 8px; }
 }
