@@ -1,0 +1,17 @@
+import { chromium } from '@playwright/test'
+const browser = await chromium.launch({ channel: 'msedge', headless: true, args: ['--enable-unsafe-webgpu', '--ignore-gpu-blocklist'] })
+const context = await browser.newContext({ viewport: { width: 1440, height: 1000 }, deviceScaleFactor: 1 })
+const page = await context.newPage()
+const logs = []
+page.on('console', (m) => logs.push(`[console:${m.type()}] ${m.text()}`))
+page.on('pageerror', (e) => logs.push(`[pageerror] ${e.message}`))
+page.on('requestfailed', (r) => logs.push(`[requestfailed] ${r.url()} ${r.failure()?.errorText}`))
+await page.goto('http://localhost:3000/', { waitUntil: 'networkidle', timeout: 60000 })
+await page.waitForTimeout(1500)
+console.log('title:', await page.title())
+console.log('h1:', await page.locator('h1').first().textContent())
+console.log('bodyText:', (await page.locator('body').innerText()).slice(0, 800).replace(/\n+/g, ' | '))
+console.log('webgpu:', await page.evaluate(async () => ({ hasGpu: !!navigator.gpu, adapter: !!(navigator.gpu && await navigator.gpu.requestAdapter()) })))
+await page.screenshot({ path: '../smoke-home.png', fullPage: true })
+console.log('logs:', logs.slice(0, 30).join('\n'))
+await browser.close()

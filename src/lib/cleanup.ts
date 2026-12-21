@@ -1,0 +1,135 @@
+import type { CleanupOptions, CleanupReport, CleanedResult, MidiNoteEvent } from './types'
+
+function cloneNotes(notes: MidiNoteEvent[]): MidiNoteEvent[] {
+  return notes.map((n) => ({ ...n }))
+}
+
+/**
+ * Optional performance-MIDI cleanup, inspired by piano-midi-cleanup but tuned conservatively for
+ * Transkun. It is never used as DuET input: it only builds the playback / exported performance MIDI.
+ */
+export function cleanPerformanceMidi(
+  inputNotes: MidiNoteEvent[],
+  options: CleanupOptions,
+): CleanedResult {
+  const report: CleanupReport = {
+    inputNotes: inputNotes.length,
+    outputNotes: inputNotes.length,
+    removedTooShort: 0,
+    removedTooQuiet: 0,
+    removedSoftShort: 0,
+    removedOutOfRange: 0,
+    removedSemitonePairs: 0,
+    removedUnplayable: 0,
+    trimmedOverlaps: 0,
+    changed: false,
+  }
+  if (!options.enabled) {
+    return { notes: cloneNotes(inputNotes), pedal: [], report }
+  }
+
+  const minDur = options.minDurationMs / 1000
+  const softShort = options.softShortMs / 1000
+  let notes = cloneNotes(inputNotes)
+
+  // Deterministic first-pass rules. No high-phantom rule is included: it was tuned for Pianotrans'
+  // pedal-extended durations and misfires on Transkun.
+  notes = notes.filter((n) => {
+    const dur = n.end - n.start
+    if (n.pitch < 21 || n.pitch > 108) {
+      report.removedOutOfRange++
+      return false
+    }
+    if (dur < minDur) {
+      report.removedTooShort++
+      return false
+    }
+    if (n.velocity < options.minVelocity) {
+      report.removedTooQuiet++
+      return false
+    }
+    if (n.velocity < options.softVelocity && dur <= softShort) {
+      report.removedSoftShort++
+      return false
+    }
+    return true
+  })
+
+  if (options.removeSemitonePairs) {
+    const removed = new Set<number>()
+    const sorted = [...notes].sort((a, b) => a.start - b.start || a.pitch - b.pitch)
+    for (let i = 0; i < sorted.length; i++) {
+      if (removed.has(i)) continue
+      for (let j = i + 1; j < sorted.length; j++) {
+        if (sorted[j].start - sorted[i].start > options.semitoneWindowMs / 1000) break
+        if (removed.has(j) || Math.abs(sorted[j].pitch - sorted[i].pitch) !== 1) continue
+        const a = sorted[i], b = sorted[j]
+        const aWins = a.velocity > b.velocity || (a.velocity === b.velocity && a.end - a.start >= b.end - b.start)
+        removed.add(aWins ? j : i)
+        report.removedSemitonePairs++
+        if (aWins) break
+      }
+    }
+    notes = notes.filter((_, index) => !removed.has(index))
+  }
+
+  if (options.playableReduction) {
+    const sorted = [...notes].sort((a, b) => a.start - b.start || a.pitch - b.pitch)
+    const groups: MidiNoteEvent[][] = []
+    for (const note of sorted) {
+      const last = groups[groups.length - 1]
+      if (last && note.start - last[0].start <= 0.05) last.push(note)
+      else groups.push([note])
+    }
+    const keep = new Set<string>()
+    const maxTotal = options.maxNotesPerHand * 2
+    for (const group of groups) {
+      let current = [...group]
+      const span = Math.max(...current.map((n) => n.pitch)) - Math.min(...current.map((n) => n.pitch))
+      while (current.length > maxTotal || (current.length > 1 && span > options.maxSpan)) {
+        const pitches = current.map((n) => n.pitch)
+        const lo = Math.min(...pitches), hi = Math.max(...pitches)
+        const scores = current.map((n) => {
+          const hasOctave = current.some((m) => m !== n && m.pitch % 12 === n.pitch % 12 && Math.abs(m.pitch - n.pitch) === 12)
+          let cost = hasOctave ? 1 : 3
+          if (n.pitch === hi || n.pitch === lo) cost += 5
+          cost += n.velocity / 1000
+          return cost
+        })
+        let drop = 0
+        for (let i = 1; i < current.length; i++) if (scores[i] < scores[drop]) drop = i
+        current.splice(drop, 1)
+        report.removedUnplayable++
+      }
+      for (const n of current) keep.add(n.id)
+    }
+    notes = notes.filter((n) => keep.has(n.id))
+  }
+
+  if (options.trimOverlaps) {
+    const byKey = new Map<string, MidiNoteEvent[]>()
+    for (const note of notes) {
+      const key = `${note.track}:${note.channel}:${note.pitch}`
+      const list = byKey.get(key) ?? []
+      list.push(note)
+      byKey.set(key, list)
+    }
+    for (const list of byKey.values()) {
+      list.sort((a, b) => a.start - b.start)
+      for (let i = 0; i + 1 < list.length; i++) {
+        if (list[i].end > list[i + 1].start && list[i + 1].start > list[i].start) {
+          list[i].end = list[i + 1].start
+          report.trimmedOverlaps++
+        }
+      }
+    }
+  }
+
+  notes = notes.filter((n) => n.end > n.start)
+  notes.sort((a, b) => a.start - b.start || a.pitch - b.pitch)
+  report.outputNotes = notes.length
+  report.changed =
+    report.removedTooShort + report.removedTooQuiet + report.removedSoftShort + report.removedOutOfRange +
+    report.removedSemitonePairs + report.removedUnplayable + report.trimmedOverlaps > 0
+  return { notes, pedal: [], report }
+}

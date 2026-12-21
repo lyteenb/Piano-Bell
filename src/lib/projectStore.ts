@@ -1,0 +1,216 @@
+import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate'
+import { fromBase64, toBase64, writeMidi } from './midi'
+import { framesToCsv } from './pipeline'
+import type { CleanedResult, DuetArtifacts, MidiNoteEvent, ParsedMidi, ProjectRecord } from './types'
+
+const DB_NAME = 'piano-bell-local'
+const DB_VERSION = 1
+
+function openDb(): Promise<IDBDatabase> {
+  return new Promise((resolve, reject) => {
+    const req = indexedDB.open(DB_NAME, DB_VERSION)
+    req.onupgradeneeded = () => {
+      const db = req.result
+      if (!db.objectStoreNames.contains('projects')) db.createObjectStore('projects', { keyPath: 'id' })
+      if (!db.objectStoreNames.contains('media')) db.createObjectStore('media')
+    }
+    req.onsuccess = () => resolve(req.result)
+    req.onerror = () => reject(req.error ?? new Error('无法打开本地项目数据库'))
+  })
+}
+
+async function tx<T>(store: string, mode: IDBTransactionMode, run: (s: IDBObjectStore) => IDBRequest<T>): Promise<T> {
+  const db = await openDb()
+  return new Promise((resolve, reject) => {
+    const transaction = db.transaction(store, mode)
+    const request = run(transaction.objectStore(store))
+    request.onsuccess = () => resolve(request.result)
+    request.onerror = () => reject(request.error ?? new Error('本地存储失败'))
+    transaction.oncomplete = () => db.close()
+  })
+}
+
+export async function saveProject(project: ProjectRecord): Promise<void> {
+  await tx('projects', 'readwrite', (s) => s.put({ ...project, updatedAt: Date.now() }))
+}
+
+export async function loadProject(id: string): Promise<ProjectRecord | null> {
+  const result = await tx<ProjectRecord | undefined>('projects', 'readonly', (s) => s.get(id))
+  return result ?? null
+}
+
+export async function listProjects(): Promise<ProjectRecord[]> {
+  const result = await tx<ProjectRecord[]>('projects', 'readonly', (s) => s.getAll())
+  return (result ?? []).sort((a, b) => b.updatedAt - a.updatedAt)
+}
+
+export async function deleteProject(id: string): Promise<void> {
+  await tx('projects', 'readwrite', (s) => s.delete(id))
+  await tx('media', 'readwrite', (s) => s.delete(id))
+}
+
+export async function saveProjectMedia(id: string, blob: Blob): Promise<void> {
+  await tx('media', 'readwrite', (s) => s.put(blob, id))
+}
+
+export async function loadProjectMedia(id: string): Promise<Blob | null> {
+  const result = await tx<Blob | undefined>('media', 'readonly', (s) => s.get(id))
+  return result ?? null
+}
+
+export async function deleteProjectMedia(id: string): Promise<void> {
+  await tx('media', 'readwrite', (s) => s.delete(id))
+}
+
+export function newProjectId(): string {
+  return `p-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
+}
+
+export function downloadBlob(blob: Blob, filename: string): void {
+  const url = URL.createObjectURL(blob)
+  const a = document.createElement('a')
+  a.href = url
+  a.download = filename
+  document.body.appendChild(a)
+  a.click()
+  a.remove()
+  setTimeout(() => URL.revokeObjectURL(url), 1500)
+}
+
+export function downloadText(text: string, filename: string, type = 'text/plain;charset=utf-8'): void {
+  downloadBlob(new Blob([text], { type }), filename)
+}
+
+export function safeDownloadBase(name: string): string {
+  return (name.replace(/\.[^.]+$/, '').trim() || 'piano-bell').replace(/[\\/:*?"<>|]+/g, '_')
+}
+
+export interface BundleInput {
+  project: ProjectRecord
+  performance?: ParsedMidi
+  duet?: DuetArtifacts
+  cleaned?: CleanedResult
+  sourceBlob?: Blob | null
+}
+
+export function buildProjectBundle(input: BundleInput): Uint8Array {
+  const files: Record<string, Uint8Array> = {}
+  const manifest = {
+    format: 'piano-bell-project-v1',
+    app: 'Piano Bell',
+    createdAt: new Date().toISOString(),
+    project: { ...input.project, duet: input.project.duet ? { ...input.project.duet, scoreMidiBase64: undefined } : undefined },
+  }
+  files['manifest.json'] = strToU8(JSON.stringify(manifest, null, 2))
+  if (input.performance) {
+    files['performance.mid'] = writeMidi(input.performance.notes, {
+      pedal: input.performance.pedal,
+      ppq: 480,
+      tempoMicroseconds: 500000,
+    })
+  }
+  if (input.cleaned) {
+    files['performance.cleaned.mid'] = writeMidi(input.cleaned.notes, {
+      pedal: input.cleaned.pedal,
+      ppq: 480,
+      tempoMicroseconds: 500000,
+    })
+    files['cleanup.report.json'] = strToU8(JSON.stringify(input.cleaned.report, null, 2))
+  }
+  if (input.duet) {
+    files['score.musicxml'] = strToU8(input.duet.musicxml)
+    files['score.mid'] = input.duet.scoreMidi
+    files['review.json'] = strToU8(JSON.stringify(input.duet.review, null, 2))
+    files['report.json'] = strToU8(JSON.stringify(input.duet.report, null, 2))
+    files['sync.json'] = strToU8(JSON.stringify(input.duet.sync, null, 2))
+    files['frames.csv'] = strToU8(framesToCsv(input.duet.frames))
+  }
+  if (input.sourceBlob && input.sourceBlob.size <= 300 * 1024 * 1024) {
+    const ext = input.project.sourceName.split('.').pop() || 'bin'
+    files[`source.${ext}`] = new Uint8Array(input.sourceBlob instanceof File ? [] : [])
+  }
+  return zipSync(files, { level: 6 })
+}
+
+export async function buildProjectBundleWithSource(input: BundleInput): Promise<Uint8Array> {
+  const base = safeDownloadBase(input.project.name)
+  const files: Record<string, Uint8Array> = {}
+  const manifest = {
+    format: 'piano-bell-project-v1',
+    app: 'Piano Bell',
+    createdAt: new Date().toISOString(),
+    project: { ...input.project, duet: input.project.duet ? { ...input.project.duet, scoreMidiBase64: undefined } : undefined },
+  }
+  files['manifest.json'] = strToU8(JSON.stringify(manifest, null, 2))
+  if (input.performance) {
+    files['performance.mid'] = writeMidi(input.performance.notes, { pedal: input.performance.pedal, ppq: 480, tempoMicroseconds: 500000 })
+  }
+  if (input.cleaned) {
+    files['performance.cleaned.mid'] = writeMidi(input.cleaned.notes, { pedal: input.cleaned.pedal, ppq: 480, tempoMicroseconds: 500000 })
+    files['cleanup.report.json'] = strToU8(JSON.stringify(input.cleaned.report, null, 2))
+  }
+  if (input.duet) {
+    files['score.musicxml'] = strToU8(input.duet.musicxml)
+    files['score.mid'] = input.duet.scoreMidi
+    files['review.json'] = strToU8(JSON.stringify(input.duet.review, null, 2))
+    files['report.json'] = strToU8(JSON.stringify(input.duet.report, null, 2))
+    files['sync.json'] = strToU8(JSON.stringify(input.duet.sync, null, 2))
+    files['frames.csv'] = strToU8(framesToCsv(input.duet.frames))
+  }
+  if (input.sourceBlob && input.sourceBlob.size <= 300 * 1024 * 1024) {
+    const ext = input.project.sourceName.split('.').pop() || 'bin'
+    files[`source.${ext}`] = new Uint8Array(await input.sourceBlob.arrayBuffer())
+  }
+  void base
+  return zipSync(files, { level: 6 })
+}
+
+export function parseProjectBundle(bytes: Uint8Array): { manifest: any; files: Record<string, Uint8Array> } {
+  const files = unzipSync(bytes)
+  if (!files['manifest.json']) throw new Error('项目包缺少 manifest.json')
+  const manifest = JSON.parse(strFromU8(files['manifest.json']))
+  if (manifest.format !== 'piano-bell-project-v1') throw new Error('不是 Piano Bell 项目包')
+  return { manifest, files }
+}
+
+export function duetToProjectRecord(duet: DuetArtifacts): NonNullable<ProjectRecord['duet']> {
+  return {
+    musicxml: duet.musicxml,
+    review: duet.review,
+    scoreMidiBase64: toBase64(duet.scoreMidi),
+    records: duet.records,
+    frames: duet.frames,
+    report: duet.report,
+    sync: duet.sync,
+    engravingConfig: duet.engravingConfig,
+  }
+}
+
+export function duetFromProjectRecord(record: NonNullable<ProjectRecord['duet']>): DuetArtifacts {
+  return {
+    musicxml: record.musicxml,
+    review: record.review,
+    scoreMidi: record.scoreMidiBase64 ? fromBase64(record.scoreMidiBase64) : new Uint8Array(),
+    records: record.records,
+    frames: record.frames,
+    report: record.report,
+    sync: record.sync,
+    engravingConfig: record.engravingConfig,
+  }
+}
+
+export function projectMidiForPlayback(project: ProjectRecord): ParsedMidi | null {
+  return project.performanceMidi ?? null
+}
+
+export function notesToPerformance(notes: MidiNoteEvent[], name: string, duration: number, pedal: Array<{ time: number; value: number }> = []): ParsedMidi {
+  return {
+    name, format: 0, ppq: 480,
+    tracks: [{ index: 0, name: 'Performance', noteCount: notes.length, channels: [0] }],
+    notes, pedal,
+    tempos: [{ time: 0, bpm: 120, microsecondsPerBeat: 500000 }],
+    timeSignatures: [{ tick: 0, time: 0, numerator: 4, denominator: 4 }],
+    keySignatures: [], channelEvents: [], duration, endTime: duration,
+    cleanup: { inputNoteOnEvents: notes.length, retainedNotes: notes.length, unmatchedNoteOffEvents: 0, nonpositiveDurationNotes: 0, unclosedNoteOnEvents: 0 },
+  }
+}
