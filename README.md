@@ -88,6 +88,7 @@ pnpm build
 pnpm test:smoke
 pnpm test:e2e      # 示例 MIDI → DuET → OSMD → 瀑布流 → 清理开关
 pnpm test:audio    # 自动生成 7 秒钢琴 WAV → Transkun → DuET → MusicXML
+pnpm test:midi     # 自动生成 3144 音符长 MIDI，检查弹窗/瀑布流试听信号与增量调度
 ```
 
 E2E 使用持久浏览器 profile 与 Cache Storage，不要把测试脚本改回一次性 `chromium.launch()` + `newContext()`：否则每次都会清空缓存并重新下载模型。持久 profile 默认位于 `%TEMP%\piano-bell-e2e-profile`。
@@ -134,7 +135,7 @@ public/
   python/duet_bridge.py 浏览器内 Python 桥接
 scripts/
   models/export_duet_onnx.py
-  smoke.mjs / e2e-full.mjs / e2e-audio.mjs
+  smoke.mjs / e2e-full.mjs / e2e-audio.mjs / e2e-midi-audio.mjs
 ```
 
 ## 与 Trifle 的对应关系

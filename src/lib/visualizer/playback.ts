@@ -1,11 +1,40 @@
 import type { MidiNoteEvent, ParsedMidi } from '../types'
 
+const SYNTH_LOOKAHEAD_SECONDS = 0.75
+const MIN_SYNTH_NOTE_SECONDS = 0.04
+const MAX_SYNTH_NOTE_SECONDS = 60
+const SYNTH_RELEASE_SECONDS = 0.55
+const SYNTH_VOICE_END_PADDING_SECONDS = 0.1
+
+interface SynthVoice {
+  endAt: number
+  nodes: AudioNode[]
+}
+
+function releaseVoice(voice: SynthVoice): void {
+  for (const node of voice.nodes) {
+    try { (node as OscillatorNode).stop?.() } catch { /* already stopped */ }
+    try { node.disconnect() } catch { /* noop */ }
+  }
+}
+
+function disconnectVoice(voice: SynthVoice): void {
+  for (const node of voice.nodes) {
+    try { node.disconnect() } catch { /* noop */ }
+  }
+}
+
 export class SynthPiano {
   private ctx: AudioContext | null = null
-  private nodes: AudioNode[] = []
+  private voices: SynthVoice[] = []
+  private notes: MidiNoteEvent[] = []
+  private nextIndex = 0
+  private volume = 0.8
 
   ensureContext(): AudioContext {
-    if (!this.ctx) this.ctx = new AudioContext({ latencyHint: 'interactive' })
+    if (!this.ctx || this.ctx.state === 'closed') {
+      this.ctx = new AudioContext({ latencyHint: 'interactive' })
+    }
     return this.ctx
   }
 
@@ -15,44 +44,112 @@ export class SynthPiano {
   }
 
   stopAll(): void {
-    for (const node of this.nodes) {
-      try { (node as OscillatorNode).stop?.() } catch { /* already stopped */ }
-      try { node.disconnect() } catch { /* noop */ }
-    }
-    this.nodes = []
+    for (const voice of this.voices) releaseVoice(voice)
+    this.voices = []
+    this.notes = []
+    this.nextIndex = 0
   }
 
-  scheduleSong(song: ParsedMidi, _startAt: number, fromTime = 0, volume = 0.8): void {
-    const ctx = this.ensureContext()
-    const now = ctx.currentTime + 0.04
-    for (const note of song.notes) {
-      if (note.end <= fromTime) continue
-      const startOffset = Math.max(0, note.start - fromTime)
-      const duration = Math.min(8, Math.max(0.04, note.end - Math.max(note.start, fromTime)))
-      if (startOffset > song.duration - fromTime + 1) continue
-      const when = now + startOffset
-      const freq = 440 * 2 ** ((note.pitch - 69) / 12)
-      const gain = ctx.createGain()
-      const vel = Math.max(0.05, Math.min(1, note.velocity / 127)) * volume
-      gain.gain.setValueAtTime(0.0001, when)
-      gain.gain.exponentialRampToValueAtTime(Math.max(0.001, vel * 0.22), when + 0.012)
-      gain.gain.exponentialRampToValueAtTime(Math.max(0.0001, vel * 0.09), when + Math.min(0.6, duration * 0.45))
-      gain.gain.exponentialRampToValueAtTime(0.0001, when + duration + 0.55)
-      gain.connect(ctx.destination)
-      this.nodes.push(gain)
-      const partials: Array<[number, number, OscillatorType]> = [[1, 0.36, 'triangle'], [2, 0.1, 'sine'], [3, 0.055, 'sine'], [4.01, 0.028, 'sine']]
-      for (const [mult, amp, type] of partials) {
-        const osc = ctx.createOscillator()
-        const pg = ctx.createGain()
-        osc.type = type
-        osc.frequency.setValueAtTime(freq * mult, when)
-        pg.gain.setValueAtTime(amp, when)
-        osc.connect(pg)
-        pg.connect(gain)
-        osc.start(when)
-        osc.stop(when + duration + 0.6)
-        this.nodes.push(osc, pg)
+  private pruneVoices(ctx: AudioContext): void {
+    if (!this.voices.length) return
+    const now = ctx.currentTime
+    let write = 0
+    for (const voice of this.voices) {
+      if (voice.endAt > now) {
+        this.voices[write++] = voice
+      } else {
+        disconnectVoice(voice)
       }
+    }
+    this.voices.length = write
+  }
+
+  private scheduleVoice(note: MidiNoteEvent, when: number, duration: number): void {
+    const ctx = this.ensureContext()
+    const pitch = Number(note.pitch)
+    const freq = 440 * 2 ** ((pitch - 69) / 12)
+    if (!Number.isFinite(freq) || freq <= 0) return
+    const velocity = Number.isFinite(note.velocity) ? note.velocity : 80
+    const gain = ctx.createGain()
+    const vel = Math.max(0.05, Math.min(1, velocity / 127)) * this.volume
+    const releaseAt = when + duration + SYNTH_RELEASE_SECONDS
+    gain.gain.setValueAtTime(0.0001, when)
+    gain.gain.exponentialRampToValueAtTime(Math.max(0.001, vel * 0.22), when + 0.012)
+    gain.gain.exponentialRampToValueAtTime(Math.max(0.0001, vel * 0.09), when + Math.min(0.6, duration * 0.45))
+    gain.gain.exponentialRampToValueAtTime(0.0001, releaseAt)
+    gain.connect(ctx.destination)
+    const nodes: AudioNode[] = [gain]
+    const partials: Array<[number, number, OscillatorType]> = [
+      [1, 0.36, 'triangle'], [2, 0.1, 'sine'], [3, 0.055, 'sine'], [4.01, 0.028, 'sine'],
+    ]
+    for (const [mult, amp, type] of partials) {
+      const osc = ctx.createOscillator()
+      const pg = ctx.createGain()
+      osc.type = type
+      osc.frequency.setValueAtTime(freq * mult, when)
+      pg.gain.setValueAtTime(amp, when)
+      osc.connect(pg)
+      pg.connect(gain)
+      osc.start(when)
+      osc.stop(releaseAt + 0.05)
+      nodes.push(osc, pg)
+    }
+    this.voices.push({ endAt: releaseAt + SYNTH_VOICE_END_PADDING_SECONDS, nodes })
+  }
+
+  start(song: ParsedMidi, fromTime = 0, volume = 0.8): void {
+    this.stopAll()
+    const ctx = this.ensureContext()
+    this.volume = volume
+    const validNotes = song.notes.filter((note) =>
+      Number.isFinite(note.start) && Number.isFinite(note.end) && note.end > note.start && Number.isFinite(note.pitch),
+    )
+    const sorted = validNotes.every((note, index) => index === 0 || note.start >= validNotes[index - 1].start)
+      ? validNotes
+      : [...validNotes].sort((a, b) => a.start - b.start || a.pitch - b.pitch)
+    this.notes = sorted
+    const time = Math.max(0, Number.isFinite(fromTime) ? fromTime : 0)
+    let firstFuture = sorted.length
+    for (let index = 0; index < sorted.length; index++) {
+      const note = sorted[index]
+      if (note.start >= time) {
+        firstFuture = index
+        break
+      }
+      if (note.end > time) {
+        const duration = Math.min(MAX_SYNTH_NOTE_SECONDS, Math.max(MIN_SYNTH_NOTE_SECONDS, note.end - time))
+        this.scheduleVoice(note, ctx.currentTime + 0.02, duration)
+      }
+    }
+    this.nextIndex = firstFuture
+    this.scheduleAhead(time)
+  }
+
+  /** Schedule only notes entering the short look-ahead window instead of building thousands of nodes at once. */
+  scheduleAhead(currentTime: number): void {
+    const ctx = this.ctx
+    if (!ctx || ctx.state === 'closed') return
+    this.pruneVoices(ctx)
+    if (!this.notes.length || this.nextIndex >= this.notes.length) return
+    const horizon = currentTime + SYNTH_LOOKAHEAD_SECONDS
+    while (this.nextIndex < this.notes.length) {
+      const note = this.notes[this.nextIndex]
+      if (note.start > horizon) break
+      this.nextIndex += 1
+      if (note.end <= currentTime) continue
+      const delay = Math.max(0, note.start - currentTime)
+      const when = ctx.currentTime + Math.max(0.015, delay + 0.01)
+      const duration = Math.min(MAX_SYNTH_NOTE_SECONDS, Math.max(MIN_SYNTH_NOTE_SECONDS, note.end - Math.max(note.start, currentTime)))
+      this.scheduleVoice(note, when, duration)
+    }
+  }
+
+  dispose(): void {
+    this.stopAll()
+    const ctx = this.ctx
+    this.ctx = null
+    if (ctx && ctx.state !== 'closed') {
+      void ctx.close().catch(() => undefined)
     }
   }
 }
@@ -70,6 +167,7 @@ export class PlaybackEngine {
   private audioEnabled = true
   private synth = new SynthPiano()
   private lastDriftCheck = 0
+  private playToken = 0
 
   setSong(song: ParsedMidi): void {
     this.pause()
@@ -121,6 +219,7 @@ export class PlaybackEngine {
     if (this.baseTime >= this.duration - 0.001) this.baseTime = 0
     this.anchorWall = performance.now()
     this.playing = true
+    const token = ++this.playToken
     const t = this.baseTime
     const usesMedia = !!this.media && this.audioEnabled
     if (usesMedia && this.media) {
@@ -131,8 +230,10 @@ export class PlaybackEngine {
       }
     } else {
       this.synth.resume().then(() => {
-        if (this.playing) this.synth.scheduleSong(this.song!, 0, t)
-      }).catch(() => undefined)
+        if (this.playing && token === this.playToken) this.synth.start(this.song!, this.getTime())
+      }).catch((error) => {
+        if (this.playing && token === this.playToken) console.error('Piano Bell synth playback failed', error)
+      })
     }
     this.lastDriftCheck = performance.now()
   }
@@ -141,11 +242,13 @@ export class PlaybackEngine {
     if (!this.playing) return
     this.baseTime = this.getTime()
     this.playing = false
+    this.playToken += 1
     this.media?.pause()
     this.synth.stopAll()
   }
 
   stop(): void {
+    this.playToken += 1
     this.playing = false
     this.baseTime = 0
     this.media?.pause()
@@ -168,6 +271,7 @@ export class PlaybackEngine {
   /** Call from requestAnimationFrame; applies small media drift corrections like Trifle's AudioPlayback. */
   tick(): number {
     const t = this.getTime()
+    if (this.playing) this.synth.scheduleAhead(t)
     if (this.playing && this.media && this.audioEnabled) {
       const now = performance.now()
       if (now - this.lastDriftCheck > 250) {
@@ -187,7 +291,10 @@ export class PlaybackEngine {
 
   dispose(): void {
     this.pause()
-    this.synth.stopAll()
+    this.playToken += 1
+    this.playing = false
+    this.media?.pause()
+    this.synth.dispose()
   }
 }
 

@@ -187,7 +187,6 @@ export function WaterfallStage({
     engineRef.current?.seek(value)
     setTime(value)
     webMidiRef.current.reset(song, value)
-    if (engineRef.current?.isPlaying()) { engineRef.current.pause(); engineRef.current.play() }
   }
 
   const toggleMidi = async () => {
