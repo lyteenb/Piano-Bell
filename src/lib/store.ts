@@ -11,6 +11,7 @@ export interface ProgressState {
   stage: string
   progress: number
   message: string
+  step?: string
 }
 
 export interface StudioState {
@@ -76,8 +77,8 @@ export function patchStudio(patch: Partial<StudioState> | ((state: StudioState) 
   }))
 }
 
-export function setProgress(stage: string, progress: number, message: string): void {
-  patchStudio({ progress: { stage, progress: Math.max(0, Math.min(1, progress)), message } })
+export function setProgress(stage: string, progress: number, message: string, step?: string): void {
+  patchStudio({ progress: { stage, progress: Math.max(0, Math.min(1, progress)), message, ...(step ? { step } : {}) } })
 }
 
 export function resetStudio(keepRecent = true): void {

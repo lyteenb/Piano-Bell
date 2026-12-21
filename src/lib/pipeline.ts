@@ -82,7 +82,7 @@ async function engraveFromRecords(
     f.time, f.p_background, f.p_ordinary_beat, f.p_downbeat, f.p_any_beat,
     f.phase_cos_raw, f.phase_sin_raw, f.bar_phase_0_1,
   ])
-  onProgress({ stage: 'engrave', progress: progressStart, message: '可读化排版 · 加载 DuET 原版 Python 模块' })
+  onProgress({ stage: 'engrave', progress: progressStart, message: '可读化排版 · 加载 DuET 原版 Python 模块', step: 'pyodide' })
   const engraving = await runEngraving({
     performance: {
       notes: sorted.map((n) => ({ pitch: n.pitch, onset: n.start, offset: n.end, vel: n.velocity })),
@@ -93,10 +93,17 @@ async function engraveFromRecords(
     records, frames: frameRows, title,
     config: engravingConfig as unknown as Record<string, unknown>,
     engraving_version: '1.3.2',
-  }, (p) => onProgress({ ...p, progress: progressStart + Number(p.progress ?? 0) * progressSpan }))
+  }, (p) => {
+    const stage = String(p.stage ?? 'engrave')
+    onProgress({
+      ...p,
+      progress: progressStart + Number(p.progress ?? 0) * progressSpan,
+      step: stage === 'pyodide' ? 'pyodide' : 'engrave',
+    })
+  })
   const scoreMidi = buildScoreMidi(engraving.score_notes)
   const sync = buildSync(normalized, records, sorted, engraving.bar_starts, engraving.bar_lengths, duration)
-  onProgress({ stage: 'done', progress: 1, message: 'DuET 完成' })
+  onProgress({ stage: 'done', progress: 1, message: 'DuET 完成', step: 'complete' })
   return {
     musicxml: engraving.musicxml,
     review: reviewList(engraving.review),
@@ -121,10 +128,15 @@ export async function runDuetPipeline(
   const notes = normalized.notes
   if (!notes.length) throw new Error('没有可用于 DuET 的有效音符。')
   const duration = Math.max(normalized.duration, ...notes.map((n) => n.end))
-  onProgress({ stage: 'duet', progress: 0.02, message: '启动 DuET FP32 / WebGPU' })
+  onProgress({ stage: 'duet', progress: 0.02, message: '启动 DuET FP32 / WebGPU', step: 'duet-model' })
   const duet = await runDuetInference(notes, normalized.pedal, duration, (p) => {
     const raw = Number(p.progress ?? 0)
-    onProgress({ ...p, progress: 0.02 + raw * 0.48 })
+    const stage = String(p.stage ?? 'duet')
+    onProgress({
+      ...p,
+      progress: 0.02 + raw * 0.48,
+      step: stage === 'decode' || stage === 'done' ? 'duet-decode' : 'duet-model',
+    })
   })
   return engraveFromRecords(normalized, duet.records, duet.frames, title, engravingConfig, 0.52, 0.46, onProgress)
 }

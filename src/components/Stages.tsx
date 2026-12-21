@@ -10,7 +10,9 @@ import {
 } from '@tabler/icons-react'
 import type { CleanupOptions, DuetArtifacts, EngravingConfig, ParsedMidi, ProjectRecord } from '../lib/types'
 import type { CleanedResult } from '../lib/types'
+import { AUDIO_PIPELINE_STEPS, resolvePipelineStepState } from '../lib/pipelineSteps'
 import { InfoTip } from './InfoTip'
+import { OfflineDinoGame } from './OfflineDinoGame'
 import { ScoreView, type ScoreViewHandle } from './ScoreView'
 import { PlaybackEngine } from '../lib/visualizer/playback'
 import { fromHexInput, toHexInput, type ScoreSettings } from '../lib/visualizer/settings'
@@ -100,22 +102,27 @@ export function InputStage({ gpu, dragging, onDragState, onFile, recent, onOpenP
   )
 }
 
-export function TranscribeStage({ busy, progress, waveform, performance, hasTranskun, onRetryDuet, error }: {
+export function TranscribeStage({ busy, progress, waveform, performance, hasTranskun, hasDuet, onRetryDuet, error }: {
   busy: boolean
-  progress: { stage: string; progress: number; message: string }
+  progress: { stage: string; progress: number; message: string; step?: string }
   waveform: number[]
   performance: ParsedMidi | null
   hasTranskun: boolean
+  hasDuet: boolean
   onRetryDuet: () => void
   error: string | null
 }) {
-  const pipelineSteps = [
-    { title: '媒体解码', detail: 'WebCodecs / MediaBunny 提取 44.1 kHz 单声道 PCM', done: progress.progress >= 0.2 },
-    { title: 'Transkun 2.0.1', detail: '57 MB ONNX · 16 秒窗口 / 8 秒步进 · hf-mirror', done: hasTranskun || !!performance },
-    { title: '输入卫生', detail: '非法事件、未闭合 note-off、音域与时值报告', done: hasTranskun || !!performance },
-    { title: 'DuET FP32', detail: '1.07 亿参数 · 8 秒历史 + 32 秒窗口 · WebGPU', done: false },
-    { title: '可读化排版', detail: 'DuET 原版 Python 模块运行于 Pyodide', done: false },
-  ]
+  const stepStates = resolvePipelineStepState(progress.step, busy, hasTranskun, hasDuet, progress.progress)
+  const pipelineSteps = AUDIO_PIPELINE_STEPS.map((step, index) => ({ ...step, state: stepStates[index] }))
+  const displayProgress = hasDuet ? 1 : busy ? progress.progress : hasTranskun ? 0.5 : progress.progress
+  const pipelineStatus = busy
+    ? (progress.message || '处理中')
+    : hasDuet
+      ? 'DuET 完成'
+      : hasTranskun
+        ? (error ? 'DuET 待重试' : '等待运行 DuET')
+        : error ? '处理中断' : '等待输入'
+  const progressColor = hasDuet ? 'teal' : busy ? 'felt' : hasTranskun ? 'brass' : 'gray'
   return (
     <div className="stage-scroll"><div className="stage-container transcribe-stage">
       <section className="stage-header"><div><h1>{busy ? '正在把声音变成可编辑的音符' : hasTranskun ? '演奏已进入工作台' : '准备处理输入'}</h1></div>{busy && <Badge color="felt" variant="light" size="lg">端侧运行中</Badge>}</section>
@@ -125,28 +132,30 @@ export function TranscribeStage({ busy, progress, waveform, performance, hasTran
           <Group justify="space-between"><div><h3>{performance?.name || '等待音频'}</h3></div><Badge leftSection={<IconWaveSine size={13} />} variant="light" color="teal">{performance ? `${performance.notes.length} 个音符` : '尚无音符'}</Badge></Group>
           <div className="waveform-bars" aria-label="音频波形">{waveform.length ? waveform.map((v, i) => <span key={i} style={{ height: `${Math.max(4, v * 100)}%` }} />) : Array.from({ length: 96 }, (_, i) => <span key={i} style={{ height: `${20 + Math.sin(i * 0.52) * 12 + ((i * 17) % 19)}%` }} />)}</div>
           <div className="wave-axis"><span>00:00</span><span>{formatDuration(performance?.duration ?? 0)}</span></div>
+          <OfflineDinoGame />
         </Paper>
         <Paper className="pipeline-panel" radius="md" p="lg">
           <div className="panel-title-row">
             <h3>处理流水线</h3>
-            <InfoTip label="查看处理流水线说明" width={380}>
-              <Stack gap={8}>
+            <InfoTip label="查看处理流水线说明" width={400}>
+              <Stack gap={7}>
                 {pipelineSteps.map((step) => (
-                  <div key={step.title}><Text size="xs" fw={600} c="dark">{step.title}</Text><Text size="xs" c="dimmed">{step.detail}</Text></div>
+                  <div key={step.id}><Text size="xs" fw={600} c="dark">{step.title}</Text><Text size="xs" c="dimmed">{step.detail}</Text></div>
                 ))}
               </Stack>
             </InfoTip>
           </div>
-          <Stack gap="xs" mt="md">
+          <Stack gap={6} mt="md">
             {pipelineSteps.map((step, i) => (
-              <div className={`pipe-step ${step.done ? 'done' : ''} ${busy && Math.floor(progress.progress * 5) === i ? 'active' : ''}`} key={step.title}>
-                <span className="pipe-dot">{step.done ? <IconCheck size={13} /> : String(i + 1).padStart(2, '0')}</span>
+              <div className={`pipe-step ${step.state}`} key={step.id} aria-current={step.state === 'active' ? 'step' : undefined}>
+                <span className="pipe-dot">{step.state === 'done' ? <IconCheck size={13} /> : String(i + 1).padStart(2, '0')}</span>
                 <div><strong>{step.title}</strong></div>
+                {step.state === 'active' && <span className="pipe-step-status">进行中</span>}
               </div>
             ))}
           </Stack>
-          {busy && <div className="pipeline-progress"><Group justify="space-between"><Text size="xs">{progress.message || '处理中'}</Text><Text size="xs" className="mono">{Math.round(progress.progress * 100)}%</Text></Group><Progress value={progress.progress * 100} color="felt" size="md" radius="xl" /></div>}
-          {!busy && performance && !error && <Button mt="md" color="felt" rightSection={<IconArrowRight size={16} />} onClick={onRetryDuet} leftSection={<IconRefresh size={15} />}>使用 DuET 继续生成乐谱</Button>}
+          <div className="pipeline-progress"><Group justify="space-between" mb={6}><Text size="xs">{pipelineStatus}</Text><Text size="xs" className="mono">{Math.round(displayProgress * 100)}%</Text></Group><Progress value={displayProgress * 100} color={progressColor} size="md" radius="xl" /></div>
+          {!busy && performance && !error && <Button mt="md" color="felt" rightSection={<IconArrowRight size={16} />} onClick={onRetryDuet} leftSection={<IconRefresh size={15} />}>{hasDuet ? '重新运行 DuET 全流程' : '使用 DuET 继续生成乐谱'}</Button>}
         </Paper>
       </div>
     </div></div>

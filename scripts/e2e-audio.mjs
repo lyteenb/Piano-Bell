@@ -37,21 +37,53 @@ page.on('pageerror', (e) => errors.push(e.message))
 page.on('console', (m) => { if (m.type() === 'error' && !m.text().includes('onnxruntime') && !m.text().includes('ERR_FILE_NOT_FOUND')) errors.push(m.text()) })
 await page.goto(url, { waitUntil: 'networkidle', timeout: 60000 })
 await page.locator('input[type=file][accept*=".wav"]').first().setInputFiles(wav)
+await page.locator('.pipe-step').first().waitFor({ state: 'visible', timeout: 10000 })
+const pipelineStepCount = await page.locator('.pipe-step').count()
+if (pipelineStepCount !== 10) throw new Error(`Expected 10 detailed pipeline steps, found ${pipelineStepCount}`)
+const dino = page.locator('.offline-game')
+await dino.waitFor({ state: 'visible', timeout: 5000 })
+const dinoHeight = (await dino.boundingBox())?.height ?? 0
+if (dinoHeight < 180) throw new Error(`Offline dino game is too small: ${dinoHeight}px`)
+await dino.click()
+if (await dino.getAttribute('data-game-state') !== 'running') throw new Error('Offline dino game did not start')
+const stepBounds = [3, 14, 17, 39, 48, 51, 60, 76, 94, 100]
+const seenSteps = new Set()
+const syncMismatches = []
 const started = Date.now(); let last = ''
 for (let i = 0; i < 180; i++) {
   await page.waitForTimeout(2500)
-  const info = await page.evaluate(() => ({
-    busy: document.querySelector('.global-busy')?.textContent || '',
-    score: !!document.querySelector('.score-sheet'),
-    alert: document.querySelector('.global-alert')?.textContent || document.querySelector('.mantine-Notification-root')?.textContent || '',
-    h1: document.querySelector('h1')?.textContent || '',
-  }))
+  const info = await page.evaluate(() => {
+    const stepEls = [...document.querySelectorAll('.pipe-step')]
+    const activeIdx = stepEls.findIndex((el) => el.classList.contains('active'))
+    const progressText = document.querySelector('.pipeline-progress .mono')?.textContent?.trim() || ''
+    return {
+      busy: document.querySelector('.global-busy')?.textContent || '',
+      score: !!document.querySelector('.score-sheet'),
+      alert: document.querySelector('.global-alert')?.textContent || document.querySelector('.mantine-Notification-root')?.textContent || '',
+      h1: document.querySelector('h1')?.textContent || '',
+      pipeline: {
+        count: stepEls.length,
+        activeIdx,
+        activeTitle: stepEls[activeIdx]?.querySelector('strong')?.textContent || '',
+        percent: Number.parseInt(progressText, 10),
+      },
+    }
+  })
+  if (info.pipeline.count === 10) {
+    if (info.pipeline.activeTitle) seenSteps.add(info.pipeline.activeTitle)
+    if (info.pipeline.activeIdx >= 0 && Number.isFinite(info.pipeline.percent)) {
+      const expectedIdx = stepBounds.findIndex((upper) => info.pipeline.percent < upper)
+      if (expectedIdx !== info.pipeline.activeIdx) syncMismatches.push(`${info.pipeline.percent}% -> ${info.pipeline.activeTitle} (expected index ${expectedIdx})`)
+    }
+  }
   const text = info.busy || info.h1
   if (text !== last) { console.log(`[${Math.round((Date.now() - started) / 1000)}s]`, text); last = text }
   if (info.score) { console.log('AUDIO_PIPELINE_READY', Math.round((Date.now() - started) / 1000), 's'); break }
   if (info.alert.includes('失败') || info.alert.includes('没有完成')) throw new Error(`Audio pipeline failed: ${info.alert}`)
   if (i === 179) throw new Error('Timed out waiting for audio pipeline')
 }
+console.log('pipeline steps seen:', [...seenSteps])
+if (syncMismatches.length) throw new Error(`Pipeline step/progress sync mismatches: ${syncMismatches.slice(0, 5).join('; ')}`)
 console.log('score badges:', await page.locator('.score-sheet-meta .mantine-Badge-label').allTextContents())
 const shot = path.join(os.tmpdir(), 'piano-bell-e2e-audio.png'); await page.screenshot({ path: shot, fullPage: true }); console.log('screenshot:', shot)
 if (errors.length) { console.error(errors.slice(0, 12).join('\n')); process.exitCode = 1 }
