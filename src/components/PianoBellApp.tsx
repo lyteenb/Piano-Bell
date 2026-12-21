@@ -31,6 +31,7 @@ import { cloneSettings, DEFAULT_VISUAL_SETTINGS, type VisualSettings } from '../
 import { InputStage, ReviewStage, ScoreStage, TranscribeStage } from './Stages'
 import { InfoTip } from './InfoTip'
 import { MediaClipModal, type MediaClipSelection } from './MediaClipModal'
+import { MidiPreviewModal, type MidiModalSelection } from './MidiPreviewModal'
 import { WaterfallStage } from './WaterfallStage'
 
 function projectNameFromFile(name: string): string {
@@ -47,7 +48,9 @@ interface ProcessMediaOptions {
   start: number
   end: number | null
   skipDuet: boolean
+  engravingConfig: EngravingConfig
   mono: MonoAudio | null
+  parsed?: ParsedMidi | null
 }
 
 export function PianoBellApp({ routeMode }: { routeMode?: AppMode }) {
@@ -60,6 +63,8 @@ export function PianoBellApp({ routeMode }: { routeMode?: AppMode }) {
   const [modelSources, setSources] = useState<ModelSources>(() => getDefaultModelSources())
   const [pendingMedia, setPendingMedia] = useState<PendingMedia | null>(null)
   const pendingMediaRef = useRef<PendingMedia | null>(null)
+  const [pendingMidi, setPendingMidi] = useState<File | null>(null)
+  const pendingMidiRef = useRef<File | null>(null)
   const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const recentQuery = useQuery({ queryKey: ['recent-projects'], queryFn: listProjects, staleTime: 0 })
 
@@ -193,7 +198,7 @@ export function PianoBellApp({ routeMode }: { routeMode?: AppMode }) {
     if (oldUrl) URL.revokeObjectURL(oldUrl)
     const id = newProjectId()
     const name = projectNameFromFile(file.name)
-    const skipDuet = kind === 'midi' ? false : options.skipDuet
+    const skipDuet = options.skipDuet
     const preDecoded = kind === 'midi' ? null : options.mono
     const initialClipStart = kind === 'midi' ? 0 : Math.max(0, options.start)
     const initialClipEnd = kind === 'midi' ? null : options.end
@@ -201,7 +206,7 @@ export function PianoBellApp({ routeMode }: { routeMode?: AppMode }) {
       projectId: id, projectName: name, sourceFile: file, sourceBlob: file, sourceUrl: url, sourceKind: kind,
       sourceName: file.name, clipStart: initialClipStart, clipEnd: initialClipEnd, skipDuet,
       waveform: [], performanceMidi: null, transkunResult: null, cleanedResult: null,
-      playbackMidi: null, duetArtifacts: null, cleanupOptions: { ...DEFAULT_CLEANUP_OPTIONS }, engravingConfig: { ...DEFAULT_ENGRAVING_CONFIG },
+      playbackMidi: null, duetArtifacts: null, cleanupOptions: { ...DEFAULT_CLEANUP_OPTIONS }, engravingConfig: { ...options.engravingConfig },
       visualSettings: cloneSettings(DEFAULT_VISUAL_SETTINGS), error: null, busy: true, mode: kind === 'midi' ? 'review' : 'transcribe',
       progress: kind === 'midi'
         ? { stage: 'input', progress: 0.01, message: '读取文件' }
@@ -212,13 +217,23 @@ export function PianoBellApp({ routeMode }: { routeMode?: AppMode }) {
     try {
       if (kind === 'midi') {
         setProgress('midi', 0.15, '解析 Standard MIDI File')
-        const parsed = parseMidiFile(await file.arrayBuffer(), file.name)
+        const parsed = options.parsed ?? parseMidiFile(await file.arrayBuffer(), file.name)
         const peaks = new Array(160).fill(0)
         for (const note of parsed.notes) {
           const idx = Math.min(peaks.length - 1, Math.max(0, Math.floor((note.start / Math.max(0.1, parsed.duration)) * peaks.length)))
           peaks[idx] = Math.min(1, peaks[idx] + note.velocity / 160)
         }
-        patchStudio({ performanceMidi: parsed, playbackMidi: parsed, waveform: peaks, progress: { stage: 'midi', progress: 0.4, message: `已解析 ${parsed.notes.length} 个音符` } })
+        if (skipDuet) {
+          patchStudio({
+            performanceMidi: parsed, playbackMidi: parsed, waveform: peaks,
+            busy: false, error: null, mode: 'perform', skipDuet: true,
+            progress: { stage: 'done', progress: 1, message: `已跳过 DuET · ${parsed.notes.length} 个音符`, step: 'complete' },
+          })
+          await saveNow(true)
+          notifications.show({ color: 'teal', title: '演奏 MIDI 已就绪', message: '已跳过 DuET，直接进入瀑布流。' })
+          return
+        }
+        patchStudio({ performanceMidi: parsed, playbackMidi: parsed, waveform: peaks, engravingConfig: { ...options.engravingConfig }, progress: { stage: 'midi', progress: 0.4, message: `已解析 ${parsed.notes.length} 个音符` } })
         await saveNow(true)
         await runDuet(parsed, 0.4)
         return
@@ -285,17 +300,40 @@ export function PianoBellApp({ routeMode }: { routeMode?: AppMode }) {
       start: selection.start,
       end: selection.end,
       skipDuet: selection.skipDuet,
+      engravingConfig: selection.engravingConfig,
       mono: selection.mono,
+    })
+  }
+
+  const openMidiPreview = (file: File) => {
+    pendingMidiRef.current = file
+    setPendingMidi(file)
+  }
+
+  const cancelMidiPreview = () => {
+    pendingMidiRef.current = null
+    setPendingMidi(null)
+  }
+
+  const confirmMidiPreview = (selection: MidiModalSelection) => {
+    const file = pendingMidiRef.current
+    if (!file) return
+    pendingMidiRef.current = null
+    setPendingMidi(null)
+    void processSourceFile(file, 'midi', URL.createObjectURL(file), {
+      start: 0,
+      end: null,
+      skipDuet: selection.skipDuet,
+      engravingConfig: selection.engravingConfig,
+      mono: null,
+      parsed: selection.parsed,
     })
   }
 
   const handleFile = (file: File) => {
     if (/\.zip$/i.test(file.name)) { void importProjectBundle(file); return }
     const kind = isMidiFile(file) || /\.(mid|midi)$/i.test(file.name) ? 'midi' : isVideoFile(file) ? 'video' : 'audio'
-    if (kind === 'midi') {
-      void processSourceFile(file, 'midi', URL.createObjectURL(file), { start: 0, end: null, skipDuet: false, mono: null })
-      return
-    }
+    if (kind === 'midi') { openMidiPreview(file); return }
     openMediaPreview(file, kind)
   }
 
@@ -518,6 +556,12 @@ export function PianoBellApp({ routeMode }: { routeMode?: AppMode }) {
         kind={pendingMedia?.kind ?? 'audio'}
         onCancel={cancelMediaPreview}
         onConfirm={confirmMediaPreview}
+      />
+      <MidiPreviewModal
+        opened={!!pendingMidi}
+        file={pendingMidi}
+        onCancel={cancelMidiPreview}
+        onConfirm={confirmMidiPreview}
       />
       <Drawer opened={settingsOpen} onClose={() => setSettingsOpen(false)} position="right" size="md" title="模型、设备与本地数据" overlayProps={{ backgroundOpacity: 0.35, blur: 2 }}>
         <Stack gap="lg">

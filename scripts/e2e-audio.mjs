@@ -42,6 +42,12 @@ await page.locator('input[type=file][accept*=".wav"]').first().setInputFiles(wav
 await page.locator('.clip-timeline').waitFor({ state: 'visible', timeout: 10000 })
 if (await page.locator('.pipe-step').count() !== 0) throw new Error('Processing started before clip confirmation')
 await page.locator('.clip-waveform').waitFor({ state: 'visible', timeout: 30000 })
+if (await page.locator('.clip-duet-switches .mantine-Switch-root').count() !== 5) throw new Error('DuET readable options should be shown in the modal when not skipping')
+await page.getByRole('switch', { name: '跳过 DuET' }).check({ force: true })
+if (await page.locator('.clip-duet-switches').count() !== 0) throw new Error('DuET readable options should hide when skipping')
+await page.getByRole('switch', { name: '跳过 DuET' }).uncheck({ force: true })
+if (await page.locator('.clip-duet-switches').count() !== 1) throw new Error('DuET readable options should return when skip is off')
+await page.getByRole('switch', { name: '滑音线' }).uncheck({ force: true })
 await page.locator('audio').evaluate((el) => el.readyState >= 1 ? true : new Promise((resolve) => el.addEventListener('loadedmetadata', () => resolve(true), { once: true })))
 await page.getByRole('button', { name: '播放选中片段' }).click()
 let previewTime = 0
@@ -111,9 +117,10 @@ const savedClip = await page.evaluate(async () => {
   const db = await new Promise((resolve, reject) => { const r = indexedDB.open('piano-bell-local', 1); r.onsuccess = () => resolve(r.result); r.onerror = () => reject(r.error) })
   const all = await new Promise((resolve, reject) => { const r = db.transaction('projects', 'readonly').objectStore('projects').getAll(); r.onsuccess = () => resolve(r.result); r.onerror = () => reject(r.error) })
   const latest = all.sort((a, b) => b.updatedAt - a.updatedAt)[0]
-  return latest ? { clipStart: latest.clipStart, clipEnd: latest.clipEnd, skipDuet: latest.skipDuet, duration: latest.duration } : null
+  return latest ? { clipStart: latest.clipStart, clipEnd: latest.clipEnd, skipDuet: latest.skipDuet, duration: latest.duration, autoGliss: latest.duet?.engravingConfig?.auto_gliss } : null
 })
 if (!savedClip || Math.abs((savedClip.clipStart ?? 0) - 0.5) > 0.05 || Math.abs((savedClip.clipEnd ?? 0) - 5.5) > 0.05) throw new Error(`Trimmed clip was not persisted: ${JSON.stringify(savedClip)}`)
+if (savedClip.autoGliss !== false) throw new Error('DuET modality option selected in the modal was not applied')
 console.log('saved clip:', savedClip)
 const shot = path.join(os.tmpdir(), 'piano-bell-e2e-audio.png'); await page.screenshot({ path: shot, fullPage: true }); console.log('screenshot:', shot)
 
@@ -121,6 +128,7 @@ const shot = path.join(os.tmpdir(), 'piano-bell-e2e-audio.png'); await page.scre
 await page.locator('.floating-mode-tabs button', { hasText: '整理' }).click()
 await page.waitForSelector('.engrave-paper', { timeout: 10000 })
 if (await page.locator('.engrave-paper input[type=checkbox]').count() !== 5) throw new Error('DuET readable options should be shown for non-skipped projects')
+if (await page.getByRole('switch', { name: '滑音线' }).isChecked()) throw new Error('Review should retain the modal DuET option setting')
 
 // 3) Skip-DuET pass: go straight to waterfall, disable score and score sync, hide readable options.
 await page.locator('.floating-mode-tabs button', { hasText: '输入' }).click()
@@ -128,6 +136,7 @@ await page.waitForTimeout(300)
 await page.locator('input[type=file][accept*=".wav"]').first().setInputFiles(wav)
 await page.locator('.clip-waveform').waitFor({ state: 'visible', timeout: 30000 })
 await page.getByRole('switch', { name: '跳过 DuET' }).check({ force: true })
+if (await page.locator('.clip-duet-switches').count() !== 0) throw new Error('DuET readable options should be hidden before skipping')
 await page.getByRole('button', { name: '开始转写并进入瀑布流' }).click()
 await page.locator('.waterfall-stage').waitFor({ state: 'visible', timeout: 60000 })
 await page.waitForTimeout(500)

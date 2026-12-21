@@ -6,11 +6,14 @@ import {
   IconAlertCircle, IconFileMusic, IconPlayerPause, IconPlayerPlay, IconRotateClockwise, IconVideo,
 } from '@tabler/icons-react'
 import { computePcmPeaks, extractMonoAudio, type MonoAudio } from '../lib/media'
+import { DEFAULT_ENGRAVING_CONFIG, type EngravingConfig } from '../lib/types'
+import { DuetOptionsPanel } from './DuetOptionsPanel'
 
 export interface MediaClipSelection {
   start: number
   end: number
   skipDuet: boolean
+  engravingConfig: EngravingConfig
   mono: MonoAudio
 }
 
@@ -60,6 +63,7 @@ export function MediaClipModal({ opened, file, url, kind, onCancel, onConfirm }:
   const [playing, setPlaying] = useState(false)
   const [loop, setLoop] = useState(true)
   const [skipDuet, setSkipDuet] = useState(false)
+  const [engravingConfig, setEngravingConfig] = useState<EngravingConfig>({ ...DEFAULT_ENGRAVING_CONFIG })
   const [peaks, setPeaks] = useState<number[]>([])
   const [preparing, setPreparing] = useState(false)
   const [prepareProgress, setPrepareProgress] = useState(0)
@@ -93,6 +97,7 @@ export function MediaClipModal({ opened, file, url, kind, onCancel, onConfirm }:
     setPlaying(false)
     setLoop(true)
     setSkipDuet(false)
+    setEngravingConfig({ ...DEFAULT_ENGRAVING_CONFIG })
     setPeaks([])
     setPreparing(true)
     setPrepareProgress(0)
@@ -275,7 +280,7 @@ export function MediaClipModal({ opened, file, url, kind, onCancel, onConfirm }:
     const mono = monoRef.current
     if (!canConfirm || !mono) return
     pausePreview()
-    onConfirm({ start, end, skipDuet, mono })
+    onConfirm({ start, end, skipDuet, engravingConfig, mono })
   }
 
   const waveform = useMemo(() => (
@@ -298,6 +303,7 @@ export function MediaClipModal({ opened, file, url, kind, onCancel, onConfirm }:
       centered
       closeOnClickOutside={false}
       overlayProps={{ backgroundOpacity: 0.42, blur: 3 }}
+      classNames={{ content: 'clip-modal-content', body: 'clip-modal-body' }}
       className="media-clip-modal"
     >
       {shownClip && (
@@ -412,6 +418,8 @@ export function MediaClipModal({ opened, file, url, kind, onCancel, onConfirm }:
             </div>
             <Switch size="md" color="felt" checked={skipDuet} onChange={(event) => setSkipDuet(event.currentTarget.checked)} aria-label="跳过 DuET" />
           </div>
+
+          {!skipDuet && <DuetOptionsPanel value={engravingConfig} onChange={setEngravingConfig} />}
 
           {prepareError && (
             <Alert color="red" variant="light" icon={<IconAlertCircle size={17} />}>

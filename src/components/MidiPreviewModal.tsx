@@ -1,0 +1,245 @@
+import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
+import { ActionIcon, Alert, Badge, Button, Group, Loader, Modal, Stack, Switch, Text } from '@mantine/core'
+import {
+  IconAlertCircle, IconFileMusic, IconPlayerPause, IconPlayerPlay, IconRotateClockwise,
+} from '@tabler/icons-react'
+import { parseMidiFile } from '../lib/midi'
+import { DEFAULT_ENGRAVING_CONFIG, type EngravingConfig, type ParsedMidi } from '../lib/types'
+import { PlaybackEngine } from '../lib/visualizer/playback'
+import { DuetOptionsPanel } from './DuetOptionsPanel'
+import { PianoRollPreview } from './Stages'
+
+export interface MidiModalSelection {
+  parsed: ParsedMidi
+  skipDuet: boolean
+  engravingConfig: EngravingConfig
+}
+
+interface MidiPreviewModalProps {
+  opened: boolean
+  file: File | null
+  onCancel: () => void
+  onConfirm: (selection: MidiModalSelection) => void
+}
+
+function clamp(value: number, min: number, max: number): number {
+  return Math.max(min, Math.min(max, value))
+}
+
+function formatClock(seconds: number, precise = false): string {
+  if (!Number.isFinite(seconds) || seconds < 0) return precise ? '0:00.00' : '0:00'
+  const minutes = Math.floor(seconds / 60)
+  const rest = seconds - minutes * 60
+  if (precise) return `${minutes}:${rest.toFixed(2).padStart(5, '0')}`
+  return `${minutes}:${String(Math.floor(rest)).padStart(2, '0')}`
+}
+
+function formatBytes(bytes: number): string {
+  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
+  if (bytes >= 1024) return `${Math.round(bytes / 1024)} KB`
+  return `${bytes} B`
+}
+
+export function MidiPreviewModal({ opened, file, onCancel, onConfirm }: MidiPreviewModalProps) {
+  const engineRef = useRef<PlaybackEngine | null>(null)
+  const rollRef = useRef<HTMLDivElement>(null)
+  const lastFileRef = useRef<File | null>(null)
+  const [parsed, setParsed] = useState<ParsedMidi | null>(null)
+  const [loading, setLoading] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const [playing, setPlaying] = useState(false)
+  const [currentTime, setCurrentTime] = useState(0)
+  const [skipDuet, setSkipDuet] = useState(false)
+  const [engravingConfig, setEngravingConfig] = useState<EngravingConfig>({ ...DEFAULT_ENGRAVING_CONFIG })
+
+  if (file) lastFileRef.current = file
+  const shownFile = file ?? lastFileRef.current
+
+  useEffect(() => {
+    if (!opened || !file) return
+    let cancelled = false
+    engineRef.current?.dispose()
+    engineRef.current = null
+    setParsed(null)
+    setLoading(true)
+    setError(null)
+    setPlaying(false)
+    setCurrentTime(0)
+    setSkipDuet(false)
+    setEngravingConfig({ ...DEFAULT_ENGRAVING_CONFIG })
+
+    void file.arrayBuffer().then((buffer) => {
+      if (cancelled) return
+      const midi = parseMidiFile(buffer, file.name)
+      if (cancelled) return
+      const engine = new PlaybackEngine()
+      engine.setSong(midi)
+      engine.setMedia(null, null, 0, false)
+      engine.setDuration(midi.duration)
+      engineRef.current = engine
+      setParsed(midi)
+      setLoading(false)
+    }).catch((reason) => {
+      if (cancelled) return
+      setError(reason instanceof Error ? reason.message : String(reason))
+      setLoading(false)
+    })
+
+    return () => {
+      cancelled = true
+      engineRef.current?.dispose()
+      engineRef.current = null
+    }
+  }, [opened, file])
+
+  useEffect(() => {
+    if (!playing || !opened) return
+    let raf = 0
+    let lastUi = 0
+    const tick = (now: number) => {
+      const engine = engineRef.current
+      if (!engine) return
+      const time = engine.tick()
+      if (!engine.isPlaying()) {
+        setCurrentTime(engine.getTime())
+        setPlaying(false)
+        return
+      }
+      if (now - lastUi > 40) {
+        lastUi = now
+        setCurrentTime(time)
+      }
+      raf = requestAnimationFrame(tick)
+    }
+    raf = requestAnimationFrame(tick)
+    return () => cancelAnimationFrame(raf)
+  }, [playing, opened])
+
+  const handleCancel = () => {
+    engineRef.current?.pause()
+    setPlaying(false)
+    onCancel()
+  }
+
+  const togglePlayback = () => {
+    const engine = engineRef.current
+    if (!engine || !parsed || parsed.duration <= 0) return
+    if (engine.isPlaying()) {
+      engine.pause()
+      setPlaying(false)
+      setCurrentTime(engine.getTime())
+      return
+    }
+    if (engine.getTime() >= engine.getDuration() - 0.02) engine.seek(0)
+    engine.play()
+    setPlaying(true)
+  }
+
+  const restartPreview = () => {
+    engineRef.current?.stop()
+    setPlaying(false)
+    setCurrentTime(0)
+  }
+
+  const seekFromPointer = (event: ReactPointerEvent<HTMLDivElement>) => {
+    const engine = engineRef.current
+    const rect = rollRef.current?.getBoundingClientRect()
+    if (!engine || !rect || !parsed || parsed.duration <= 0) return
+    const ratio = clamp((event.clientX - rect.left) / rect.width, 0, 1)
+    const target = ratio * parsed.duration
+    engine.seek(target)
+    setCurrentTime(target)
+    setPlaying(engine.isPlaying())
+  }
+
+  const canConfirm = !loading && !error && !!parsed && parsed.notes.length > 0 && parsed.duration > 0
+
+  const handleConfirm = () => {
+    if (!canConfirm || !parsed) return
+    engineRef.current?.pause()
+    setPlaying(false)
+    onConfirm({ parsed, skipDuet, engravingConfig })
+  }
+
+  const currentPercent = parsed && parsed.duration > 0 ? clamp(currentTime / parsed.duration, 0, 1) * 100 : 0
+
+  return (
+    <Modal
+      opened={opened}
+      onClose={handleCancel}
+      title="MIDI 预览与处理选项"
+      size="760px"
+      centered
+      closeOnClickOutside={false}
+      overlayProps={{ backgroundOpacity: 0.42, blur: 3 }}
+      classNames={{ content: 'clip-modal-content', body: 'clip-modal-body' }}
+    >
+      {shownFile && (
+        <Stack gap="md">
+          <div className="clip-file-row">
+            <div className="clip-file-meta">
+              <Badge variant="light" color="brass" size="sm" leftSection={<IconFileMusic size={13} />}>MIDI</Badge>
+              <strong title={shownFile.name}>{shownFile.name}</strong>
+            </div>
+            <span className="clip-file-size">{formatBytes(shownFile.size)}</span>
+          </div>
+
+          {loading && (
+            <div className="midi-preview-loading">
+              <Loader size="sm" color="teal" />
+              <Text size="xs" c="dimmed">正在解析 MIDI…</Text>
+            </div>
+          )}
+
+          {error && (
+            <Alert color="red" variant="light" icon={<IconAlertCircle size={17} />}>
+              <Text size="xs">{error}</Text>
+            </Alert>
+          )}
+
+          {parsed && !error && (
+            <>
+              <div className="midi-preview-stats">
+                <span>{parsed.notes.length} 个音符</span>
+                <span>{parsed.tracks.length} 轨</span>
+                <span>{formatClock(parsed.duration, true)}</span>
+              </div>
+              <div ref={rollRef} className="midi-preview-roll" onPointerDown={seekFromPointer}>
+                <PianoRollPreview raw={parsed} preview={parsed} showGhost={false} height={220} />
+                <div className="midi-preview-playhead" style={{ left: `${currentPercent}%` }} />
+              </div>
+              <Group justify="space-between" align="center">
+                <Group gap="xs">
+                  <ActionIcon size="xl" radius="xl" color="felt" onClick={togglePlayback} aria-label={playing ? '暂停 MIDI 预览' : '播放 MIDI 预览'}>
+                    {playing ? <IconPlayerPause size={20} /> : <IconPlayerPlay size={20} />}
+                  </ActionIcon>
+                  <ActionIcon size="lg" radius="xl" variant="light" color="dark" onClick={restartPreview} aria-label="回到 MIDI 开头">
+                    <IconRotateClockwise size={18} />
+                  </ActionIcon>
+                  <Text size="xs" className="mono clip-time-readout">{formatClock(currentTime, true)} / {formatClock(parsed.duration, true)}</Text>
+                </Group>
+              </Group>
+
+              <div className={`clip-duet-option ${skipDuet ? 'is-active' : ''}`}>
+                <div>
+                  <strong>跳过 DuET</strong>
+                  <span>解析 MIDI 后直接进入瀑布流；乐谱与曲谱同步将不可用。</span>
+                </div>
+                <Switch size="md" color="felt" checked={skipDuet} onChange={(event) => setSkipDuet(event.currentTarget.checked)} aria-label="跳过 DuET" />
+              </div>
+
+              {!skipDuet && <DuetOptionsPanel value={engravingConfig} onChange={setEngravingConfig} />}
+            </>
+          )}
+
+          <Group justify="flex-end" gap="sm">
+            <Button variant="default" onClick={handleCancel}>取消</Button>
+            <Button color="felt" onClick={handleConfirm} disabled={!canConfirm} loading={loading}>
+              {skipDuet ? '解析 MIDI 并进入瀑布流' : '解析 MIDI 并生成乐谱'}
+            </Button>
+          </Group>
+        </Stack>
+      )}
+    </Modal>
+  )
+}
