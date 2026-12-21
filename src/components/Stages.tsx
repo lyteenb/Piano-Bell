@@ -92,27 +92,31 @@ export function InputStage({ dragging, onDragState, onFile, recent, onOpenProjec
   )
 }
 
-export function TranscribeStage({ busy, progress, waveform, performance, hasTranskun, hasDuet, onRetryDuet, error }: {
+export function TranscribeStage({ busy, progress, waveform, performance, hasTranskun, hasDuet, skipDuet, onRetryDuet, error }: {
   busy: boolean
   progress: { stage: string; progress: number; message: string; step?: string }
   waveform: number[]
   performance: ParsedMidi | null
   hasTranskun: boolean
   hasDuet: boolean
+  skipDuet: boolean
   onRetryDuet: () => void
   error: string | null
 }) {
-  const stepStates = resolvePipelineStepState(progress.step, busy, hasTranskun, hasDuet, progress.progress)
+  const skippedComplete = !busy && skipDuet && hasTranskun && !hasDuet
+  const stepStates = resolvePipelineStepState(progress.step, busy, hasTranskun, hasDuet, progress.progress, skipDuet)
   const pipelineSteps = AUDIO_PIPELINE_STEPS.map((step, index) => ({ ...step, state: stepStates[index] }))
-  const displayProgress = hasDuet ? 1 : busy ? progress.progress : hasTranskun ? 0.5 : progress.progress
+  const displayProgress = hasDuet || skippedComplete ? 1 : busy ? progress.progress : hasTranskun ? 0.5 : progress.progress
   const pipelineStatus = busy
     ? (progress.message || '处理中')
     : hasDuet
       ? 'DuET 完成'
-      : hasTranskun
-        ? (error ? 'DuET 待重试' : '等待运行 DuET')
-        : error ? '处理中断' : '等待输入'
-  const progressColor = hasDuet ? 'teal' : busy ? 'felt' : hasTranskun ? 'brass' : 'gray'
+      : skippedComplete
+        ? '已跳过 DuET · 演奏 MIDI 已就绪'
+        : hasTranskun
+          ? (error ? 'DuET 待重试' : '等待运行 DuET')
+          : error ? '处理中断' : '等待输入'
+  const progressColor = hasDuet || skippedComplete ? 'teal' : busy ? 'felt' : hasTranskun ? 'brass' : 'gray'
   return (
     <div className="stage-scroll"><div className="stage-container transcribe-stage">
       <section className="stage-header"><div><h1>{busy ? '正在把声音变成可编辑的音符' : hasTranskun ? '演奏已进入工作台' : '准备处理输入'}</h1></div>{busy && <Badge color="felt" variant="light" size="lg">端侧运行中</Badge>}</section>
@@ -138,14 +142,15 @@ export function TranscribeStage({ busy, progress, waveform, performance, hasTran
           <Stack gap={6} mt="md">
             {pipelineSteps.map((step, i) => (
               <div className={`pipe-step ${step.state}`} key={step.id} aria-current={step.state === 'active' ? 'step' : undefined}>
-                <span className="pipe-dot">{step.state === 'done' ? <IconCheck size={13} /> : String(i + 1).padStart(2, '0')}</span>
+                <span className="pipe-dot">{step.state === 'done' ? <IconCheck size={13} /> : step.state === 'skipped' ? '–' : String(i + 1).padStart(2, '0')}</span>
                 <div><strong>{step.title}</strong></div>
                 {step.state === 'active' && <span className="pipe-step-status">进行中</span>}
+                {step.state === 'skipped' && <span className="pipe-step-status skipped">已跳过</span>}
               </div>
             ))}
           </Stack>
           <div className="pipeline-progress"><Group justify="space-between" mb={6}><Text size="xs">{pipelineStatus}</Text><Text size="xs" className="mono">{Math.round(displayProgress * 100)}%</Text></Group><Progress value={displayProgress * 100} color={progressColor} size="md" radius="xl" /></div>
-          {!busy && performance && !error && <Button mt="md" color="felt" rightSection={<IconArrowRight size={16} />} onClick={onRetryDuet} leftSection={<IconRefresh size={15} />}>{hasDuet ? '重新运行 DuET 全流程' : '使用 DuET 继续生成乐谱'}</Button>}
+          {!busy && performance && !error && <Button mt="md" color="felt" rightSection={<IconArrowRight size={16} />} onClick={onRetryDuet} leftSection={<IconRefresh size={15} />}>{hasDuet ? '重新运行 DuET 全流程' : skipDuet ? '改用 DuET 生成乐谱' : '使用 DuET 继续生成乐谱'}</Button>}
         </Paper>
       </div>
     </div></div>
@@ -194,13 +199,14 @@ export function PianoRollPreview({ raw, preview, showGhost, height = 300 }: { ra
   return <div className="pianoroll-host"><canvas ref={canvasRef} aria-label="钢琴卷帘对比" /></div>
 }
 
-export function ReviewStage({ raw, playback, cleaned, cleanup, engraving, duet, busy, onCleanupChange, onEngravingChange, onRunDuet, onReengrave, onOpenScore }: {
+export function ReviewStage({ raw, playback, cleaned, cleanup, engraving, duet, skipDuet, busy, onCleanupChange, onEngravingChange, onRunDuet, onReengrave, onOpenScore }: {
   raw: ParsedMidi | null
   playback: ParsedMidi | null
   cleaned: CleanedResult | null
   cleanup: CleanupOptions
   engraving: EngravingConfig
   duet: DuetArtifacts | null
+  skipDuet: boolean
   busy: boolean
   onCleanupChange: (next: CleanupOptions) => void
   onEngravingChange: (next: EngravingConfig) => void
@@ -239,10 +245,12 @@ export function ReviewStage({ raw, playback, cleaned, cleanup, engraving, duet, 
             )}
           </Paper>
 
-          <Paper className="engrave-paper" radius="md" p="lg">
-            <Group justify="space-between"><div><h3>DuET 可读化</h3></div><Button color="dark" variant="light" loading={busy} disabled={!duet} onClick={onReengrave} leftSection={<IconRefresh size={15} />}>重新排版</Button></Group>
-            <div className="engraving-switches"><Switch size="xs" color="felt" label="自动调号拟合" checked={engraving.auto_keys} onChange={(e) => setEngraving({ auto_keys: e.currentTarget.checked })} /><Switch size="xs" color="felt" label="调外音拼写" checked={engraving.auto_spelling} onChange={(e) => setEngraving({ auto_spelling: e.currentTarget.checked })} /><Switch size="xs" color="felt" label="快音与装饰音" checked={engraving.auto_runs} onChange={(e) => setEngraving({ auto_runs: e.currentTarget.checked })} /><Switch size="xs" color="felt" label="同奏和弦合并" checked={engraving.auto_chords} onChange={(e) => setEngraving({ auto_chords: e.currentTarget.checked })} /><Switch size="xs" color="felt" label="滑音线" checked={engraving.auto_gliss} onChange={(e) => setEngraving({ auto_gliss: e.currentTarget.checked })} /></div>
-          </Paper>
+          {!skipDuet && (
+            <Paper className="engrave-paper" radius="md" p="lg">
+              <Group justify="space-between"><div><h3>DuET 可读化</h3></div><Button color="dark" variant="light" loading={busy} disabled={!duet} onClick={onReengrave} leftSection={<IconRefresh size={15} />}>重新排版</Button></Group>
+              <div className="engraving-switches"><Switch size="xs" color="felt" label="自动调号拟合" checked={engraving.auto_keys} onChange={(e) => setEngraving({ auto_keys: e.currentTarget.checked })} /><Switch size="xs" color="felt" label="调外音拼写" checked={engraving.auto_spelling} onChange={(e) => setEngraving({ auto_spelling: e.currentTarget.checked })} /><Switch size="xs" color="felt" label="快音与装饰音" checked={engraving.auto_runs} onChange={(e) => setEngraving({ auto_runs: e.currentTarget.checked })} /><Switch size="xs" color="felt" label="同奏和弦合并" checked={engraving.auto_chords} onChange={(e) => setEngraving({ auto_chords: e.currentTarget.checked })} /><Switch size="xs" color="felt" label="滑音线" checked={engraving.auto_gliss} onChange={(e) => setEngraving({ auto_gliss: e.currentTarget.checked })} /></div>
+            </Paper>
+          )}
         </div>
         <aside className="review-aside">
           <Paper radius="md" p="lg" className="review-side-card">
@@ -261,11 +269,13 @@ export function ReviewStage({ raw, playback, cleaned, cleanup, engraving, duet, 
     </div></div>
   )
 }
-export function ScoreStage({ duet, song, sourceUrl, sourceKind, projectName, scoreSettings, onScoreSettingsChange, onExportMusicXML, onExportScoreMidi, onExportReview, onExportProject, onOpenPerform, onSaveProject }: {
+export function ScoreStage({ duet, song, sourceUrl, sourceKind, clipStart = 0, clipEnd = null, projectName, scoreSettings, onScoreSettingsChange, onExportMusicXML, onExportScoreMidi, onExportReview, onExportProject, onOpenPerform, onSaveProject }: {
   duet: DuetArtifacts | null
   song: ParsedMidi | null
   sourceUrl: string | null
   sourceKind: 'audio' | 'video' | 'midi' | null
+  clipStart?: number
+  clipEnd?: number | null
   projectName: string
   scoreSettings: ScoreSettings
   onScoreSettingsChange: (next: ScoreSettings) => void
@@ -290,9 +300,9 @@ export function ScoreStage({ duet, song, sourceUrl, sourceKind, projectName, sco
   }, [])
   useEffect(() => {
     const engine = engineRef.current; if (!engine) return
-    if (song) { engine.setSong(song); engine.setMedia(mediaRef.current, sourceUrl, 0, true); engine.setDuration(Math.max(song.duration, duet?.sync.duration ?? 0)) }
+    if (song) { engine.setSong(song); engine.setMedia(mediaRef.current, sourceUrl, 0, true, clipStart, clipEnd); engine.setDuration(Math.max(song.duration, duet?.sync.duration ?? 0)) }
     setPlaying(false); setTime(0)
-  }, [song, sourceUrl, duet?.sync.duration])
+  }, [song, sourceUrl, duet?.sync.duration, clipStart, clipEnd])
   useEffect(() => {
     const loop = () => {
       const engine = engineRef.current

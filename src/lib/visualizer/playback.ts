@@ -65,6 +65,8 @@ export class PlaybackEngine {
   private duration = 0
   private media: HTMLMediaElement | null = null
   private mediaOffset = 0
+  private mediaClipStart = 0
+  private mediaClipEnd: number | null = null
   private audioEnabled = true
   private synth = new SynthPiano()
   private lastDriftCheck = 0
@@ -81,12 +83,24 @@ export class PlaybackEngine {
     if (this.baseTime >= this.duration) this.seek(this.duration)
   }
 
-  setMedia(element: HTMLMediaElement | null, url: string | null, offsetSeconds = 0, enabled = true): void {
+  setMedia(element: HTMLMediaElement | null, url: string | null, offsetSeconds = 0, enabled = true, clipStart = 0, clipEnd: number | null = null): void {
     this.pause()
     this.media = element
     this.mediaOffset = offsetSeconds
+    this.mediaClipStart = Number.isFinite(clipStart) ? Math.max(0, clipStart) : 0
+    this.mediaClipEnd = clipEnd !== null && Number.isFinite(clipEnd) ? clipEnd : null
     this.audioEnabled = enabled
     void url
+  }
+
+  private mediaTarget(time: number): number {
+    return this.mediaClipStart + time - this.mediaOffset
+  }
+
+  private mediaLimit(): number {
+    if (this.mediaClipEnd !== null) return this.mediaClipEnd
+    const duration = this.media?.duration
+    return typeof duration === 'number' && Number.isFinite(duration) ? duration : Infinity
   }
 
   setAudioEnabled(enabled: boolean): void { this.audioEnabled = enabled }
@@ -110,8 +124,8 @@ export class PlaybackEngine {
     const t = this.baseTime
     const usesMedia = !!this.media && this.audioEnabled
     if (usesMedia && this.media) {
-      const target = t - this.mediaOffset
-      if (target >= 0 && target < (this.media.duration || Infinity)) {
+      const target = this.mediaTarget(t)
+      if (target >= 0 && target < this.mediaLimit()) {
         this.media.currentTime = target
         this.media.play().catch(() => undefined)
       }
@@ -135,7 +149,11 @@ export class PlaybackEngine {
     this.playing = false
     this.baseTime = 0
     this.media?.pause()
-    if (this.media) this.media.currentTime = 0
+    if (this.media) {
+      const mediaDuration = this.media.duration
+      const reset = Number.isFinite(mediaDuration) && mediaDuration > 0 ? Math.min(this.mediaClipStart, mediaDuration) : this.mediaClipStart
+      this.media.currentTime = Math.max(0, reset)
+    }
     this.synth.stopAll()
   }
 
@@ -154,8 +172,8 @@ export class PlaybackEngine {
       const now = performance.now()
       if (now - this.lastDriftCheck > 250) {
         this.lastDriftCheck = now
-        const target = t - this.mediaOffset
-        if (target >= 0 && target < (this.media.duration || Infinity) && Math.abs(this.media.currentTime - target) > 0.08) {
+        const target = this.mediaTarget(t)
+        if (target >= 0 && target < this.mediaLimit() && Math.abs(this.media.currentTime - target) > 0.08) {
           this.media.currentTime = target
         }
       }

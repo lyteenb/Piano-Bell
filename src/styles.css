@@ -141,8 +141,11 @@ p { color: var(--muted); line-height: 1.7; }
 .pipe-dot { width: 24px; height: 24px; flex: 0 0 24px; display: grid; place-items: center; border-radius: 50%; background: var(--paper-2); color: var(--muted); font: 10px "IBM Plex Mono", monospace; }
 .pipe-step.done .pipe-dot { background: var(--teal); color: white; }
 .pipe-step.active .pipe-dot { background: var(--felt); color: white; }
+.pipe-step.skipped { background: rgba(97, 114, 124, 0.06); color: var(--muted); }
+.pipe-step.skipped .pipe-dot { background: rgba(97, 114, 124, 0.12); color: var(--muted); }
 .pipe-step strong { display: block; font-size: 12px; line-height: 1.25; }
 .pipe-step-status { margin-left: auto; padding: 2px 7px; border-radius: 999px; background: rgba(156, 63, 74, 0.09); color: var(--felt); font-size: 10px; font-weight: 650; white-space: nowrap; }
+.pipe-step-status.skipped { background: rgba(97, 114, 124, 0.1); color: var(--muted); }
 .pipeline-progress { margin-top: 14px; padding: 10px 12px; border-radius: 8px; background: var(--paper-2); }
 .pipeline-progress .mantine-Progress-root { background: rgba(255, 255, 255, 0.72); }
 
@@ -221,6 +224,7 @@ p { color: var(--muted); line-height: 1.7; }
 .inspector-title-row { display: flex; flex-direction: column; gap: 9px; padding: 2px 4px 12px; }
 .inspector-title-row h2 { margin: 0; }
 .inspector-accordion { background: transparent; }
+.inspector-accordion .mantine-Accordion-control:disabled { opacity: 0.42; cursor: not-allowed; }
 .inspector-slider { padding: 2px 0; }
 .inspector-slider-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 3px; color: #43555f; font-size: 11px; }
 .inspector-slider-head span:last-child { color: var(--felt); font-size: 10px; }
@@ -228,6 +232,39 @@ p { color: var(--muted); line-height: 1.7; }
 .channel-color-grid label { position: relative; display: block; height: 27px; overflow: hidden; border: 1px solid var(--line); border-radius: 6px; background: white; cursor: pointer; }
 .channel-color-grid label span { position: absolute; z-index: 1; left: 4px; top: 5px; color: rgba(0,0,0,0.55); font: 8px "IBM Plex Mono", monospace; pointer-events: none; }
 .channel-color-grid input { width: 130%; height: 130%; margin: -4px; padding: 0; border: 0; background: transparent; cursor: pointer; }
+
+/* Clip editor modal */
+.clip-file-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--paper); }
+.clip-file-meta { display: flex; align-items: center; gap: 9px; min-width: 0; }
+.clip-file-meta strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
+.clip-file-size { flex: 0 0 auto; color: var(--muted); font: 11px "IBM Plex Mono", monospace; }
+.clip-video-wrap { width: 100%; height: 270px; display: flex; align-items: center; justify-content: center; overflow: hidden; border-radius: 10px; background: var(--stage); }
+.clip-video-wrap video { width: 100%; height: 100%; display: block; object-fit: contain; }
+.clip-editor { position: relative; }
+.clip-timeline { position: relative; height: 112px; user-select: none; touch-action: none; }
+.clip-track { position: absolute; inset: 0; overflow: hidden; border: 1px solid var(--line); border-radius: 10px; background: linear-gradient(180deg, #f6f9f7, #e8efed); cursor: crosshair; }
+.clip-waveform { position: absolute; inset: 11px 6px; display: flex; align-items: center; gap: 1px; pointer-events: none; }
+.clip-waveform span { flex: 1; min-width: 1px; border-radius: 2px; background: linear-gradient(to top, var(--teal), #73c4bc); opacity: 0.72; }
+.clip-wave-placeholder { position: absolute; inset: 0; z-index: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; padding: 16px; text-align: center; }
+.clip-outside { position: absolute; top: 0; bottom: 0; left: 0; z-index: 2; background: rgba(242, 244, 241, 0.72); pointer-events: none; }
+.clip-outside.right { right: 0; left: auto; }
+.clip-selection { position: absolute; top: 0; bottom: 0; z-index: 3; border-left: 1px solid rgba(45, 124, 120, 0.58); border-right: 1px solid rgba(45, 124, 120, 0.58); background: rgba(45, 124, 120, 0.06); pointer-events: none; }
+.clip-playhead { position: absolute; top: 0; bottom: 0; z-index: 4; width: 2px; transform: translateX(-1px); background: var(--felt); box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.65); pointer-events: none; }
+.clip-handle { position: absolute; top: 0; bottom: 0; z-index: 5; width: 24px; margin: 0; padding: 0; border: 0; background: transparent; transform: translateX(-50%); cursor: ew-resize; }
+.clip-handle::before { content: ""; position: absolute; top: 4px; bottom: 4px; left: 50%; width: 4px; transform: translateX(-50%); border-radius: 999px; background: var(--teal); box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.78); }
+.clip-handle::after { content: ""; position: absolute; top: 50%; left: 50%; width: 12px; height: 26px; transform: translate(-50%, -50%); border-radius: 5px; background: var(--teal); border: 2px solid white; box-shadow: 0 2px 8px rgba(22, 35, 45, 0.22); }
+.clip-handle:focus-visible { outline: none; }
+.clip-handle:focus-visible::after { box-shadow: 0 0 0 3px rgba(45, 124, 120, 0.25), 0 2px 8px rgba(22, 35, 45, 0.22); }
+.clip-ticks { display: flex; justify-content: space-between; margin-top: 7px; color: var(--muted); font: 10px "IBM Plex Mono", monospace; }
+.clip-controls { padding-top: 14px; border-top: 1px solid var(--line); }
+.clip-time-readout { min-width: 92px; color: var(--muted); }
+.clip-duration-chip { display: flex; flex-direction: column; gap: 2px; min-width: 82px; padding: 4px 9px 5px; border: 1px solid var(--line); border-radius: 7px; background: var(--surface); color: var(--muted); font-size: 10px; line-height: 1.2; }
+.clip-duration-chip strong { color: var(--ink); font-size: 12px; }
+.clip-duet-option { display: flex; align-items: center; justify-content: space-between; gap: 18px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); transition: border-color 140ms ease, background 140ms ease; }
+.clip-duet-option.is-active { border-color: #d6b7bb; background: #fff5f5; }
+.clip-duet-option strong { display: block; font-size: 13px; }
+.clip-duet-option span { display: block; margin-top: 3px; color: var(--muted); font-size: 11px; line-height: 1.55; }
+.media-clip-modal .mantine-NumberInput-label { margin-bottom: 4px; color: var(--muted); font-size: 11px; }
 
 /* Drawers, modals, help */
 .drawer-card { box-shadow: none; }

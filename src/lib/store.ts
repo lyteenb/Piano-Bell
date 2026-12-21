@@ -26,6 +26,9 @@ export interface StudioState {
   sourceBlob: Blob | null
   sourceKind: 'audio' | 'video' | 'midi' | null
   sourceName: string
+  clipStart: number
+  clipEnd: number | null
+  skipDuet: boolean
   waveform: number[]
   performanceMidi: ParsedMidi | null
   transkunResult: TranskunResult | null
@@ -53,6 +56,9 @@ export const initialStudioState: StudioState = {
   sourceBlob: null,
   sourceKind: null,
   sourceName: '',
+  clipStart: 0,
+  clipEnd: null,
+  skipDuet: false,
   waveform: [],
   performanceMidi: null,
   transkunResult: null,
@@ -101,6 +107,9 @@ export function buildProjectRecord(state: StudioState): ProjectRecord {
     sourceName: state.sourceName,
     duration: state.playbackMidi?.duration ?? state.performanceMidi?.duration ?? 0,
     hasAudio: !!state.sourceBlob,
+    clipStart: state.clipStart,
+    clipEnd: state.clipEnd ?? undefined,
+    skipDuet: state.skipDuet,
     performanceMidi: state.performanceMidi ?? undefined,
     transkunResult: state.transkunResult ?? undefined,
     cleaned: state.cleanedResult ?? undefined,

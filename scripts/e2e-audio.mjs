@@ -36,7 +36,29 @@ const errors = []
 page.on('pageerror', (e) => errors.push(e.message))
 page.on('console', (m) => { if (m.type() === 'error' && !m.text().includes('onnxruntime') && !m.text().includes('ERR_FILE_NOT_FOUND')) errors.push(m.text()) })
 await page.goto(url, { waitUntil: 'networkidle', timeout: 60000 })
+
+// 1) Selecting media must open the clip editor first, without starting processing.
 await page.locator('input[type=file][accept*=".wav"]').first().setInputFiles(wav)
+await page.locator('.clip-timeline').waitFor({ state: 'visible', timeout: 10000 })
+if (await page.locator('.pipe-step').count() !== 0) throw new Error('Processing started before clip confirmation')
+await page.locator('.clip-waveform').waitFor({ state: 'visible', timeout: 30000 })
+await page.locator('audio').evaluate((el) => el.readyState >= 1 ? true : new Promise((resolve) => el.addEventListener('loadedmetadata', () => resolve(true), { once: true })))
+await page.getByRole('button', { name: '播放选中片段' }).click()
+let previewTime = 0
+for (let i = 0; i < 20 && previewTime <= 0.05; i++) {
+  await page.waitForTimeout(200)
+  previewTime = await page.locator('audio').evaluate((el) => el.currentTime)
+}
+if (!(previewTime > 0.05)) throw new Error(`Clip preview did not play: ${previewTime}`)
+await page.getByRole('button', { name: '暂停预览' }).click()
+const clipInputs = page.locator('.clip-controls .mantine-NumberInput-input')
+await clipInputs.nth(0).fill('0.5'); await clipInputs.nth(0).blur()
+await clipInputs.nth(1).fill('5.5'); await clipInputs.nth(1).blur()
+if (await clipInputs.nth(0).inputValue() !== '0.5' || await clipInputs.nth(1).inputValue() !== '5.5') throw new Error('Clip range inputs did not update')
+const clipShot = path.join(os.tmpdir(), 'piano-bell-e2e-clip.png'); await page.screenshot({ path: clipShot, fullPage: false }); console.log('clip screenshot:', clipShot)
+await page.getByRole('button', { name: '开始转写与生成乐谱' }).click()
+
+// 2) Normal DuET pipeline with the trimmed clip.
 await page.locator('.pipe-step').first().waitFor({ state: 'visible', timeout: 10000 })
 const pipelineStepCount = await page.locator('.pipe-step').count()
 if (pipelineStepCount !== 10) throw new Error(`Expected 10 detailed pipeline steps, found ${pipelineStepCount}`)
@@ -85,6 +107,55 @@ for (let i = 0; i < 180; i++) {
 console.log('pipeline steps seen:', [...seenSteps])
 if (syncMismatches.length) throw new Error(`Pipeline step/progress sync mismatches: ${syncMismatches.slice(0, 5).join('; ')}`)
 console.log('score badges:', await page.locator('.score-sheet-meta .mantine-Badge-label').allTextContents())
+const savedClip = await page.evaluate(async () => {
+  const db = await new Promise((resolve, reject) => { const r = indexedDB.open('piano-bell-local', 1); r.onsuccess = () => resolve(r.result); r.onerror = () => reject(r.error) })
+  const all = await new Promise((resolve, reject) => { const r = db.transaction('projects', 'readonly').objectStore('projects').getAll(); r.onsuccess = () => resolve(r.result); r.onerror = () => reject(r.error) })
+  const latest = all.sort((a, b) => b.updatedAt - a.updatedAt)[0]
+  return latest ? { clipStart: latest.clipStart, clipEnd: latest.clipEnd, skipDuet: latest.skipDuet, duration: latest.duration } : null
+})
+if (!savedClip || Math.abs((savedClip.clipStart ?? 0) - 0.5) > 0.05 || Math.abs((savedClip.clipEnd ?? 0) - 5.5) > 0.05) throw new Error(`Trimmed clip was not persisted: ${JSON.stringify(savedClip)}`)
+console.log('saved clip:', savedClip)
 const shot = path.join(os.tmpdir(), 'piano-bell-e2e-audio.png'); await page.screenshot({ path: shot, fullPage: true }); console.log('screenshot:', shot)
+
+// Non-skipped projects keep the DuET readable options visible in Review.
+await page.locator('.floating-mode-tabs button', { hasText: '整理' }).click()
+await page.waitForSelector('.engrave-paper', { timeout: 10000 })
+if (await page.locator('.engrave-paper input[type=checkbox]').count() !== 5) throw new Error('DuET readable options should be shown for non-skipped projects')
+
+// 3) Skip-DuET pass: go straight to waterfall, disable score and score sync, hide readable options.
+await page.locator('.floating-mode-tabs button', { hasText: '输入' }).click()
+await page.waitForTimeout(300)
+await page.locator('input[type=file][accept*=".wav"]').first().setInputFiles(wav)
+await page.locator('.clip-waveform').waitFor({ state: 'visible', timeout: 30000 })
+await page.getByRole('switch', { name: '跳过 DuET' }).check({ force: true })
+await page.getByRole('button', { name: '开始转写并进入瀑布流' }).click()
+await page.locator('.waterfall-stage').waitFor({ state: 'visible', timeout: 60000 })
+await page.waitForTimeout(500)
+const skipState = await page.evaluate(() => {
+  const scoreTab = [...document.querySelectorAll('.floating-mode-tabs button')].find((b) => b.textContent?.includes('乐谱'))
+  const syncControl = [...document.querySelectorAll('.waterfall-inspector .mantine-Accordion-control')].find((b) => b.textContent?.includes('曲谱同步'))
+  return {
+    appClass: document.querySelector('.piano-app')?.className,
+    scoreTabDisabled: scoreTab ? scoreTab.disabled : null,
+    syncText: syncControl?.textContent?.trim(),
+    syncDisabled: syncControl ? syncControl.disabled : null,
+    hasScoreOverlay: !!document.querySelector('.waterfall-score'),
+  }
+})
+console.log('skip state:', skipState)
+if (!skipState.appClass?.includes('mode-perform')) throw new Error('Skip-DuET pipeline did not enter waterfall mode')
+if (!skipState.scoreTabDisabled) throw new Error('Score tab should be disabled after skipping DuET')
+if (!skipState.syncDisabled || !skipState.syncText?.includes('需 DuET')) throw new Error('Score sync section should be disabled after skipping DuET')
+if (skipState.hasScoreOverlay) throw new Error('Score overlay should be absent after skipping DuET')
+const skipShot = path.join(os.tmpdir(), 'piano-bell-e2e-skip.png'); await page.screenshot({ path: skipShot, fullPage: false }); console.log('skip screenshot:', skipShot)
+await page.locator('.floating-mode-tabs button', { hasText: '整理' }).click()
+await page.waitForSelector('.cleanup-paper', { timeout: 10000 })
+if (await page.locator('.engrave-paper').count() !== 0) throw new Error('DuET readable options must be hidden when DuET was skipped')
+await page.locator('.floating-mode-tabs button', { hasText: '转写' }).click()
+await page.waitForSelector('.pipeline-panel', { timeout: 10000 })
+const skippedSteps = await page.locator('.pipe-step.skipped').count()
+if (skippedSteps !== 4) throw new Error(`Expected 4 skipped DuET steps, found ${skippedSteps}`)
+console.log('skipped pipeline steps:', skippedSteps)
+
 if (errors.length) { console.error(errors.slice(0, 12).join('\n')); process.exitCode = 1 }
 await context.close()

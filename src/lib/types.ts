@@ -158,6 +158,9 @@ export interface ProjectRecord {
   sourceName: string
   duration: number
   hasAudio: boolean
+  clipStart?: number
+  clipEnd?: number
+  skipDuet?: boolean
   performanceMidi?: ParsedMidi
   transkunResult?: TranskunResult
   cleaned?: CleanedResult

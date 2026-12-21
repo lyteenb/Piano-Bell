@@ -11,7 +11,7 @@ export type PipelineStepId =
   | 'engrave'
   | 'complete'
 
-export type PipelineStepState = 'done' | 'active' | 'pending'
+export type PipelineStepState = 'done' | 'active' | 'pending' | 'skipped'
 
 export interface PipelineStepDefinition {
   id: Exclude<PipelineStepId, 'complete'>
@@ -54,8 +54,15 @@ export function resolvePipelineStepState(
   hasTranskun: boolean,
   hasDuet: boolean,
   progress: number,
+  skipDuet = false,
 ): PipelineStepState[] {
-  if (hasDuet || stepId === 'complete' || (!busy && progress >= 1)) {
+  if (hasDuet) {
+    return AUDIO_PIPELINE_STEPS.map(() => 'done')
+  }
+  if (!busy && skipDuet && hasTranskun) {
+    return AUDIO_PIPELINE_STEPS.map((_, index) => index < PRE_DUET_COUNT ? 'done' : 'skipped')
+  }
+  if (stepId === 'complete' || (!busy && progress >= 1)) {
     return AUDIO_PIPELINE_STEPS.map(() => 'done')
   }
 

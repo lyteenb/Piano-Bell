@@ -16,7 +16,7 @@ import {
 import { TrifleRenderer, type StageAssets } from '../lib/visualizer/renderer'
 import { PlaybackEngine } from '../lib/visualizer/playback'
 import { WebMidiOut } from '../lib/visualizer/webMidi'
-import { decodeAudioBufferForExport, encoderSupport, exportFrameCount, exportWaterfallVideo } from '../lib/visualizer/export'
+import { decodeAudioBufferForExport, encoderSupport, exportFrameCount, exportWaterfallVideo, sliceAudioBuffer } from '../lib/visualizer/export'
 import { ScoreView, type ScoreViewHandle } from './ScoreView'
 
 interface WaterfallStageProps {
@@ -26,6 +26,8 @@ interface WaterfallStageProps {
   sourceFile: Blob | null
   sourceName: string
   title: string
+  clipStart?: number
+  clipEnd?: number | null
   musicxml?: string
   sync?: SyncMap
   settings: VisualSettings
@@ -56,7 +58,7 @@ function formatTime(t: number): string {
 }
 
 export function WaterfallStage({
-  song, sourceUrl, sourceKind, sourceFile, sourceName, title, musicxml, sync,
+  song, sourceUrl, sourceKind, sourceFile, sourceName, title, clipStart = 0, clipEnd = null, musicxml, sync,
   settings, onSettingsChange, onSaveMidi,
 }: WaterfallStageProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null)
@@ -100,12 +102,12 @@ export function WaterfallStage({
     const engine = engineRef.current
     if (!engine) return
     engine.setSong(song)
-    engine.setMedia(mediaRef.current, sourceUrl, settings.audio.offsetSeconds, settings.audio.enabled)
+    engine.setMedia(mediaRef.current, sourceUrl, settings.audio.offsetSeconds, settings.audio.enabled, clipStart, clipEnd)
     webMidiRef.current.setSong(song)
     setPlaying(false)
     setTime(0)
     setExportSettings((e) => ({ ...e, startSeconds: 0, endSeconds: Math.min(song.duration, 30) }))
-  }, [song, sourceUrl])
+  }, [song, sourceUrl, clipStart, clipEnd])
 
   useEffect(() => {
     const engine = engineRef.current
@@ -225,7 +227,14 @@ export function WaterfallStage({
       if (!supported) throw new Error(`当前设备/浏览器不支持 ${exportSettings.encoder.toUpperCase()} ${exportSettings.width}×${exportSettings.height}@${exportSettings.fps} 编码。`)
       let audioBuffer: AudioBuffer | null = null
       if (sourceFile && !(sourceFile instanceof File && sourceFile.type.startsWith('video/'))) {
-        audioBuffer = await decodeAudioBufferForExport(sourceFile instanceof File ? sourceFile : new File([sourceFile], sourceName))
+        const decoded = await decodeAudioBufferForExport(sourceFile instanceof File ? sourceFile : new File([sourceFile], sourceName))
+        if (decoded) {
+          const origin = Number.isFinite(clipStart) ? Math.max(0, clipStart) : 0
+          const clipLimit = clipEnd !== null && Number.isFinite(clipEnd) ? clipEnd : origin + song.duration
+          const from = Math.min(clipLimit, Math.max(origin, origin + exportSettings.startSeconds))
+          const to = Math.min(clipLimit, Math.max(from, origin + exportSettings.endSeconds))
+          audioBuffer = sliceAudioBuffer(decoded, from, to)
+        }
       }
       const assets: StageAssets = {
         backgroundImage: bgImageRef.current?.src ? bgImageRef.current : null,
@@ -246,6 +255,7 @@ export function WaterfallStage({
   }
 
   const channelColorEntries = useMemo(() => Array.from({ length: 16 }, (_, i) => [i, settings.channelColors[i] ?? TRIFLE_CHANNEL_COLORS[i]] as const), [settings.channelColors])
+  const hasScoreSync = !!musicxml && !!sync
 
   return (
     <div className={`waterfall-layout ${hiddenUi ? 'ui-hidden' : ''}`}>
@@ -383,7 +393,7 @@ export function WaterfallStage({
               </Accordion.Panel>
             </Accordion.Item>
             <Accordion.Item value="score">
-              <Accordion.Control>曲谱同步</Accordion.Control>
+              <Accordion.Control disabled={!hasScoreSync}>曲谱同步{!hasScoreSync ? '（需 DuET）' : ''}</Accordion.Control>
               <Accordion.Panel>
                 <Stack gap="sm">
                   <SwitchSetting label="显示曲谱" checked={settings.score.enabled} onChange={(v) => update((d) => { d.score.enabled = v })} />

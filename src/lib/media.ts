@@ -8,6 +8,29 @@ export interface MonoAudio {
   channels: number
 }
 
+export function computePcmPeaks(pcm: Float32Array, buckets = 200): number[] {
+  const out = new Array<number>(buckets).fill(0)
+  if (!pcm.length) return out
+  const size = Math.max(1, Math.floor(pcm.length / buckets))
+  let max = 1e-6
+  for (let b = 0; b < buckets; b++) {
+    let peak = 0
+    const start = b * size, end = Math.min(pcm.length, start + size)
+    for (let i = start; i < end; i += 8) peak = Math.max(peak, Math.abs(pcm[i]))
+    out[b] = peak
+    max = Math.max(max, peak)
+  }
+  return out.map((v) => Math.min(1, Math.sqrt(v / max)))
+}
+
+export function sliceMonoAudio(audio: MonoAudio, startSeconds: number, endSeconds: number): MonoAudio {
+  const rate = audio.targetSampleRate
+  const from = Math.max(0, Math.min(audio.pcm.length, Math.round(startSeconds * rate)))
+  const to = Math.max(from, Math.min(audio.pcm.length, Math.round(endSeconds * rate)))
+  const pcm = audio.pcm.slice(from, to)
+  return { ...audio, pcm, duration: pcm.length / rate }
+}
+
 function resampleLinear(input: Float32Array, from: number, to: number): Float32Array {
   if (from === to) return input
   const ratio = from / to

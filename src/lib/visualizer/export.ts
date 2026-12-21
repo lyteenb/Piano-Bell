@@ -105,6 +105,21 @@ export async function exportWaterfallVideo(options: ExportVideoOptions): Promise
   }
 }
 
+export function sliceAudioBuffer(buffer: AudioBuffer, startSeconds: number, endSeconds: number): AudioBuffer {
+  const sampleRate = buffer.sampleRate
+  const start = Math.max(0, Math.min(buffer.length, Math.round(startSeconds * sampleRate)))
+  const end = Math.max(start, Math.min(buffer.length, Math.round(endSeconds * sampleRate)))
+  const length = Math.max(1, end - start)
+  const output = new AudioBuffer({ numberOfChannels: buffer.numberOfChannels, length, sampleRate })
+  for (let channel = 0; channel < buffer.numberOfChannels; channel++) {
+    const source = buffer.getChannelData(channel)
+    const target = new Float32Array(length)
+    target.set(source.subarray(start, Math.min(source.length, start + length)))
+    output.copyToChannel(target, channel)
+  }
+  return output
+}
+
 export async function decodeAudioBufferForExport(file: File): Promise<AudioBuffer | null> {
   if (file.type.startsWith('video/')) return null
   try {
