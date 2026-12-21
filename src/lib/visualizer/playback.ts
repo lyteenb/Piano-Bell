@@ -5,10 +5,27 @@ const MIN_SYNTH_NOTE_SECONDS = 0.04
 const MAX_SYNTH_NOTE_SECONDS = 60
 const SYNTH_RELEASE_SECONDS = 0.55
 const SYNTH_VOICE_END_PADDING_SECONDS = 0.1
+const MAX_SYNTH_VOICES = 64
+const SUSTAIN_PEDAL_THRESHOLD = 64
+const VOICE_STEAL_FADE_SECONDS = 0.04
+const VOICE_STEAL_PADDING_SECONDS = 0.06
 
 interface SynthVoice {
   endAt: number
   nodes: AudioNode[]
+  gain: GainNode
+  stealing: boolean
+}
+
+interface PedalTransition {
+  time: number
+  down: boolean
+}
+
+interface SynthNoteSpan {
+  note: MidiNoteEvent
+  start: number
+  end: number
 }
 
 function releaseVoice(voice: SynthVoice): void {
@@ -24,10 +41,81 @@ function disconnectVoice(voice: SynthVoice): void {
   }
 }
 
+function normalizePedal(song: ParsedMidi): PedalTransition[] {
+  const raw = Array.isArray(song.pedal) ? song.pedal : []
+  const transitions: PedalTransition[] = []
+  const sorted = raw
+    .map((event, index) => ({
+      time: Number(event.time),
+      down: Number(event.value) >= SUSTAIN_PEDAL_THRESHOLD,
+      index,
+    }))
+    .filter((event) => Number.isFinite(event.time))
+    .sort((a, b) => a.time - b.time || a.index - b.index)
+  for (const event of sorted) {
+    const time = Math.max(0, event.time)
+    const previous = transitions[transitions.length - 1]
+    if (previous && Math.abs(previous.time - time) < 1e-9) previous.down = event.down
+    else transitions.push({ time, down: event.down })
+  }
+  return transitions
+}
+
+/**
+ * Build a sorted note timeline with CC64 sustain-pedal applied.
+ * A note released while the pedal is down keeps ringing until the next pedal-up.
+ */
+function buildSynthSpans(song: ParsedMidi): SynthNoteSpan[] {
+  const spans: SynthNoteSpan[] = []
+  let sorted = true
+  let previousStart = -Infinity
+  for (const note of song.notes ?? []) {
+    const start = Number(note.start)
+    const end = Number(note.end)
+    const pitch = Number(note.pitch)
+    if (!Number.isFinite(start) || !Number.isFinite(end) || !Number.isFinite(pitch)) continue
+    const clippedStart = Math.max(0, start)
+    if (end <= clippedStart) continue
+    if (clippedStart < previousStart) sorted = false
+    previousStart = clippedStart
+    spans.push({ note, start: clippedStart, end })
+  }
+  if (!sorted) spans.sort((a, b) => a.start - b.start || a.note.pitch - b.note.pitch)
+
+  const pedal = normalizePedal(song)
+  if (!pedal.length) return spans
+
+  const times = pedal.map((transition) => transition.time)
+  const nextUp = new Int32Array(pedal.length)
+  let upcomingUp = -1
+  for (let index = pedal.length - 1; index >= 0; index -= 1) {
+    if (!pedal[index].down) upcomingUp = index
+    nextUp[index] = upcomingUp
+  }
+  const songEnd = Number.isFinite(song.duration) ? Math.max(0, song.duration) : Infinity
+
+  for (const span of spans) {
+    // Find the pedal state at the keyboard release (`span.end`).
+    let low = 0
+    let high = times.length
+    while (low < high) {
+      const middle = (low + high) >> 1
+      if (times[middle] <= span.end) low = middle + 1
+      else high = middle
+    }
+    const stateIndex = low - 1
+    if (stateIndex < 0 || !pedal[stateIndex].down) continue
+    const releaseIndex = nextUp[stateIndex]
+    const pedalUp = releaseIndex >= 0 ? pedal[releaseIndex].time : songEnd
+    if (Number.isFinite(pedalUp) && pedalUp > span.end) span.end = pedalUp
+  }
+  return spans
+}
+
 export class SynthPiano {
   private ctx: AudioContext | null = null
   private voices: SynthVoice[] = []
-  private notes: MidiNoteEvent[] = []
+  private spans: SynthNoteSpan[] = []
   private nextIndex = 0
   private volume = 0.8
 
@@ -46,7 +134,7 @@ export class SynthPiano {
   stopAll(): void {
     for (const voice of this.voices) releaseVoice(voice)
     this.voices = []
-    this.notes = []
+    this.spans = []
     this.nextIndex = 0
   }
 
@@ -57,6 +145,8 @@ export class SynthPiano {
     for (const voice of this.voices) {
       if (voice.endAt > now) {
         this.voices[write++] = voice
+      } else if (voice.stealing) {
+        releaseVoice(voice)
       } else {
         disconnectVoice(voice)
       }
@@ -64,15 +154,36 @@ export class SynthPiano {
     this.voices.length = write
   }
 
+  private enforceVoiceLimit(ctx: AudioContext): void {
+    let liveVoices = 0
+    for (const voice of this.voices) if (!voice.stealing) liveVoices += 1
+    while (liveVoices >= MAX_SYNTH_VOICES) {
+      const victim = this.voices.find((voice) => !voice.stealing)
+      if (!victim) break
+      const now = ctx.currentTime
+      try {
+        victim.gain.gain.cancelAndHoldAtTime(now)
+        victim.gain.gain.exponentialRampToValueAtTime(0.0001, now + VOICE_STEAL_FADE_SECONDS)
+      } catch {
+        try { victim.gain.gain.cancelScheduledValues(now) } catch { /* noop */ }
+      }
+      victim.stealing = true
+      victim.endAt = Math.min(victim.endAt, now + VOICE_STEAL_PADDING_SECONDS)
+      liveVoices -= 1
+    }
+  }
+
   private scheduleVoice(note: MidiNoteEvent, when: number, duration: number): void {
     const ctx = this.ensureContext()
     const pitch = Number(note.pitch)
     const freq = 440 * 2 ** ((pitch - 69) / 12)
     if (!Number.isFinite(freq) || freq <= 0) return
+    this.enforceVoiceLimit(ctx)
     const velocity = Number.isFinite(note.velocity) ? note.velocity : 80
     const gain = ctx.createGain()
     const vel = Math.max(0.05, Math.min(1, velocity / 127)) * this.volume
     const releaseAt = when + duration + SYNTH_RELEASE_SECONDS
+    gain.gain.value = 0.0001
     gain.gain.setValueAtTime(0.0001, when)
     gain.gain.exponentialRampToValueAtTime(Math.max(0.001, vel * 0.22), when + 0.012)
     gain.gain.exponentialRampToValueAtTime(Math.max(0.0001, vel * 0.09), when + Math.min(0.6, duration * 0.45))
@@ -94,31 +205,26 @@ export class SynthPiano {
       osc.stop(releaseAt + 0.05)
       nodes.push(osc, pg)
     }
-    this.voices.push({ endAt: releaseAt + SYNTH_VOICE_END_PADDING_SECONDS, nodes })
+    this.voices.push({ endAt: releaseAt + SYNTH_VOICE_END_PADDING_SECONDS, nodes, gain, stealing: false })
   }
 
   start(song: ParsedMidi, fromTime = 0, volume = 0.8): void {
     this.stopAll()
     const ctx = this.ensureContext()
     this.volume = volume
-    const validNotes = song.notes.filter((note) =>
-      Number.isFinite(note.start) && Number.isFinite(note.end) && note.end > note.start && Number.isFinite(note.pitch),
-    )
-    const sorted = validNotes.every((note, index) => index === 0 || note.start >= validNotes[index - 1].start)
-      ? validNotes
-      : [...validNotes].sort((a, b) => a.start - b.start || a.pitch - b.pitch)
-    this.notes = sorted
+    const spans = buildSynthSpans(song)
+    this.spans = spans
     const time = Math.max(0, Number.isFinite(fromTime) ? fromTime : 0)
-    let firstFuture = sorted.length
-    for (let index = 0; index < sorted.length; index++) {
-      const note = sorted[index]
-      if (note.start >= time) {
+    let firstFuture = spans.length
+    for (let index = 0; index < spans.length; index += 1) {
+      const span = spans[index]
+      if (span.start >= time) {
         firstFuture = index
         break
       }
-      if (note.end > time) {
-        const duration = Math.min(MAX_SYNTH_NOTE_SECONDS, Math.max(MIN_SYNTH_NOTE_SECONDS, note.end - time))
-        this.scheduleVoice(note, ctx.currentTime + 0.02, duration)
+      if (span.end > time) {
+        const duration = Math.min(MAX_SYNTH_NOTE_SECONDS, Math.max(MIN_SYNTH_NOTE_SECONDS, span.end - time))
+        this.scheduleVoice(span.note, ctx.currentTime + 0.02, duration)
       }
     }
     this.nextIndex = firstFuture
@@ -130,17 +236,17 @@ export class SynthPiano {
     const ctx = this.ctx
     if (!ctx || ctx.state === 'closed') return
     this.pruneVoices(ctx)
-    if (!this.notes.length || this.nextIndex >= this.notes.length) return
+    if (!this.spans.length || this.nextIndex >= this.spans.length) return
     const horizon = currentTime + SYNTH_LOOKAHEAD_SECONDS
-    while (this.nextIndex < this.notes.length) {
-      const note = this.notes[this.nextIndex]
-      if (note.start > horizon) break
+    while (this.nextIndex < this.spans.length) {
+      const span = this.spans[this.nextIndex]
+      if (span.start > horizon) break
       this.nextIndex += 1
-      if (note.end <= currentTime) continue
-      const delay = Math.max(0, note.start - currentTime)
+      if (span.end <= currentTime) continue
+      const delay = Math.max(0, span.start - currentTime)
       const when = ctx.currentTime + Math.max(0.015, delay + 0.01)
-      const duration = Math.min(MAX_SYNTH_NOTE_SECONDS, Math.max(MIN_SYNTH_NOTE_SECONDS, note.end - Math.max(note.start, currentTime)))
-      this.scheduleVoice(note, when, duration)
+      const duration = Math.min(MAX_SYNTH_NOTE_SECONDS, Math.max(MIN_SYNTH_NOTE_SECONDS, span.end - Math.max(span.start, currentTime)))
+      this.scheduleVoice(span.note, when, duration)
     }
   }
 

@@ -46,12 +46,54 @@ function reviewList(review: unknown): unknown[] {
   return []
 }
 
-function buildScoreMidi(scoreNotes: number[][]): Uint8Array {
+function performanceToScoreBeat(sync: SyncMap, seconds: number): number {
+  const points = sync.points
+  if (!points.length) return 0
+  if (seconds <= points[0].performanceTime) return 0
+  const last = points[points.length - 1]
+  if (seconds >= last.performanceTime) return sync.scoreDurationQuarters
+  let low = 0
+  let high = points.length - 1
+  while (low + 1 < high) {
+    const middle = (low + high) >>> 1
+    if (points[middle].performanceTime <= seconds) low = middle
+    else high = middle
+  }
+  const a = points[low]
+  const b = points[high]
+  const span = Math.max(1e-6, b.performanceTime - a.performanceTime)
+  const u = Math.max(0, Math.min(1, (seconds - a.performanceTime) / span))
+  return a.scoreBeat + (b.scoreBeat - a.scoreBeat) * u
+}
+
+function scorePedalEvents(pedal: ParsedMidi['pedal'], sync: SyncMap, scoreDurationSeconds: number): ParsedMidi['pedal'] {
+  if (!pedal.length) return []
+  const ordered = pedal
+    .map((event, index) => ({ time: Number(event.time), value: Number(event.value), index }))
+    .filter((event) => Number.isFinite(event.time) && Number.isFinite(event.value))
+    .sort((a, b) => a.time - b.time || a.index - b.index)
+  if (!ordered.length) return []
+  const limit = Math.max(0, Number.isFinite(scoreDurationSeconds) ? scoreDurationSeconds : 0)
+  const mapped: ParsedMidi['pedal'] = []
+  for (const event of ordered) {
+    const seconds = Math.min(limit, Math.max(0, performanceToScoreBeat(sync, event.time) * 0.5))
+    const value = event.value >= 64 ? 127 : 0
+    const previous = mapped[mapped.length - 1]
+    if (previous && Math.abs(previous.time - seconds) < 1e-6) previous.value = value
+    else mapped.push({ time: seconds, value })
+  }
+  if (mapped.length && mapped[mapped.length - 1].value >= 64) {
+    mapped.push({ time: Math.max(limit, mapped[mapped.length - 1].time + 0.01), value: 0 })
+  }
+  return mapped
+}
+
+function buildScoreMidi(scoreNotes: number[][], pedal: ParsedMidi['pedal'] = []): Uint8Array {
   const notes: MidiNoteEvent[] = scoreNotes.filter((row) => row[2] > 0).map((row, index) => ({
     id: `score-${index}`, track: row[3] >= 1 ? 1 : 0, channel: row[3] >= 1 ? 1 : 0,
     pitch: row[0], velocity: 80, start: row[1] * 0.5, end: (row[1] + row[2]) * 0.5, staff: row[3],
   }))
-  return writeMidi(notes, { ppq: 480, tempoMicroseconds: 500000 })
+  return writeMidi(notes, { pedal, ppq: 480, tempoMicroseconds: 500000 })
 }
 
 function buildSync(performance: ParsedMidi, records: DuetRecord[], sorted: MidiNoteEvent[], barStarts: number[], barLengths: number[], duration: number): SyncMap {
@@ -101,8 +143,13 @@ async function engraveFromRecords(
       step: stage === 'pyodide' ? 'pyodide' : 'engrave',
     })
   })
-  const scoreMidi = buildScoreMidi(engraving.score_notes)
   const sync = buildSync(normalized, records, sorted, engraving.bar_starts, engraving.bar_lengths, duration)
+  let scoreEndBeat = Number.isFinite(sync.scoreDurationQuarters) ? Math.max(0, sync.scoreDurationQuarters) : 0
+  for (const row of engraving.score_notes) {
+    const endBeat = Number(row[1]) + Number(row[2])
+    if (Number.isFinite(endBeat)) scoreEndBeat = Math.max(scoreEndBeat, endBeat)
+  }
+  const scoreMidi = buildScoreMidi(engraving.score_notes, scorePedalEvents(normalized.pedal, sync, scoreEndBeat * 0.5))
   onProgress({ stage: 'done', progress: 1, message: 'DuET 完成', step: 'complete' })
   return {
     musicxml: engraving.musicxml,

@@ -12,7 +12,7 @@
 - **DuET 1.3.2 原版可读化**：`readable/`、`codec.py`、`assembly.py` 原样在 Pyodide 中运行，输出 `score.musicxml`、`review.json`、结构统计与可读化 summary。
 - **乐谱**：OSMD 横向单行排版，光标线 / 打字机同步，打印另存 PDF，MusicXML / 试听 MIDI / review.json / 项目包导出。
 - **可选 MIDI 清理（默认关闭）**：采用 piano-midi-cleanup 的保守策略；**DuET 永远读取 Transkun / 导入的原始 MIDI**，清理只生成用于瀑布流和“保存当前演奏 MIDI”的第二份文件。
-- **完整 Trifle 舞台参数体系**：音符、通道路由、键盘布局与灯光、接触线/光带、HDR 式发光、粒子/流线、纯色/渐变/图片/视频背景、曲谱宽度/位置/颜色、音频偏移、项目恢复、Web MIDI 输出、逐帧视频导出（1080p/1440p/4K · 24/30/60 FPS · H.264/H.265/VP9/AV1 按浏览器编码能力）。
+- **完整 Trifle 舞台参数体系**：音符、通道路由、键盘布局与灯光、接触线/光带、HDR 式发光、粒子/流线、纯色/渐变/图片/视频背景、曲谱宽度/位置/颜色、内置钢琴合成（0.75s 增量调度、CC64 延音踏板、64 声部上限）、音频偏移、项目恢复、Web MIDI 输出、逐帧视频导出（1080p/1440p/4K · 24/30/60 FPS · H.264/H.265/VP9/AV1 按浏览器编码能力）。
 - **本地项目库**：IndexedDB 保存项目与素材，Cache Storage 按 16 MiB HTTP Range 分片缓存模型；中断后只补下缺失分片。
 - **Cloudflare Workers**：TanStack Start + Cloudflare Vite plugin + `cf` 1.2；仅使用 Workers Static Assets / Worker SSR，不用 D1、R2、Queues、Workers AI 或 Containers 保存用户数据。
 
@@ -88,7 +88,7 @@ pnpm build
 pnpm test:smoke
 pnpm test:e2e      # 示例 MIDI → DuET → OSMD → 瀑布流 → 清理开关
 pnpm test:audio    # 自动生成 7 秒钢琴 WAV → Transkun → DuET → MusicXML
-pnpm test:midi     # 自动生成 3144 音符长 MIDI，检查弹窗/瀑布流试听信号与增量调度
+pnpm test:midi     # 自动生成 3144 音符长 MIDI，检查弹窗/瀑布流试听、增量调度与 CC64 延音踏板
 ```
 
 E2E 使用持久浏览器 profile 与 Cache Storage，不要把测试脚本改回一次性 `chromium.launch()` + `newContext()`：否则每次都会清空缓存并重新下载模型。持久 profile 默认位于 `%TEMP%\piano-bell-e2e-profile`。

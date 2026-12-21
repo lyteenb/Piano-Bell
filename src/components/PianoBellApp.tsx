@@ -81,11 +81,8 @@ export function PianoBellApp({ routeMode }: { routeMode?: AppMode }) {
     if (routeMode && studioStore.state.projectId && routeMode !== studioStore.state.mode) patchStudio({ mode: routeMode })
   }, [routeMode])
   useEffect(() => () => {
-    const url = studioStore.state.sourceUrl
-    if (url) URL.revokeObjectURL(url)
     const pendingUrl = pendingMediaRef.current?.url
     if (pendingUrl) URL.revokeObjectURL(pendingUrl)
-    if (saveTimer.current) clearTimeout(saveTimer.current)
   }, [])
 
   const invalidateRecent = async () => { await queryClient.invalidateQueries({ queryKey: ['recent-projects'] }) }
@@ -121,7 +118,7 @@ export function PianoBellApp({ routeMode }: { routeMode?: AppMode }) {
     const cleaned = cleanPerformanceMidi(performance.notes, options)
     return {
       playback: { ...performance, notes: cleaned.notes, pedal: performance.pedal, duration: Math.max(performance.duration, ...cleaned.notes.map((n) => n.end)) },
-      cleaned,
+      cleaned: { ...cleaned, pedal: performance.pedal },
     }
   }
 

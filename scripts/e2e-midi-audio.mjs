@@ -4,6 +4,8 @@ import os from 'node:os'
 import path from 'node:path'
 
 const midiFile = process.env.PIANO_BELL_E2E_MIDI || path.join(os.tmpdir(), 'piano-bell-long-3144.mid')
+const dryProbeFile = path.join(os.tmpdir(), 'piano-bell-dry-probe.mid')
+const pedalProbeFile = path.join(os.tmpdir(), 'piano-bell-pedal-probe.mid')
 const url = process.env.PIANO_BELL_URL || 'http://localhost:3000/'
 
 function varLen(value) {
@@ -17,6 +19,26 @@ function varLen(value) {
   return bytes
 }
 
+function writeMidiFile(file, ppq, events, endTick) {
+  events.sort((a, b) => a.tick - b.tick || a.kind - b.kind || a.order - b.order)
+  const track = []
+  const tempo = 500000
+  track.push(...varLen(0), 0xff, 0x51, 0x03, (tempo >> 16) & 255, (tempo >> 8) & 255, tempo & 255)
+  let previousTick = 0
+  for (const event of events) {
+    track.push(...varLen(event.tick - previousTick), ...event.bytes)
+    previousTick = event.tick
+  }
+  track.push(...varLen(Math.max(0, endTick - previousTick)), 0xff, 0x2f, 0x00)
+  const header = [
+    ...Array.from('MThd').map((c) => c.charCodeAt(0)),
+    0, 0, 0, 6, 0, 0, 0, 1, (ppq >> 8) & 255, ppq & 255,
+  ]
+  const trackHeader = [...Array.from('MTrk').map((c) => c.charCodeAt(0)), (track.length >>> 24) & 255, (track.length >>> 16) & 255, (track.length >>> 8) & 255, track.length & 255]
+  fs.mkdirSync(path.dirname(file), { recursive: true })
+  fs.writeFileSync(file, Buffer.from([...header, ...trackHeader, ...track]))
+}
+
 function writeLongMidi(file) {
   const ppq = 480
   const ticksPerSecond = ppq * 2
@@ -28,9 +50,14 @@ function writeLongMidi(file) {
     events.push({ tick: on, kind: 1, order: order++, bytes: [0x90, pitch, velocity] })
     events.push({ tick: off, kind: 0, order: order++, bytes: [0x80, pitch, 0] })
   }
-  // 262 bars x 12 notes = 3144 notes (same note count as the reported score MIDI).
+  const addPedal = (time, down) => {
+    events.push({ tick: Math.max(0, Math.round(time * ticksPerSecond)), kind: 2, order: order++, bytes: [0xb0, 64, down ? 127 : 0] })
+  }
+  // 262 bars x 12 notes = 3144 notes; every bar also carries a sustain-pedal phrase.
   for (let bar = 0; bar < 262; bar += 1) {
     const t = bar * 2
+    addPedal(t + 0.01, true)
+    addPedal(t + 1.95, false)
     addNote(59, t, 0.25)
     addNote(62, t, 0.25)
     addNote(36, t, 2)
@@ -44,25 +71,20 @@ function writeLongMidi(file) {
     addNote(64, t + 1.65, 0.2)
     addNote(55, t + 1.75, 0.25)
   }
-  events.sort((a, b) => a.tick - b.tick || a.kind - b.kind || a.order - b.order)
+  writeMidiFile(file, ppq, events, 262 * 2 * ticksPerSecond)
+}
 
-  const track = []
-  const tempo = 500000
-  track.push(...varLen(0), 0xff, 0x51, 0x03, (tempo >> 16) & 255, (tempo >> 8) & 255, tempo & 255)
-  let previousTick = 0
-  for (const event of events) {
-    track.push(...varLen(event.tick - previousTick), ...event.bytes)
-    previousTick = event.tick
-  }
-  track.push(...varLen(0), 0xff, 0x2f, 0x00)
-
-  const header = [
-    ...Array.from('MThd').map((c) => c.charCodeAt(0)),
-    0, 0, 0, 6, 0, 0, 0, 1, (ppq >> 8) & 255, ppq & 255,
-  ]
-  const trackHeader = [...Array.from('MTrk').map((c) => c.charCodeAt(0)), (track.length >>> 24) & 255, (track.length >>> 16) & 255, (track.length >>> 8) & 255, track.length & 255]
-  fs.mkdirSync(path.dirname(file), { recursive: true })
-  fs.writeFileSync(file, Buffer.from([...header, ...trackHeader, ...track]))
+function writePedalProbeMidi(file, withPedal) {
+  const ppq = 480
+  const ticksPerSecond = ppq * 2
+  let order = 0
+  const events = []
+  if (withPedal) events.push({ tick: 0, kind: -1, order: order++, bytes: [0xb0, 64, 127] })
+  events.push({ tick: 0, kind: 1, order: order++, bytes: [0x90, 60, 100] })
+  events.push({ tick: Math.round(0.15 * ticksPerSecond), kind: 0, order: order++, bytes: [0x80, 60, 0] })
+  if (withPedal) events.push({ tick: Math.round(1.6 * ticksPerSecond), kind: 2, order: order++, bytes: [0xb0, 64, 0] })
+  // Keep the song open past the pedal-up so its release tail can be observed.
+  writeMidiFile(file, ppq, events, Math.round(2.5 * ticksPerSecond))
 }
 
 function parseClock(text) {
@@ -93,7 +115,20 @@ async function audioStats(page) {
   return page.evaluate(() => ({ ...window.__pianoBellAudio.stat }))
 }
 
+async function waitForClock(page, selector, target, timeoutMs = 6000) {
+  let value = 0
+  const started = Date.now()
+  while (Date.now() - started < timeoutMs) {
+    value = parseClock(await page.locator(selector).first().textContent())
+    if (value >= target) return value
+    await page.waitForTimeout(40)
+  }
+  return value
+}
+
 writeLongMidi(midiFile)
+writePedalProbeMidi(dryProbeFile, false)
+writePedalProbeMidi(pedalProbeFile, true)
 
 const browser = await chromium.launch({
   channel: 'msedge',
@@ -251,6 +286,59 @@ await page.waitForTimeout(400)
 const afterWaterfall = await audioStats(page)
 if (afterWaterfall.closedContexts < 2) throw new Error('Waterfall AudioContext was not closed after leaving the stage')
 
+// 5) CC64 sustain pedal: same short note must stay silent without pedal, ring while pedal is down,
+//    still sound when seeking into the sustained region, and damp after pedal-up.
+async function openMidiPreview(file) {
+  await page.locator('input[type=file][accept*=".mid"]').first().setInputFiles(file)
+  await page.locator('.midi-preview-roll').waitFor({ state: 'visible', timeout: 15000 })
+  await page.waitForTimeout(250)
+}
+async function closeMidiPreview() {
+  const modal = page.locator('.mantine-Modal-content')
+  await modal.getByRole('button', { name: '取消' }).click()
+  await modal.waitFor({ state: 'hidden', timeout: 5000 })
+  await page.waitForTimeout(150)
+}
+
+await openMidiPreview(dryProbeFile)
+await page.getByRole('button', { name: '播放 MIDI 预览' }).click()
+const dryTime = await waitForClock(page, '.clip-time-readout', 1.0)
+const dryTail = await sampleAudio(page, 250, 50)
+console.log('dry short note tail:', { time: dryTime, peak: +dryTail.maxPeak.toFixed(5) })
+if (!(dryTime >= 0.95)) throw new Error(`Dry probe clock did not advance: ${dryTime}`)
+if (dryTail.maxPeak > 0.0008) throw new Error(`Short note kept ringing without sustain pedal: ${dryTail.maxPeak}`)
+await closeMidiPreview()
+
+await openMidiPreview(pedalProbeFile)
+await page.getByRole('button', { name: '播放 MIDI 预览' }).click()
+const pedalHeldTime = await waitForClock(page, '.clip-time-readout', 0.9)
+const pedalHeld = await sampleAudio(page, 250, 50)
+console.log('pedal-held short note:', { time: pedalHeldTime, peak: +pedalHeld.maxPeak.toFixed(5) })
+if (!(pedalHeld.maxPeak > 0.002)) throw new Error(`CC64 sustain pedal did not hold the released note: ${pedalHeld.maxPeak}`)
+
+// Seeking to 50% of the pedal probe (1.25s) lands after note-off but while the pedal is still down.
+await page.getByRole('button', { name: '暂停 MIDI 预览' }).click()
+const probeRoll = await page.locator('.midi-preview-roll').boundingBox()
+if (!probeRoll) throw new Error('Pedal probe roll is not visible')
+await page.mouse.click(probeRoll.x + probeRoll.width * 0.5, probeRoll.y + probeRoll.height * 0.5)
+await page.waitForTimeout(150)
+const probeSeekTime = parseClock(await page.locator('.clip-time-readout').textContent())
+await page.getByRole('button', { name: '播放 MIDI 预览' }).click()
+const pedalSeek = await sampleAudio(page, 250, 50)
+console.log('pedal seek:', { time: probeSeekTime, peak: +pedalSeek.maxPeak.toFixed(5) })
+if (!(probeSeekTime > 1.1 && probeSeekTime < 1.4)) throw new Error(`Pedal probe seek landed outside the sustained region: ${probeSeekTime}`)
+if (!(pedalSeek.maxPeak > 0.002)) throw new Error('Pedal-sustained note is missing after seeking')
+
+await waitForClock(page, '.clip-time-readout', 2.25)
+const afterPedalUpTime = parseClock(await page.locator('.clip-time-readout').textContent())
+const pedalReleased = await sampleAudio(page, 200, 50)
+console.log('after pedal-up:', { time: afterPedalUpTime, peak: +pedalReleased.maxPeak.toFixed(5) })
+if (!(afterPedalUpTime >= 2.2 && afterPedalUpTime < 2.5)) throw new Error(`Pedal probe clock missed the release window: ${afterPedalUpTime}`)
+if (pedalReleased.maxPeak > 0.0008) throw new Error(`Note kept ringing after CC64 pedal-up: ${pedalReleased.maxPeak}`)
+await closeMidiPreview()
+
+const finalStats = await audioStats(page)
+if (finalStats.closedContexts < 4) throw new Error(`Expected every stage AudioContext to be closed, got ${finalStats.closedContexts}`)
 if (errors.length) throw new Error(errors.slice(0, 8).join('\n'))
-console.log('long MIDI audio regression: ok')
+console.log('long MIDI + CC64 sustain pedal regression: ok')
 await browser.close()

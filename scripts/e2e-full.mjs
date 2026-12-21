@@ -30,6 +30,23 @@ for (let i = 0; i < 180; i++) {
   if (info.alert.includes('失败') || info.alert.includes('没有完成')) throw new Error(`Pipeline failed: ${info.alert}`)
   if (i === 179) throw new Error('Timed out waiting for DuET score')
 }
+const scorePedal = await page.evaluate(async () => {
+  const db = await new Promise((resolve, reject) => { const request = indexedDB.open('piano-bell-local', 1); request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error) })
+  const all = await new Promise((resolve, reject) => { const request = db.transaction('projects', 'readonly').objectStore('projects').getAll(); request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error) })
+  const latest = all.sort((a, b) => b.updatedAt - a.updatedAt)[0]
+  if (!latest?.duet?.scoreMidiBase64) return null
+  const binary = atob(latest.duet.scoreMidiBase64)
+  let down = 0
+  let up = 0
+  for (let i = 0; i + 2 < binary.length; i += 1) {
+    if ((binary.charCodeAt(i) & 0xf0) !== 0xb0 || binary.charCodeAt(i + 1) !== 64) continue
+    if (binary.charCodeAt(i + 2) >= 64) down += 1
+    else up += 1
+  }
+  return { down, up, bytes: binary.length }
+})
+console.log('score MIDI pedal:', scorePedal)
+if (!scorePedal || scorePedal.down < 1 || scorePedal.up < 1) throw new Error('Exported score MIDI did not preserve mapped CC64 sustain pedal')
 await page.getByRole('button', { name: /进入演奏瀑布流/ }).click()
 await page.waitForSelector('.waterfall-stage', { timeout: 30000 })
 await page.waitForTimeout(2200)
