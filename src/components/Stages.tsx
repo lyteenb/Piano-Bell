@@ -10,6 +10,7 @@ import {
 } from '@tabler/icons-react'
 import type { CleanupOptions, DuetArtifacts, EngravingConfig, ParsedMidi, ProjectRecord } from '../lib/types'
 import type { CleanedResult } from '../lib/types'
+import { InfoTip } from './InfoTip'
 import { ScoreView, type ScoreViewHandle } from './ScoreView'
 import { PlaybackEngine } from '../lib/visualizer/playback'
 import { fromHexInput, toHexInput, type ScoreSettings } from '../lib/visualizer/settings'
@@ -40,9 +41,16 @@ export function InputStage({ gpu, dragging, onDragState, onFile, recent, onOpenP
       <div className="stage-container input-stage">
         <section className="input-hero">
           <div className="hero-copy">
-            <span className="eyebrow">Piano Bell · 端侧钢琴工作台</span>
-            <h1>把一段演奏，铺成能看、能听、能改的谱。</h1>
-            <p>音频、视频或 MIDI 只在当前浏览器处理。Transkun 转写、DuET 规范化、五线谱排版、Trifle 瀑布流与视频导出，一条工作台完成。</p>
+            <span className="eyebrow">Piano Bell</span>
+            <div className="hero-title-row">
+              <h1>把一段演奏，铺成能看、能听、能改的谱。</h1>
+              <InfoTip label="了解 Piano Bell 的端侧流程" width={400}>
+                <Stack gap={6}>
+                  <Text size="xs">音频、视频或 MIDI 只在当前浏览器处理。Transkun 转写、DuET 规范化、五线谱排版、Trifle 瀑布流与视频导出，一条工作台完成。</Text>
+                  <Text size="xs">不上传文件 · 不使用 Workers AI · 模型按需从 hf-mirror / Hugging Face 下载。</Text>
+                </Stack>
+              </InfoTip>
+            </div>
             <Group mt="lg">
               <Button size="md" color="felt" leftSection={<IconFileUpload size={18} />} onClick={() => inputRef.current?.click()}>选择音频 / 视频 / MIDI</Button>
               <Button size="md" variant="light" color="dark" leftSection={<IconSparkles size={17} />} onClick={onDemo}>载入示例演奏</Button>
@@ -50,30 +58,28 @@ export function InputStage({ gpu, dragging, onDragState, onFile, recent, onOpenP
             </Group>
             <input ref={projectInputRef} hidden type="file" accept=".zip,.pianobell.zip,application/zip" onChange={(e) => { const f = e.currentTarget.files?.[0]; if (f) onImportProject(f); e.currentTarget.value = '' }} />
             <input ref={inputRef} hidden type="file" accept=".wav,.mp3,.flac,.ogg,.m4a,.aac,.mp4,.mov,.m4v,.webm,.mkv,.mid,.midi,audio/*,video/*" onChange={(e) => { const f = e.currentTarget.files?.[0]; if (f) onFile(f); e.currentTarget.value = '' }} />
-            <div className="privacy-line"><IconCloudOff size={15} /><span>不上传文件 · 不使用 Workers AI · 模型按需从 hf-mirror / Hugging Face 下载</span></div>
           </div>
-          <div className={`drop-panel ${dragging ? 'is-dragging' : ''}`} onDragOver={(e) => { e.preventDefault(); onDragState(true) }} onDragLeave={() => onDragState(false)} onDrop={(e) => { e.preventDefault(); onDragState(false); const f = e.dataTransfer.files?.[0]; if (f) onFile(f) }} onClick={() => inputRef.current?.click()} role="button" tabIndex={0} onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') inputRef.current?.click() }}>
+          <div className={`drop-panel ${dragging ? 'is-dragging' : ''}`} onDragOver={(e) => { e.preventDefault(); onDragState(true) }} onDragLeave={() => onDragState(false)} onDrop={(e) => { e.preventDefault(); onDragState(false); const f = e.dataTransfer.files?.[0]; if (f) onFile(f) }} onClick={() => inputRef.current?.click()} role="button" tabIndex={0} onKeyDown={(e) => { if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) inputRef.current?.click() }}>
             <div className="drop-roll" aria-hidden><span /><span /><span /><span /><span /><span /><span /><span /><span /><span /></div>
             <div className="drop-copy">
               <ThemeIcon size={44} radius="xl" color="felt" variant="light"><IconFileMusic size={24} /></ThemeIcon>
               <strong>拖入音频、视频或 MIDI</strong>
               <span>WAV / MP3 / FLAC / M4A / MP4 / MOV / WebM / MID</span>
-              <small>单文件处理，不设云上传大小限制；实际上限取决于浏览器内存。</small>
             </div>
           </div>
         </section>
 
         <section className="capability-strip">
           <div className="cap-item"><ThemeIcon variant="light" color={gpu.supported ? 'teal' : 'felt'} radius="xl"><IconCpu size={18} /></ThemeIcon><div><strong>{gpu.checked ? (gpu.supported ? 'WebGPU 就绪' : 'WebGPU 不可用') : '正在检测 WebGPU'}</strong><span>{gpu.label}</span></div></div>
-          <div className="cap-item"><ThemeIcon variant="light" color="brass" radius="xl"><IconGauge size={18} /></ThemeIcon><div><strong>DuET FP32</strong><span>原始精度 · 浏览器 WebGPU 推理</span></div></div>
-          <div className="cap-item"><ThemeIcon variant="light" color="dark" radius="xl"><IconCloudOff size={18} /></ThemeIcon><div><strong>本地项目库</strong><span>IndexedDB / 浏览器内存</span></div></div>
+          <div className="cap-item"><ThemeIcon variant="light" color="brass" radius="xl"><IconGauge size={18} /></ThemeIcon><div><strong>DuET FP32</strong></div></div>
+          <div className="cap-item"><ThemeIcon variant="light" color="dark" radius="xl"><IconCloudOff size={18} /></ThemeIcon><div><strong>本地项目库</strong></div></div>
           <Group gap={2} ml="auto"><Button variant="subtle" color="dark" size="xs" leftSection={<IconSettings size={15} />} onClick={onOpenSettings}>模型源设置</Button><Button variant="subtle" color="dark" size="xs" leftSection={<IconHelpCircle size={15} />} onClick={onOpenHelp}>使用说明</Button></Group>
         </section>
 
         <section className="library-section">
           <div className="section-heading"><div><h2>最近项目</h2></div><Badge variant="light" color="gray">{recent.length} 个</Badge></div>
           {recent.length === 0 ? (
-            <div className="library-empty"><IconHistory size={22} /><div><strong>还没有本机项目</strong><span>完成一次转写或点击示例演奏后，会自动保存在当前浏览器。</span></div></div>
+            <div className="library-empty"><IconHistory size={22} /><div><strong>还没有本机项目</strong></div></div>
           ) : (
             <div className="project-list">
               {recent.slice(0, 8).map((p) => (
@@ -103,6 +109,13 @@ export function TranscribeStage({ busy, progress, waveform, performance, hasTran
   onRetryDuet: () => void
   error: string | null
 }) {
+  const pipelineSteps = [
+    { title: '媒体解码', detail: 'WebCodecs / MediaBunny 提取 44.1 kHz 单声道 PCM', done: progress.progress >= 0.2 },
+    { title: 'Transkun 2.0.1', detail: '57 MB ONNX · 16 秒窗口 / 8 秒步进 · hf-mirror', done: hasTranskun || !!performance },
+    { title: '输入卫生', detail: '非法事件、未闭合 note-off、音域与时值报告', done: hasTranskun || !!performance },
+    { title: 'DuET FP32', detail: '1.07 亿参数 · 8 秒历史 + 32 秒窗口 · WebGPU', done: false },
+    { title: '可读化排版', detail: 'DuET 原版 Python 模块运行于 Pyodide', done: false },
+  ]
   return (
     <div className="stage-scroll"><div className="stage-container transcribe-stage">
       <section className="stage-header"><div><h1>{busy ? '正在把声音变成可编辑的音符' : hasTranskun ? '演奏已进入工作台' : '准备处理输入'}</h1></div>{busy && <Badge color="felt" variant="light" size="lg">端侧运行中</Badge>}</section>
@@ -114,18 +127,21 @@ export function TranscribeStage({ busy, progress, waveform, performance, hasTran
           <div className="wave-axis"><span>00:00</span><span>{formatDuration(performance?.duration ?? 0)}</span></div>
         </Paper>
         <Paper className="pipeline-panel" radius="md" p="lg">
-          <h3>处理流水线</h3>
+          <div className="panel-title-row">
+            <h3>处理流水线</h3>
+            <InfoTip label="查看处理流水线说明" width={380}>
+              <Stack gap={8}>
+                {pipelineSteps.map((step) => (
+                  <div key={step.title}><Text size="xs" fw={600} c="dark">{step.title}</Text><Text size="xs" c="dimmed">{step.detail}</Text></div>
+                ))}
+              </Stack>
+            </InfoTip>
+          </div>
           <Stack gap="xs" mt="md">
-            {[
-              ['媒体解码', 'WebCodecs / MediaBunny 提取 44.1 kHz 单声道 PCM', progress.progress >= 0.2],
-              ['Transkun 2.0.1', '57 MB ONNX · 16 秒窗口 / 8 秒步进 · hf-mirror', hasTranskun || !!performance],
-              ['输入卫生', '非法事件、未闭合 note-off、音域与时值报告', hasTranskun || !!performance],
-              ['DuET FP32', '1.07 亿参数 · 8 秒历史 + 32 秒窗口 · WebGPU', false],
-              ['可读化排版', 'DuET 原版 Python 模块运行于 Pyodide', false],
-            ].map(([title, detail, done], i) => (
-              <div className={`pipe-step ${done ? 'done' : ''} ${busy && Math.floor(progress.progress * 5) === i ? 'active' : ''}`} key={String(title)}>
-                <span className="pipe-dot">{done ? <IconCheck size={13} /> : String(i + 1).padStart(2, '0')}</span>
-                <div><strong>{title}</strong><small>{detail}</small></div>
+            {pipelineSteps.map((step, i) => (
+              <div className={`pipe-step ${step.done ? 'done' : ''} ${busy && Math.floor(progress.progress * 5) === i ? 'active' : ''}`} key={step.title}>
+                <span className="pipe-dot">{step.done ? <IconCheck size={13} /> : String(i + 1).padStart(2, '0')}</span>
+                <div><strong>{step.title}</strong></div>
               </div>
             ))}
           </Stack>
@@ -207,7 +223,7 @@ export function ReviewStage({ raw, playback, cleaned, cleanup, engraving, duet, 
           </Paper>
 
           <Paper className="cleanup-paper" radius="md" p="lg">
-            <div className="toggle-panel-head"><div><h3>轻量演奏清理 <Badge size="xs" variant="light" color="gray" ml={6}>可选 · 默认关闭</Badge> <Badge size="xs" variant="light" color="brass">piano-midi-cleanup 策略</Badge></h3><p>只用于瀑布流与“保存 MIDI”。高音幻觉规则不移植，半音双音删除默认关闭，所有删除/截断都给出计数。</p></div><Switch size="lg" color="felt" checked={cleanup.enabled} onChange={(e) => setCleanup({ enabled: e.currentTarget.checked })} aria-label="启用轻量演奏清理" /></div>
+            <div className="toggle-panel-head"><div><div className="title-with-help"><h3>轻量演奏清理 <Badge size="xs" variant="light" color="gray" ml={6}>可选 · 默认关闭</Badge> <Badge size="xs" variant="light" color="brass">piano-midi-cleanup 策略</Badge></h3><InfoTip label="查看轻量演奏清理说明" width={400}><Stack gap={8}><Text size="xs">只用于瀑布流与“保存 MIDI”。高音幻觉规则不移植，半音双音删除默认关闭，所有删除/截断都给出计数。</Text><Text size="xs">这些阈值主要来自 Pianotrans / Transkun 的真实曲目调参。开启前请对照上方卷帘预览；关闭开关会立即恢复原始演奏 MIDI，不影响 DuET 结果。</Text></Stack></InfoTip></div></div><Switch size="lg" color="felt" checked={cleanup.enabled} onChange={(e) => setCleanup({ enabled: e.currentTarget.checked })} aria-label="启用轻量演奏清理" /></div>
             {cleanup.enabled && (
               <div className="cleanup-options">
                 <div className="option-grid">
@@ -220,7 +236,6 @@ export function ReviewStage({ raw, playback, cleaned, cleanup, engraving, duet, 
                 </div>
                 <Group mt="md" gap="lg"><Switch size="xs" color="felt" label="删除半音双音中较弱的一颗" checked={cleanup.removeSemitonePairs} onChange={(e) => setCleanup({ removeSemitonePairs: e.currentTarget.checked })} /><Switch size="xs" color="felt" label="可演奏性减音" checked={cleanup.playableReduction} onChange={(e) => setCleanup({ playableReduction: e.currentTarget.checked })} /><Switch size="xs" color="felt" label="截断同音重叠" checked={cleanup.trimOverlaps} onChange={(e) => setCleanup({ trimOverlaps: e.currentTarget.checked })} /></Group>
                 {cleaned && <div className="cleanup-report"><Badge variant="light" color="brass">共移除 {cleaned.report.inputNotes - cleaned.report.outputNotes} 个音符</Badge><span>过短 {cleaned.report.removedTooShort}</span><span>过轻 {cleaned.report.removedTooQuiet}</span><span>轻而短 {cleaned.report.removedSoftShort}</span><span>半音双音 {cleaned.report.removedSemitonePairs}</span><span>可演奏性 {cleaned.report.removedUnplayable}</span><span>截断 {cleaned.report.trimmedOverlaps}</span></div>}
-                <Alert mt="md" color="brass" variant="light" icon={<IconInfoCircle size={17} />}><Text size="xs">这些阈值主要来自 Pianotrans / Transkun 的真实曲目调参。开启前请对照上方卷帘预览；关闭开关会立即恢复原始演奏 MIDI，不影响 DuET 结果。</Text></Alert>
               </div>
             )}
           </Paper>
@@ -233,7 +248,7 @@ export function ReviewStage({ raw, playback, cleaned, cleanup, engraving, duet, 
         <aside className="review-aside">
           <Paper radius="md" p="lg" className="review-side-card">
             <h3>人工复核项</h3>
-            {!duet && <div className="empty-note"><IconSparkles size={22} /><span>运行 DuET 后，这里会列出调号、拼写、连音、滑音与节奏疑点。</span></div>}
+            {!duet && <div className="empty-note"><IconSparkles size={22} /><span>尚未运行 DuET</span></div>}
             {duet && duet.review.length === 0 && <div className="empty-note"><IconCheck size={22} /><span>本次没有产生 review 项。</span></div>}
             {duet && duet.review.length > 0 && <ScrollArea.Autosize mah={430} type="auto" mt="md"><Stack gap="xs">{(duet.review as any[]).map((item, i) => <div className="review-item" key={item.id ?? i}><Group gap={5}><Badge size="xs" variant="light" color="brass">{String(item.kind ?? item.type ?? item.category ?? 'review')}</Badge>{item.bars && <Badge size="xs" variant="outline" color="gray">小节 {String(item.bars)}</Badge>}{item.priority && <Badge size="xs" variant="dot" color="gray">{String(item.priority)}</Badge>}</Group><strong>{String(item.question ?? item.title ?? item.message ?? item.reason ?? `第 ${i + 1} 项`)}</strong>{item.evidence && <small>{String(item.evidence)}{Array.isArray(item.options) ? ` · ${item.options.length} 个可选处理` : ''}</small>}</div>)}</Stack></ScrollArea.Autosize>}
           </Paper>

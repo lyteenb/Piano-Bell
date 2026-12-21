@@ -8,7 +8,7 @@ import {
   Stack, Text, TextInput,
 } from '@mantine/core'
 import { notifications } from '@mantine/notifications'
-import { IconAlertCircle, IconInfoCircle } from '@tabler/icons-react'
+import { IconAlertCircle } from '@tabler/icons-react'
 import type { AppMode, CleanupOptions, EngravingConfig, ParsedMidi, ProjectRecord } from '../lib/types'
 import { DEFAULT_CLEANUP_OPTIONS, DEFAULT_ENGRAVING_CONFIG } from '../lib/types'
 import { buildProjectRecord, patchStudio, setProgress, studioStore } from '../lib/store'
@@ -28,6 +28,7 @@ import { createDemoPerformance } from '../lib/demo'
 import { getDefaultModelSources, getModelSources, setModelSources, type ModelSources } from '../lib/modelSource'
 import { cloneSettings, DEFAULT_VISUAL_SETTINGS, type VisualSettings } from '../lib/visualizer/settings'
 import { InputStage, ReviewStage, ScoreStage, TranscribeStage } from './Stages'
+import { InfoTip } from './InfoTip'
 import { WaterfallStage } from './WaterfallStage'
 
 function computePeaks(pcm: Float32Array, buckets = 200): number[] {
@@ -422,28 +423,40 @@ export function PianoBellApp({ routeMode }: { routeMode?: AppMode }) {
       <Drawer opened={settingsOpen} onClose={() => setSettingsOpen(false)} position="right" size="md" title="模型、设备与本地数据" overlayProps={{ backgroundOpacity: 0.35, blur: 2 }}>
         <Stack gap="lg">
           <Paper radius="md" p="md" className="drawer-card">
-            <Group justify="space-between" mb="sm"><div><strong>当前设备</strong></div><Badge color={state.gpu.supported ? 'teal' : 'felt'} variant="light">{state.gpu.supported ? '可用' : '不可用'}</Badge></Group>
+            <Group justify="space-between" mb="sm">
+              <div className="panel-title-row"><strong>当前设备</strong><InfoTip label="查看设备要求">完整体验要求桌面 Chrome / Edge 与 WebGPU。Transkun 可在失败时回退 WASM；DuET FP32 需要 WebGPU 才能实用。</InfoTip></div>
+              <Badge color={state.gpu.supported ? 'teal' : 'felt'} variant="light">{state.gpu.supported ? '可用' : '不可用'}</Badge>
+            </Group>
             <Text size="sm" c="dimmed">{state.gpu.label}</Text>
-            <Text size="xs" c="dimmed" mt="xs">完整体验要求桌面 Chrome / Edge 与 WebGPU。Transkun 可在失败时回退 WASM；DuET FP32 需要 WebGPU 才能实用。</Text>
           </Paper>
           <Divider label="模型源（端侧直连）" labelPosition="left" />
-          <TextInput label="Transkun 模型目录 URL" description="开发/本地预览默认使用 /local-models/transkun/（gitignored，不进入构建）；生产环境默认优先 hf-mirror。目录内包含 transkun.onnx、transkun-heads.onnx、params.json 与 .f32/.i32 前端缓冲。" value={modelSources.transkunBase} onChange={(e) => setSources((s) => ({ ...s, transkunBase: e.currentTarget.value }))} />
-          <TextInput label="DuET ONNX FP32 模型包 URL" description="开发/本地预览默认使用 /local-models/duet-onnx-v1/；生产环境从 hf-mirror 下载由原版 epoch83 权重导出的 FP32 ONNX 包（ioprlef/Piano-Bell-DuET-ONNX），失败时回退 Hugging Face 官方地址。模型不托管在 Cloudflare 或 GitHub。可改为任何镜像目录。" value={modelSources.duetBase} onChange={(e) => setSources((s) => ({ ...s, duetBase: e.currentTarget.value }))} />
+          <div className="field-stack">
+            <div className="field-label-row">
+              <label htmlFor="model-source-transkun">Transkun 模型目录 URL</label>
+              <InfoTip label="查看 Transkun 模型源说明" width={380}>开发/本地预览默认使用 /local-models/transkun/（gitignored，不进入构建）；生产环境默认优先 hf-mirror。目录内包含 transkun.onnx、transkun-heads.onnx、params.json 与 .f32/.i32 前端缓冲。hf-mirror 请求失败时，Transkun Worker 会自动切换到 huggingface.co 官方地址。</InfoTip>
+            </div>
+            <TextInput id="model-source-transkun" aria-label="Transkun 模型目录 URL" value={modelSources.transkunBase} onChange={(e) => setSources((s) => ({ ...s, transkunBase: e.currentTarget.value }))} />
+          </div>
+          <div className="field-stack">
+            <div className="field-label-row">
+              <label htmlFor="model-source-duet">DuET ONNX FP32 模型包 URL</label>
+              <InfoTip label="查看 DuET 模型包说明" width={400}>开发/本地预览默认使用 /local-models/duet-onnx-v1/；生产环境从 hf-mirror 下载由原版 epoch83 权重导出的 FP32 ONNX 包（ioprlef/Piano-Bell-DuET-ONNX，约 436 MB），失败时回退 Hugging Face 官方地址。模型不托管在 Cloudflare 或 GitHub；下载完成后才会初始化。可改为任何镜像目录。</InfoTip>
+            </div>
+            <TextInput id="model-source-duet" aria-label="DuET ONNX FP32 模型包 URL" value={modelSources.duetBase} onChange={(e) => setSources((s) => ({ ...s, duetBase: e.currentTarget.value }))} />
+          </div>
           <Group grow><Button color="felt" onClick={applyModelSources}>保存并清空 Worker 缓存</Button><Button variant="light" color="dark" onClick={() => { setSources(getDefaultModelSources()); }}>恢复默认</Button></Group>
-          <Divider label="模型说明" labelPosition="left" />
-          <Alert color="brass" variant="light" icon={<IconInfoCircle size={17} />}><Text size="xs">Transkun：MIT，模型与论文来自 Yujia Yan 等；DuET：代码 MIT，Wayne42/DuET epoch83 权重 CC BY-NC 4.0；piano-midi-cleanup 策略：AGPL-3.0-only；Trifle 视觉与交互参考：AGPL-3.0。本项目为非商业开源项目。</Text></Alert>
-          <Text size="xs" c="dimmed">如果 hf-mirror 请求失败，Transkun Worker 会自动切换到 huggingface.co 官方地址。DuET ONNX 包（约 436 MB）由 hf-mirror / Hugging Face 提供，下载完成后才会初始化。</Text>
+          <Divider label={<span className="divider-with-help">模型说明<InfoTip label="查看模型与第三方许可" width={400}>Transkun：MIT，模型与论文来自 Yujia Yan 等；DuET：代码 MIT，Wayne42/DuET epoch83 权重 CC BY-NC 4.0；piano-midi-cleanup 策略：AGPL-3.0-only；Trifle 视觉与交互参考：AGPL-3.0。本项目为非商业开源项目。</InfoTip></span>} labelPosition="left" />
         </Stack>
       </Drawer>
 
       <Modal opened={helpOpen} onClose={() => setHelpOpen(false)} size="lg" title="Piano Bell 使用说明" centered>
-        <Stack gap="md" className="help-copy">
-          <div><h3>输入 → 转写 → 整理 → 乐谱 → 演奏</h3><p>音频/视频先由 MediaBunny + WebCodecs 在端侧提取 44.1 kHz 单声道 PCM，再由 Transkun 2.0.1 转成原始演奏 MIDI。MIDI 输入直接进入这条流水线。</p></div>
-          <Alert color="teal" variant="light" icon={<IconInfoCircle size={17} />}><Text size="sm"><strong>清理边界：</strong>DuET 永远读取 Transkun / 导入的原始 MIDI。piano-midi-cleanup 风格清理默认关闭，开启后只生成用于瀑布流和“保存当前演奏 MIDI”的第二份文件，不会改变 DuET 的输入或 MusicXML。</Text></Alert>
-          <div><h3>原始 FP32 精度</h3><p>编码器与单步解码器由官方 DuET epoch83 权重导出为 ONNX，保持 FP32；编码器处理 8 秒历史 + 32 秒窗口，解码器逐音约束预测，再把原始记录交给 Pyodide 中运行的 DuET 1.3.2 原版 Python 可读化引擎。</p></div>
-          <div><h3>舞台、效果与导出</h3><p>舞台按 Trifle 的参数体系提供音符、键盘、接触线、发光、粒子、背景、曲谱同步、音频偏移、Web MIDI 与逐帧视频导出。视频导出使用同一个渲染器与 WebCodecs；H.265/4K/60 实际可用性由设备编码器决定，不支持时会明确报错。</p></div>
-          <div><h3>为什么第一次很慢？</h3><p>Transkun 约 57 MB，DuET FP32 包约 436 MB；下载后浏览器会复用 Worker 会话缓存。DuET 的 8 层双流 Transformer 主要计算在 WebGPU 上，短曲子会明显快于整首流行曲。</p></div>
-          <Divider />
+        <Stack gap={0} className="help-copy">
+          <div className="help-topic"><h3>输入 → 转写 → 整理 → 乐谱 → 演奏</h3><InfoTip label="查看工作流程说明" width={380}>音频/视频先由 MediaBunny + WebCodecs 在端侧提取 44.1 kHz 单声道 PCM，再由 Transkun 2.0.1 转成原始演奏 MIDI。MIDI 输入直接进入这条流水线。</InfoTip></div>
+          <div className="help-topic"><h3>清理边界</h3><InfoTip label="查看清理边界说明" width={400}>DuET 永远读取 Transkun / 导入的原始 MIDI。piano-midi-cleanup 风格清理默认关闭，开启后只生成用于瀑布流和“保存当前演奏 MIDI”的第二份文件，不会改变 DuET 的输入或 MusicXML。</InfoTip></div>
+          <div className="help-topic"><h3>原始 FP32 精度</h3><InfoTip label="查看 DuET FP32 说明" width={400}>编码器与单步解码器由官方 DuET epoch83 权重导出为 ONNX，保持 FP32；编码器处理 8 秒历史 + 32 秒窗口，解码器逐音约束预测，再把原始记录交给 Pyodide 中运行的 DuET 1.3.2 原版 Python 可读化引擎。</InfoTip></div>
+          <div className="help-topic"><h3>舞台、效果与导出</h3><InfoTip label="查看舞台与导出说明" width={400}>舞台按 Trifle 的参数体系提供音符、键盘、接触线、发光、粒子、背景、曲谱同步、音频偏移、Web MIDI 与逐帧视频导出。视频导出使用同一个渲染器与 WebCodecs；H.265/4K/60 实际可用性由设备编码器决定，不支持时会明确报错。</InfoTip></div>
+          <div className="help-topic"><h3>首次加载速度</h3><InfoTip label="查看首次加载说明" width={380}>Transkun 约 57 MB，DuET FP32 包约 436 MB；下载后浏览器会复用 Worker 会话缓存。DuET 的 8 层双流 Transformer 主要计算在 WebGPU 上，短曲子会明显快于整首流行曲。</InfoTip></div>
+          <Divider my="md" />
           <Text size="xs" c="dimmed">Piano Bell 是本地优先实验性工作台。请自行确认输入音频、视频和乐谱的版权；模型许可证与第三方声明见仓库 <Code>THIRD_PARTY_NOTICES.md</Code>。</Text>
         </Stack>
       </Modal>
