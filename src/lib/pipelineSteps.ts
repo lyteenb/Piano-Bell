@@ -21,13 +21,13 @@ export interface PipelineStepDefinition {
 
 export const AUDIO_PIPELINE_STEPS: PipelineStepDefinition[] = [
   { id: 'container', title: '媒体容器解析', detail: 'MediaBunny 读取容器并定位主音轨。' },
-  { id: 'decode', title: '音轨解码与混音', detail: 'WebCodecs 解码音轨并合并为单声道 PCM。' },
+  { id: 'decode', title: '音频频谱处理', detail: '提取主音轨并合并为单声道 PCM。' },
   { id: 'resample', title: '44.1 kHz 重采样', detail: '重采样到 44.1 kHz，并生成波形预览。' },
   { id: 'transkun-model', title: 'Transkun 模型准备', detail: '加载参数、主模型、属性头并初始化 ONNX Runtime。' },
   { id: 'transkun-infer', title: 'Transkun 分段转写', detail: '16 秒窗口 / 8 秒步进，完成 Mel、ONNX、Viterbi 与段合并。' },
   { id: 'hygiene', title: 'MIDI 输入卫生', detail: '整理演奏 MIDI，记录非法事件、未闭合 note-off、音域与时值。' },
-  { id: 'duet-model', title: 'DuET 模型准备', detail: '加载 epoch83 FP32 权重，初始化 WebGPU 编码器与解码器。' },
-  { id: 'duet-decode', title: 'DuET 编码与解码', detail: '8 秒历史 + 32 秒窗口，逐音约束解码拍点与音符记录。' },
+  { id: 'duet-model', title: 'DuET 模型准备', detail: '加载 epoch83 FP32 权重，初始化 WebGPU 推理会话。' },
+  { id: 'duet-decode', title: 'DuET 推理', detail: '8 秒历史 + 32 秒窗口，逐音约束推理拍点与音符记录。' },
   { id: 'pyodide', title: 'Python 排版环境', detail: 'Pyodide 加载 NumPy / SciPy / Pandas 与 DuET 1.3.2 原版模块。' },
   { id: 'engrave', title: '可读化与 MusicXML', detail: '生成 MusicXML、review、乐谱 MIDI 与曲谱同步映射。' },
 ]

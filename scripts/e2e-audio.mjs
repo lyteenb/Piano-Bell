@@ -72,6 +72,13 @@ function installAudioProbe() {
     return originalConnect.call(this, destination, ...args)
   }
 }
+async function audioPrepStats(page) {
+  return page.evaluate(() => window.__pianoBellAudioPrep ? JSON.parse(JSON.stringify(window.__pianoBellAudioPrep)) : null)
+}
+
+async function setAudioPrepHold(page, ms) {
+  await page.evaluate((value) => { window.__pianoBellAudioPrepHoldMs = value }, ms)
+}
 const wav = process.env.PIANO_BELL_E2E_WAV || path.join(os.tmpdir(), 'piano-bell-test.wav')
 if (!fs.existsSync(wav)) makeTestWav(wav)
 const profile = process.env.PIANO_BELL_E2E_PROFILE || path.join(os.tmpdir(), 'piano-bell-e2e-profile')
@@ -87,46 +94,116 @@ page.on('console', (m) => { if (m.type() === 'error' && !m.text().includes('onnx
 await page.addInitScript(installAudioProbe)
 await page.goto(url, { waitUntil: 'networkidle', timeout: 60000 })
 
-// 1) Selecting media must open the clip editor first, without starting processing.
-await page.locator('input[type=file][accept*=".wav"]').first().setInputFiles(wav)
+// 1) Selecting media opens the clip editor and starts audio prep; explicit Cancel aborts and clears the task.
+await setAudioPrepHold(page, 2500)
+const wavInput = page.locator('input[type=file][accept*=".wav"]').first()
+await wavInput.setInputFiles(wav)
+const clipModal = page.locator('.mantine-Modal-content')
+await clipModal.waitFor({ state: 'visible', timeout: 10000 })
 await page.locator('.clip-timeline').waitFor({ state: 'visible', timeout: 10000 })
 if (await page.locator('.pipe-step').count() !== 0) throw new Error('Processing started before clip confirmation')
-await page.locator('.clip-waveform').waitFor({ state: 'visible', timeout: 30000 })
+await page.waitForFunction(() => window.__pianoBellAudioPrep?.cache?.some((task) => task.status === 'running'), null, { timeout: 5000 })
+const initialPrep = await audioPrepStats(page)
+const initialModalText = await clipModal.innerText()
+if (initialModalText.includes('解码')) throw new Error(`Visible modal copy must not contain 解码: ${initialModalText}`)
+if (!initialModalText.includes('处理频谱图中')) throw new Error('Modal should show 处理频谱图中 while audio prep is running')
+if (!initialPrep || initialPrep.created !== 1 || initialPrep.cache.length !== 1) throw new Error(`Expected one running audio prep task: ${JSON.stringify(initialPrep)}`)
+await clipModal.getByRole('button', { name: '取消' }).click()
+await clipModal.waitFor({ state: 'hidden', timeout: 5000 })
+await page.waitForTimeout(250)
+const canceledPrep = await audioPrepStats(page)
+console.log('cancel unsubmitted prep:', { created: canceledPrep?.created, aborted: canceledPrep?.aborted, cached: canceledPrep?.cache?.length })
+if (!canceledPrep || canceledPrep.aborted !== 1) throw new Error(`Cancel did not abort the in-progress audio prep task: ${JSON.stringify(canceledPrep)}`)
+if (canceledPrep.cache.length !== 0) throw new Error(`Canceled audio prep task was not cleared from cache: ${JSON.stringify(canceledPrep.cache)}`)
+
+// 2) Submit while audio prep is still running: clip metadata/range are valid, so the modal must allow it.
+await setAudioPrepHold(page, 8000)
+await wavInput.setInputFiles(wav)
+await clipModal.waitFor({ state: 'visible', timeout: 10000 })
+await page.locator('.clip-timeline').waitFor({ state: 'visible', timeout: 10000 })
+await page.locator('.clip-wave-placeholder').filter({ hasText: '处理频谱图中' }).waitFor({ state: 'visible', timeout: 10000 })
 if (await page.locator('.clip-duet-switches .mantine-Switch-root').count() !== 5) throw new Error('DuET readable options should be shown in the modal when not skipping')
 await page.getByRole('switch', { name: '跳过 DuET' }).check({ force: true })
 if (await page.locator('.clip-duet-switches').count() !== 0) throw new Error('DuET readable options should hide when skipping')
 await page.getByRole('switch', { name: '跳过 DuET' }).uncheck({ force: true })
 if (await page.locator('.clip-duet-switches').count() !== 1) throw new Error('DuET readable options should return when skip is off')
 await page.getByRole('switch', { name: '滑音线' }).uncheck({ force: true })
-await page.locator('audio').evaluate((el) => el.readyState >= 1 ? true : new Promise((resolve) => el.addEventListener('loadedmetadata', () => resolve(true), { once: true })))
-await page.getByRole('button', { name: '播放选中片段' }).click()
-let previewTime = 0
-for (let i = 0; i < 20 && previewTime <= 0.05; i++) {
-  await page.waitForTimeout(200)
-  previewTime = await page.locator('audio').evaluate((el) => el.currentTime)
+const confirmMain = page.getByRole('button', { name: '开始转写与生成乐谱' })
+for (let i = 0; i < 400; i++) {
+  if (await confirmMain.isEnabled().catch(() => false)) break
+  await page.waitForTimeout(25)
 }
-if (!(previewTime > 0.05)) throw new Error(`Clip preview did not play: ${previewTime}`)
-await page.getByRole('button', { name: '暂停预览' }).click()
+if (!(await confirmMain.isEnabled())) throw new Error('Confirm must be enabled while audio prep is still running')
 const clipInputs = page.locator('.clip-controls .mantine-NumberInput-input')
 await clipInputs.nth(0).fill('0.5'); await clipInputs.nth(0).blur()
 await clipInputs.nth(1).fill('5.5'); await clipInputs.nth(1).blur()
 if (await clipInputs.nth(0).inputValue() !== '0.5' || await clipInputs.nth(1).inputValue() !== '5.5') throw new Error('Clip range inputs did not update')
-const clipShot = path.join(os.tmpdir(), 'piano-bell-e2e-clip.png'); await page.screenshot({ path: clipShot, fullPage: false }); console.log('clip screenshot:', clipShot)
-await page.getByRole('button', { name: '开始转写与生成乐谱' }).click()
+const preSubmitStats = await audioPrepStats(page)
+const preSubmitModalText = await clipModal.innerText()
+const preSubmitPlaceholder = await page.locator('.clip-wave-placeholder').innerText().catch(() => '')
+console.log('submit while processing:', { created: preSubmitStats?.created, placeholder: preSubmitPlaceholder.replace(/\s+/g, ' '), confirmEnabled: await confirmMain.isEnabled() })
+if (!preSubmitStats || preSubmitStats.created !== 2) throw new Error(`Expected the replacement prep task to be the second extract: ${JSON.stringify(preSubmitStats)}`)
+if (!preSubmitStats.cache.some((task) => task.status === 'running' && !task.submitted)) throw new Error(`Audio prep task finished before early-submit click: ${JSON.stringify(preSubmitStats.cache)}`)
+if (!preSubmitPlaceholder.includes('处理频谱图中')) throw new Error(`Expected 处理频谱图中 in modal, got: ${preSubmitPlaceholder}`)
+if (preSubmitModalText.includes('解码')) throw new Error('Visible modal copy must not contain 解码')
+await confirmMain.click()
 
-// 2) Normal DuET pipeline with the trimmed clip.
-await page.locator('.pipe-step').first().waitFor({ state: 'visible', timeout: 10000 })
+// 3) Modal closed after early submit; TranscribeStage keeps showing 处理频谱图中 until the same task resolves.
+await clipModal.waitFor({ state: 'hidden', timeout: 5000 })
+await page.locator('.pipeline-panel').waitFor({ state: 'visible', timeout: 5000 })
+const stepBounds = [3, 14, 17, 39, 48, 51, 60, 76, 94, 100]
+const prepSamples = []
+const seenSteps = new Set()
+const syncMismatches = []
+let reachedTranskun = false
+const prepStarted = Date.now()
+while (Date.now() - prepStarted < 15000) {
+  const sample = await page.evaluate(() => {
+    const stepEls = [...document.querySelectorAll('.pipe-step')]
+    const activeIdx = stepEls.findIndex((el) => el.classList.contains('active'))
+    const percentText = document.querySelector('.pipeline-progress .mono')?.textContent?.trim() || ''
+    return {
+      activeIdx,
+      activeTitle: stepEls[activeIdx]?.querySelector('strong')?.textContent || '',
+      percent: Number.parseInt(percentText, 10),
+      progressLabel: document.querySelector('.pipeline-progress')?.innerText || '',
+      visibleText: document.body.innerText,
+    }
+  })
+  if (sample.visibleText.includes('解码')) throw new Error(`Visible UI copy must not contain 解码 during media processing: ${sample.visibleText.slice(0, 240)}`)
+  const phaseMatch = /处理频谱图中\s*·\s*(\d+)%/.exec(sample.progressLabel)
+  if (phaseMatch) {
+    prepSamples.push({ activeTitle: sample.activeTitle, activeIdx: sample.activeIdx, percent: sample.percent, phasePercent: Number(phaseMatch[1]) })
+    if (sample.activeTitle) seenSteps.add(sample.activeTitle)
+    if (sample.activeIdx >= 0 && Number.isFinite(sample.percent)) {
+      const expectedIdx = stepBounds.findIndex((upper) => sample.percent < upper)
+      if (expectedIdx !== sample.activeIdx) syncMismatches.push(`${sample.percent}% -> ${sample.activeTitle} (expected index ${expectedIdx})`)
+    }
+  }
+  if (sample.activeTitle === 'Transkun 模型准备') { reachedTranskun = true; break }
+  await page.waitForTimeout(50)
+}
+const prepAfterSubmit = await audioPrepStats(page)
+console.log('prep continuity after submit:', { samples: prepSamples.length, first: prepSamples[0], lastPrep: prepSamples[prepSamples.length - 1], created: prepAfterSubmit?.created, reachedTranskun })
+if (!prepSamples.length) throw new Error('TranscribeStage did not keep showing 处理频谱图中 after submit')
+if (!reachedTranskun) throw new Error('TranscribeStage never advanced from media processing to Transkun')
+if (prepSamples.every((sample) => sample.activeTitle === 'Transkun 模型准备')) throw new Error('Early submit jumped directly to Transkun instead of continuing media processing')
+if (!prepSamples.some((sample) => sample.activeTitle !== 'Transkun 模型准备' && sample.percent < 18)) throw new Error(`Early submit jumped to 18% instead of continuing media processing: ${JSON.stringify(prepSamples[0])}`)
+if (!prepAfterSubmit || prepAfterSubmit.created !== 2) throw new Error(`Audio prep started duplicate extraction after submit: ${JSON.stringify(prepAfterSubmit)}`)
+if (!prepAfterSubmit.cache.some((task) => task.submitted && task.status === 'ready')) throw new Error(`Submitted task was not kept and completed: ${JSON.stringify(prepAfterSubmit.cache)}`)
+await setAudioPrepHold(page, 0)
+
 const pipelineStepCount = await page.locator('.pipe-step').count()
 if (pipelineStepCount !== 10) throw new Error(`Expected 10 detailed pipeline steps, found ${pipelineStepCount}`)
+const stepTitles = await page.locator('.pipe-step strong').allTextContents()
+if (!stepTitles.includes('音频频谱处理') || !stepTitles.includes('DuET 推理')) throw new Error(`Pipeline steps were not renamed: ${stepTitles.join(',')}`)
+if (stepTitles.some((title) => title.includes('解码'))) throw new Error(`Pipeline step titles still contain 解码: ${stepTitles.join(',')}`)
 const dino = page.locator('.offline-game')
 await dino.waitFor({ state: 'visible', timeout: 5000 })
 const dinoHeight = (await dino.boundingBox())?.height ?? 0
 if (dinoHeight < 180) throw new Error(`Offline dino game is too small: ${dinoHeight}px`)
 await dino.click()
 if (await dino.getAttribute('data-game-state') !== 'running') throw new Error('Offline dino game did not start')
-const stepBounds = [3, 14, 17, 39, 48, 51, 60, 76, 94, 100]
-const seenSteps = new Set()
-const syncMismatches = []
 const started = Date.now(); let last = ''
 for (let i = 0; i < 180; i++) {
   await page.waitForTimeout(2500)
@@ -291,11 +368,47 @@ await page.waitForSelector('.engrave-paper', { timeout: 10000 })
 if (await page.locator('.engrave-paper input[type=checkbox]').count() !== 5) throw new Error('DuET readable options should be shown for non-skipped projects')
 if (await page.getByRole('switch', { name: '滑音线' }).isChecked()) throw new Error('Review should retain the modal DuET option setting')
 
-// 3) Skip-DuET pass: go straight to waterfall, disable score and score sync, hide readable options.
+// 4) Cached audio prep: reopening the preview reuses the completed in-memory PCM without extracting again.
+const completedPrep = await audioPrepStats(page)
+const cachedTaskKey = completedPrep?.cache?.find((task) => task.key.startsWith('piano-bell-test.wav|'))?.key
+console.log('completed audio prep cache:', { created: completedPrep?.created, completed: completedPrep?.completed, aborted: completedPrep?.aborted, cache: completedPrep?.cache })
+if (!completedPrep || completedPrep.created !== 2 || completedPrep.completed !== 1) throw new Error(`Unexpected audio prep stats after pipeline: ${JSON.stringify(completedPrep)}`)
+if (!cachedTaskKey || !completedPrep.cache.some((task) => task.key === cachedTaskKey && task.status === 'ready')) throw new Error('Completed audio prep task was not cached')
 await page.locator('.floating-mode-tabs button', { hasText: '输入' }).click()
 await page.waitForTimeout(300)
-await page.locator('input[type=file][accept*=".wav"]').first().setInputFiles(wav)
-await page.locator('.clip-waveform').waitFor({ state: 'visible', timeout: 30000 })
+await wavInput.setInputFiles(wav)
+await clipModal.waitFor({ state: 'visible', timeout: 5000 })
+await page.locator('.clip-timeline').waitFor({ state: 'visible', timeout: 5000 })
+await page.locator('.clip-waveform').waitFor({ state: 'visible', timeout: 3000 })
+if (await page.locator('.clip-wave-placeholder').count() !== 0) throw new Error('Cached preview should show the waveform without processing again')
+const reopenPrep = await audioPrepStats(page)
+const reopenText = await clipModal.innerText()
+if (reopenPrep.created !== 2) throw new Error(`Reopening the preview restarted audio prep: ${reopenPrep.created}`)
+if (reopenText.includes('处理频谱图中') || reopenText.includes('解码')) throw new Error(`Cached preview copy is wrong: ${reopenText}`)
+// Keep the clip preview playback and screenshot checks on this fully cached, ready modal.
+await page.locator('audio').evaluate((el) => el.readyState >= 1 ? true : new Promise((resolve) => el.addEventListener('loadedmetadata', () => resolve(true), { once: true })))
+await page.getByRole('button', { name: '播放选中片段' }).click()
+let previewTime = 0
+for (let i = 0; i < 20 && previewTime <= 0.05; i++) {
+  await page.waitForTimeout(200)
+  previewTime = await page.locator('audio').evaluate((el) => el.currentTime)
+}
+if (!(previewTime > 0.05)) throw new Error(`Clip preview did not play: ${previewTime}`)
+await page.getByRole('button', { name: '暂停预览' }).click()
+const clipShot = path.join(os.tmpdir(), 'piano-bell-e2e-clip.png'); await page.screenshot({ path: clipShot, fullPage: false }); console.log('clip screenshot:', clipShot)
+// Escape/X dismisses the preview without canceling the cached task.
+await page.keyboard.press('Escape')
+await clipModal.waitFor({ state: 'hidden', timeout: 5000 })
+const dismissedPrep = await audioPrepStats(page)
+if (dismissedPrep.created !== 2 || !dismissedPrep.cache.some((task) => task.key === cachedTaskKey && task.status === 'ready')) throw new Error(`Dismissing preview should keep cached audio prep: ${JSON.stringify(dismissedPrep)}`)
+
+// 5) Skip-DuET pass: go straight to waterfall, disable score and score sync, hide readable options.
+await wavInput.setInputFiles(wav)
+await clipModal.waitFor({ state: 'visible', timeout: 5000 })
+await page.locator('.clip-timeline').waitFor({ state: 'visible', timeout: 5000 })
+await page.locator('.clip-waveform').waitFor({ state: 'visible', timeout: 3000 })
+const skipPreviewPrep = await audioPrepStats(page)
+if (skipPreviewPrep.created !== 2) throw new Error(`Skip-DuET preview restarted audio prep: ${skipPreviewPrep.created}`)
 await page.getByRole('switch', { name: '跳过 DuET' }).check({ force: true })
 if (await page.locator('.clip-duet-switches').count() !== 0) throw new Error('DuET readable options should be hidden before skipping')
 await page.getByRole('button', { name: '开始转写并进入瀑布流' }).click()
@@ -325,7 +438,37 @@ await page.locator('.floating-mode-tabs button', { hasText: '转写' }).click()
 await page.waitForSelector('.pipeline-panel', { timeout: 10000 })
 const skippedSteps = await page.locator('.pipe-step.skipped').count()
 if (skippedSteps !== 4) throw new Error(`Expected 4 skipped DuET steps, found ${skippedSteps}`)
+const skippedStepTitles = await page.locator('.pipe-step strong').allTextContents()
+if (skippedStepTitles.some((title) => title.includes('解码'))) throw new Error(`Skipped pipeline titles still contain 解码: ${skippedStepTitles.join(',')}`)
 console.log('skipped pipeline steps:', skippedSteps)
+
+// 6) A fresh/retried Transkun run must reuse the completed cached prep and never call extractMonoAudio again.
+await page.locator('.floating-mode-tabs button', { hasText: '输入' }).click()
+await page.waitForTimeout(300)
+await wavInput.setInputFiles(wav)
+await clipModal.waitFor({ state: 'visible', timeout: 5000 })
+await page.locator('.clip-waveform').waitFor({ state: 'visible', timeout: 3000 })
+const retryPreviewPrep = await audioPrepStats(page)
+if (retryPreviewPrep.created !== 2) throw new Error(`Retry preview restarted audio prep: ${retryPreviewPrep.created}`)
+await page.getByRole('button', { name: '开始转写与生成乐谱' }).click()
+await page.locator('.pipeline-panel').waitFor({ state: 'visible', timeout: 5000 })
+let retryReachedTranskun = false
+for (let i = 0; i < 120; i++) {
+  const state = await page.evaluate(() => ({
+    activeTitle: document.querySelector('.pipe-step.active strong')?.textContent || '',
+    progressLabel: document.querySelector('.pipeline-progress')?.innerText || '',
+    visibleText: document.body.innerText,
+  }))
+  if (state.progressLabel.includes('处理频谱图中')) throw new Error(`Cached audio prep was re-run during Transkun retry: ${state.progressLabel}`)
+  if (state.visibleText.includes('解码')) throw new Error(`Visible UI copy must not contain 解码 during retry: ${state.visibleText.slice(0, 240)}`)
+  if (state.activeTitle === 'Transkun 模型准备' || state.activeTitle === 'Transkun 分段转写') { retryReachedTranskun = true; break }
+  await page.waitForTimeout(50)
+}
+const retryPrep = await audioPrepStats(page)
+console.log('retry reuse:', { created: retryPrep?.created, completed: retryPrep?.completed, retryReachedTranskun, cache: retryPrep?.cache })
+if (!retryReachedTranskun) throw new Error('Retry run did not reach Transkun')
+if (retryPrep.created !== 2) throw new Error(`Retry run restarted audio prep: ${retryPrep.created}`)
+if (!retryPrep.cache.some((task) => task.key === cachedTaskKey && task.status === 'ready')) throw new Error('Cached audio prep was lost before retry')
 
 if (errors.length) { console.error(errors.slice(0, 12).join('\n')); process.exitCode = 1 }
 await context.close()

@@ -46,32 +46,48 @@ function resampleLinear(input: Float32Array, from: number, to: number): Float32A
   return out
 }
 
+function abortError(signal?: AbortSignal): Error {
+  if (signal?.reason instanceof Error) return signal.reason
+  try { return new DOMException('Aborted', 'AbortError') } catch { return new Error('Aborted') }
+}
+
+function throwIfAborted(signal?: AbortSignal): void {
+  if (signal?.aborted) throw abortError(signal)
+}
+
 /**
- * Decode the primary audio track of an audio/video file with MediaBunny + WebCodecs.
+ * Extract the primary audio track of an audio/video file with MediaBunny + WebCodecs.
  * No file bytes leave the browser. Returns mono PCM resampled to 44.1 kHz by default.
  */
 export async function extractMonoAudio(
   file: File | Blob,
   targetSampleRate = 44100,
   onProgress?: (progress: number, message: string) => void,
+  signal?: AbortSignal,
 ): Promise<MonoAudio> {
+  throwIfAborted(signal)
   onProgress?.(0.02, '读取媒体容器')
   const input = new Input({ source: new BlobSource(file), formats: ALL_FORMATS })
   try {
     const track = await input.getPrimaryAudioTrack()
+    throwIfAborted(signal)
     if (!track) throw new Error('文件中没有可用的音轨。')
     const canDecode = await track.canDecode()
+    throwIfAborted(signal)
     if (!canDecode) {
-      throw new Error('当前浏览器无法解码该文件的主音轨，请转换为 WAV、MP3、FLAC、M4A 或常见 MP4/WebM。')
+      throw new Error('当前浏览器无法处理该文件的主音轨，请转换为 WAV、MP3、FLAC、M4A 或常见 MP4/WebM。')
     }
     const duration = await input.computeDuration()
+    throwIfAborted(signal)
     const sampleRate = await track.getSampleRate()
     const channels = await track.getNumberOfChannels()
-    onProgress?.(0.05, '解码音轨')
+    throwIfAborted(signal)
+    onProgress?.(0.05, '处理频谱图中')
     const sink = new AudioSampleSink(track)
     const chunks: Array<{ timestamp: number; data: Float32Array }> = []
     let maxTimestamp = 0
     for await (const sample of sink.samples()) {
+      throwIfAborted(signal)
       const mono = new Float32Array(sample.numberOfFrames)
       const plane = new Float32Array(sample.numberOfFrames)
       const channelCount = sample.numberOfChannels
@@ -84,18 +100,22 @@ export async function extractMonoAudio(
       chunks.push({ timestamp, data: mono })
       maxTimestamp = Math.max(maxTimestamp, timestamp + sample.duration)
       sample.close()
-      if (duration > 0) onProgress?.(0.05 + 0.65 * Math.min(1, maxTimestamp / duration), '解码音轨')
+      if (duration > 0) onProgress?.(0.05 + 0.65 * Math.min(1, maxTimestamp / duration), '处理频谱图中')
     }
-    if (!chunks.length) throw new Error('音轨中没有可解码的音频样本。')
+    throwIfAborted(signal)
+    if (!chunks.length) throw new Error('音轨中没有可用的音频样本。')
     const totalFrames = Math.ceil(Math.max(maxTimestamp, duration) * sampleRate)
     const sourcePcm = new Float32Array(totalFrames)
     for (const chunk of chunks) {
+      throwIfAborted(signal)
       const offset = Math.round(chunk.timestamp * sampleRate)
       const count = Math.min(chunk.data.length, totalFrames - offset)
       if (count > 0) sourcePcm.set(chunk.data.subarray(0, count), offset)
     }
     onProgress?.(0.74, '重采样到 44.1 kHz')
+    throwIfAborted(signal)
     const pcm = resampleLinear(sourcePcm, sampleRate, targetSampleRate)
+    throwIfAborted(signal)
     onProgress?.(0.82, '音频准备完成')
     return {
       pcm,

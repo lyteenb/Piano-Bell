@@ -236,7 +236,7 @@ export class PianoSampleBank {
   }
 
   private getDecodeContext(): OfflineAudioContext {
-    if (typeof OfflineAudioContext === 'undefined') throw new Error('当前浏览器不支持离线音频解码')
+    if (typeof OfflineAudioContext === 'undefined') throw new Error('当前浏览器不支持离线音频处理')
     if (!this.decodeContext) this.decodeContext = new OfflineAudioContext(2, 1, PIANO_TARGET_SAMPLE_RATE)
     return this.decodeContext
   }

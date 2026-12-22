@@ -5,7 +5,10 @@ import {
 import {
   IconAlertCircle, IconFileMusic, IconPlayerPause, IconPlayerPlay, IconRotateClockwise, IconVideo,
 } from '@tabler/icons-react'
-import { computePcmPeaks, extractMonoAudio, type MonoAudio } from '../lib/media'
+import {
+  audioPrepKeyForFile, audioPrepPhasePercent, ensureAudioPrepTask, markAudioPrepSubmitted,
+  peekAudioPrepSnapshot, useAudioPrepSnapshot,
+} from '../lib/audioPrep'
 import { DEFAULT_ENGRAVING_CONFIG, type EngravingConfig } from '../lib/types'
 import { DuetOptionsPanel } from './DuetOptionsPanel'
 
@@ -14,7 +17,7 @@ export interface MediaClipSelection {
   end: number
   skipDuet: boolean
   engravingConfig: EngravingConfig
-  mono: MonoAudio
+  prepKey: string
 }
 
 interface MediaClipModalProps {
@@ -23,11 +26,11 @@ interface MediaClipModalProps {
   url: string | null
   kind: 'audio' | 'video'
   onCancel: () => void
+  onDismiss: () => void
   onConfirm: (selection: MediaClipSelection) => void
 }
 
 const MIN_CLIP_SECONDS = 0.2
-const WAVEFORM_BUCKETS = 260
 
 function clamp(value: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, value))
@@ -47,14 +50,17 @@ function formatBytes(bytes: number): string {
   return `${bytes} B`
 }
 
-export function MediaClipModal({ opened, file, url, kind, onCancel, onConfirm }: MediaClipModalProps) {
+export function MediaClipModal({ opened, file, url, kind, onCancel, onDismiss, onConfirm }: MediaClipModalProps) {
   const mediaRef = useRef<HTMLMediaElement | null>(null)
   const timelineRef = useRef<HTMLDivElement>(null)
-  const monoRef = useRef<MonoAudio | null>(null)
   const durationRef = useRef(0)
   const lastClipRef = useRef<{ file: File; url: string; kind: 'audio' | 'video' } | null>(null)
   if (file && url) lastClipRef.current = { file, url, kind }
   const shownClip = file && url ? { file, url, kind } : lastClipRef.current
+  const prep = useAudioPrepSnapshot(file ?? shownClip?.file ?? null)
+  const peaks = prep?.peaks ?? []
+  const prepPercent = prep ? audioPrepPhasePercent(prep) : 0
+  const prepareError = prep?.status === 'error' ? (prep.error || '音频预处理失败') : null
 
   const [duration, setDuration] = useState(0)
   const [start, setStart] = useState(0)
@@ -64,11 +70,6 @@ export function MediaClipModal({ opened, file, url, kind, onCancel, onConfirm }:
   const [loop, setLoop] = useState(true)
   const [skipDuet, setSkipDuet] = useState(false)
   const [engravingConfig, setEngravingConfig] = useState<EngravingConfig>({ ...DEFAULT_ENGRAVING_CONFIG })
-  const [peaks, setPeaks] = useState<number[]>([])
-  const [preparing, setPreparing] = useState(false)
-  const [prepareProgress, setPrepareProgress] = useState(0)
-  const [prepareMessage, setPrepareMessage] = useState('')
-  const [prepareError, setPrepareError] = useState<string | null>(null)
   const [playbackError, setPlaybackError] = useState<string | null>(null)
 
   const applyDuration = (value: number) => {
@@ -86,9 +87,7 @@ export function MediaClipModal({ opened, file, url, kind, onCancel, onConfirm }:
 
   useEffect(() => {
     if (!opened || !file || !url) return
-    let cancelled = false
     mediaRef.current?.pause()
-    monoRef.current = null
     durationRef.current = 0
     setDuration(0)
     setStart(0)
@@ -98,34 +97,19 @@ export function MediaClipModal({ opened, file, url, kind, onCancel, onConfirm }:
     setLoop(true)
     setSkipDuet(false)
     setEngravingConfig({ ...DEFAULT_ENGRAVING_CONFIG })
-    setPeaks([])
-    setPreparing(true)
-    setPrepareProgress(0)
-    setPrepareMessage('读取媒体容器')
-    setPrepareError(null)
     setPlaybackError(null)
-
-    extractMonoAudio(file, 44100, (progress, message) => {
-      if (cancelled) return
-      setPrepareProgress(progress)
-      setPrepareMessage(message)
-    }).then((mono) => {
-      if (cancelled) return
-      monoRef.current = mono
-      setPeaks(computePcmPeaks(mono.pcm, WAVEFORM_BUCKETS))
-      applyDuration(mono.duration)
-      setPreparing(false)
-    }).catch((error) => {
-      if (cancelled) return
-      setPrepareError(error instanceof Error ? error.message : String(error))
-      setPreparing(false)
-    })
-
+    ensureAudioPrepTask(file)
+    const cached = peekAudioPrepSnapshot(file)
+    if (cached?.status === 'ready' && cached.duration > 0) applyDuration(cached.duration)
     return () => {
-      cancelled = true
       mediaRef.current?.pause()
     }
   }, [opened, file, url])
+
+  useEffect(() => {
+    if (!opened || !file || prep?.status !== 'ready' || !prep.duration || prep.duration <= 0) return
+    applyDuration(prep.duration)
+  }, [opened, file, prep?.status, prep?.duration])
 
   useEffect(() => {
     if (opened) return
@@ -274,13 +258,20 @@ export function MediaClipModal({ opened, file, url, kind, onCancel, onConfirm }:
     onCancel()
   }
 
-  const canConfirm = !preparing && !prepareError && !!monoRef.current && duration > 0 && end - start >= MIN_CLIP_SECONDS - 0.01
+  const handleDismiss = () => {
+    pausePreview()
+    onDismiss()
+  }
+
+  const canConfirm = !prepareError && duration > 0 && end - start >= MIN_CLIP_SECONDS - 0.01
 
   const handleConfirm = () => {
-    const mono = monoRef.current
-    if (!canConfirm || !mono) return
+    if (!canConfirm || !file) return
+    const prepKey = audioPrepKeyForFile(file)
+    ensureAudioPrepTask(file)
+    markAudioPrepSubmitted(prepKey)
     pausePreview()
-    onConfirm({ start, end, skipDuet, engravingConfig, mono })
+    onConfirm({ start, end, skipDuet, engravingConfig, prepKey })
   }
 
   const waveform = useMemo(() => (
@@ -292,12 +283,11 @@ export function MediaClipModal({ opened, file, url, kind, onCancel, onConfirm }:
   const startPercent = duration > 0 ? (start / duration) * 100 : 0
   const endPercent = duration > 0 ? (end / duration) * 100 : 100
   const currentPercent = duration > 0 ? (clamp(currentTime, 0, duration) / duration) * 100 : 0
-  const wavePercent = Math.min(100, Math.round(Math.min(1, prepareProgress / 0.82) * 100))
 
   return (
     <Modal
       opened={opened}
-      onClose={handleCancel}
+      onClose={handleDismiss}
       title="选择处理片段"
       size="860px"
       centered
@@ -349,8 +339,8 @@ export function MediaClipModal({ opened, file, url, kind, onCancel, onConfirm }:
                     ) : (
                       <>
                         <Loader size="sm" color="teal" />
-                        <Text size="xs" c="dimmed">{prepareMessage || '正在准备波形'} · {wavePercent}%</Text>
-                        <Progress value={wavePercent} color="teal" size="xs" w={180} />
+                        <Text size="xs" c="dimmed">{prep?.status === 'ready' ? '音频已就绪' : `处理频谱图中 · ${prepPercent}%`}</Text>
+                        <Progress value={prep?.status === 'ready' ? 100 : prepPercent} color="teal" size="xs" w={180} />
                       </>
                     )}
                   </div>
@@ -429,7 +419,7 @@ export function MediaClipModal({ opened, file, url, kind, onCancel, onConfirm }:
 
           <Group justify="flex-end" gap="sm">
             <Button variant="default" onClick={handleCancel}>取消</Button>
-            <Button color="felt" onClick={handleConfirm} disabled={!canConfirm} loading={preparing && !prepareError}>
+            <Button color="felt" onClick={handleConfirm} disabled={!canConfirm}>
               {skipDuet ? '开始转写并进入瀑布流' : '开始转写与生成乐谱'}
             </Button>
           </Group>

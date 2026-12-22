@@ -13,8 +13,12 @@ import type { AppMode, AudioSourceMode, CleanupOptions, EngravingConfig, ParsedM
 import { DEFAULT_CLEANUP_OPTIONS, DEFAULT_ENGRAVING_CONFIG } from '../lib/types'
 import { buildProjectRecord, normalizeAudioSource, normalizePianoQuality, patchStudio, setProgress, studioStore } from '../lib/store'
 import {
-  checkWebGpuSupport, computePcmPeaks, extractMonoAudio, isMidiFile, isVideoFile, sliceMonoAudio, type MonoAudio,
+  checkWebGpuSupport, computePcmPeaks, isMidiFile, isVideoFile, sliceMonoAudio, type MonoAudio,
 } from '../lib/media'
+import {
+  audioPrepLabel, audioPrepOverallProgress, cancelAudioPrepTask, ensureAudioPrepTask, markAudioPrepSubmitted,
+  type AudioPrepHandle,
+} from '../lib/audioPrep'
 import { parseMidiFile, writeMidi } from '../lib/midi'
 import { cleanPerformanceMidi } from '../lib/cleanup'
 import { performanceFromTranskun, reengraveWithConfig, runDuetPipeline } from '../lib/pipeline'
@@ -50,9 +54,29 @@ interface ProcessMediaOptions {
   end: number | null
   skipDuet: boolean
   engravingConfig: EngravingConfig
-  mono: MonoAudio | null
   parsed?: ParsedMidi | null
   pianoQuality?: PianoQuality
+}
+
+async function waitForAudioPrep(handle: AudioPrepHandle, projectId: string): Promise<MonoAudio> {
+  let lastRaw = -1
+  let lastStep = ''
+  const update = () => {
+    if (studioStore.state.projectId !== projectId || !studioStore.state.busy) return
+    const snapshot = handle.getSnapshot()
+    if (snapshot.status !== 'running') return
+    if (snapshot.rawProgress === lastRaw && snapshot.step === lastStep) return
+    lastRaw = snapshot.rawProgress
+    lastStep = snapshot.step
+    setProgress('decode', audioPrepOverallProgress(snapshot), audioPrepLabel(snapshot), snapshot.step)
+  }
+  const unsubscribe = handle.subscribe(update)
+  update()
+  try {
+    return await handle.promise
+  } finally {
+    unsubscribe()
+  }
 }
 
 export function PianoBellApp({ routeMode }: { routeMode?: AppMode }) {
@@ -201,20 +225,28 @@ export function PianoBellApp({ routeMode }: { routeMode?: AppMode }) {
     const id = newProjectId()
     const name = projectNameFromFile(file.name)
     const skipDuet = options.skipDuet
-    const preDecoded = kind === 'midi' ? null : options.mono
     const initialClipStart = kind === 'midi' ? 0 : Math.max(0, options.start)
     const initialClipEnd = kind === 'midi' ? null : options.end
+    let audioPrep: AudioPrepHandle | null = null
+    if (kind !== 'midi') {
+      audioPrep = ensureAudioPrepTask(file)
+      markAudioPrepSubmitted(audioPrep.key)
+    }
+    const initialPrep = audioPrep?.getSnapshot() ?? null
+    const initialProgress = kind === 'midi'
+      ? { stage: 'input', progress: 0.01, message: '读取文件' }
+      : initialPrep?.status === 'ready'
+        ? { stage: 'transcribe', progress: 0.18, message: 'Transkun 模型与分段转写', step: 'transkun-model' }
+        : initialPrep
+          ? { stage: 'decode', progress: audioPrepOverallProgress(initialPrep), message: audioPrepLabel(initialPrep), step: initialPrep.step }
+          : { stage: 'input', progress: 0.01, message: '读取文件', step: 'container' }
     patchStudio({
       projectId: id, projectName: name, sourceFile: file, sourceBlob: file, sourceUrl: url, sourceKind: kind, audioSource: 'synth',
       pianoQuality: options.pianoQuality ?? 'fast', sourceName: file.name, clipStart: initialClipStart, clipEnd: initialClipEnd, skipDuet,
       waveform: [], performanceMidi: null, transkunResult: null, cleanedResult: null,
       playbackMidi: null, duetArtifacts: null, cleanupOptions: { ...DEFAULT_CLEANUP_OPTIONS }, engravingConfig: { ...options.engravingConfig },
       visualSettings: cloneSettings(DEFAULT_VISUAL_SETTINGS), error: null, busy: true, mode: kind === 'midi' ? 'review' : 'transcribe',
-      progress: kind === 'midi'
-        ? { stage: 'input', progress: 0.01, message: '读取文件' }
-        : preDecoded
-          ? { stage: 'transcribe', progress: 0.18, message: '音频片段已就绪 · Transkun 模型与分段转写', step: 'transkun-model' }
-          : { stage: 'input', progress: 0.01, message: '读取文件', step: 'container' },
+      progress: initialProgress,
     })
     try {
       if (kind === 'midi') {
@@ -241,10 +273,9 @@ export function PianoBellApp({ routeMode }: { routeMode?: AppMode }) {
         return
       }
 
-      const fullAudio = preDecoded ?? await extractMonoAudio(file, 44100, (p, msg) => {
-        const step: PipelineStepId = p <= 0.03 || msg.includes('容器') ? 'container' : p >= 0.72 || msg.includes('重采样') || msg.includes('准备完成') ? 'resample' : 'decode'
-        setProgress('decode', 0.02 + p * 0.16, msg, step)
-      })
+      if (!audioPrep) throw new Error('缺少音频预处理任务。')
+      const fullAudio = await waitForAudioPrep(audioPrep, id)
+      if (studioStore.state.projectId !== id) return
       const clipEnd = initialClipEnd === null ? fullAudio.duration : Math.min(initialClipEnd, fullAudio.duration)
       const clipStart = Math.min(initialClipStart, Math.max(0, clipEnd - 0.01))
       const mono = sliceMonoAudio(fullAudio, clipStart, clipEnd)
@@ -284,9 +315,20 @@ export function PianoBellApp({ routeMode }: { routeMode?: AppMode }) {
     const pending: PendingMedia = { file, kind, url: URL.createObjectURL(file) }
     pendingMediaRef.current = pending
     setPendingMedia(pending)
+    ensureAudioPrepTask(file)
   }
 
   const cancelMediaPreview = () => {
+    const pending = pendingMediaRef.current
+    if (pending) {
+      cancelAudioPrepTask(pending.file)
+      URL.revokeObjectURL(pending.url)
+    }
+    pendingMediaRef.current = null
+    setPendingMedia(null)
+  }
+
+  const dismissMediaPreview = () => {
     const pending = pendingMediaRef.current
     if (pending) URL.revokeObjectURL(pending.url)
     pendingMediaRef.current = null
@@ -298,12 +340,12 @@ export function PianoBellApp({ routeMode }: { routeMode?: AppMode }) {
     if (!pending) return
     pendingMediaRef.current = null
     setPendingMedia(null)
+    markAudioPrepSubmitted(selection.prepKey)
     void processSourceFile(pending.file, pending.kind, pending.url, {
       start: selection.start,
       end: selection.end,
       skipDuet: selection.skipDuet,
       engravingConfig: selection.engravingConfig,
-      mono: selection.mono,
     })
   }
 
@@ -327,7 +369,6 @@ export function PianoBellApp({ routeMode }: { routeMode?: AppMode }) {
       end: null,
       skipDuet: selection.skipDuet,
       engravingConfig: selection.engravingConfig,
-      mono: null,
       parsed: selection.parsed,
       pianoQuality: selection.pianoQuality,
     })
@@ -582,6 +623,7 @@ export function PianoBellApp({ routeMode }: { routeMode?: AppMode }) {
         url={pendingMedia?.url ?? null}
         kind={pendingMedia?.kind ?? 'audio'}
         onCancel={cancelMediaPreview}
+        onDismiss={dismissMediaPreview}
         onConfirm={confirmMediaPreview}
       />
       <MidiPreviewModal
@@ -619,7 +661,7 @@ export function PianoBellApp({ routeMode }: { routeMode?: AppMode }) {
           <div className="field-stack">
             <div className="field-label-row">
               <label htmlFor="model-source-piano">Salamander 钢琴采样包 URL</label>
-              <InfoTip label="查看 Salamander 采样包说明" width={430}>开发/本地预览默认使用 /local-models/piano/（gitignored，不进入构建）；生产环境优先从 hf-mirror 下载 ioprlef/Piano-Bell-Salamander-Piano，失败回退 Hugging Face。采样为 Salamander Grand Piano V3（Yamaha C5，Alexander Holm，CC BY 3.0），含快速 4 层（v1/v5/v10/v15）与高质量 8 层（v1/v3/v5/v7/v9/v11/v13/v16）、30 个根音、离键、踏板与 harmS 共鸣；运行时按需解码到 32 kHz 并截断长尾。可用 node scripts/models/prepare_salamander_piano.mjs 生成本地包。</InfoTip>
+              <InfoTip label="查看 Salamander 采样包说明" width={430}>开发/本地预览默认使用 /local-models/piano/（gitignored，不进入构建）；生产环境优先从 hf-mirror 下载 ioprlef/Piano-Bell-Salamander-Piano，失败回退 Hugging Face。采样为 Salamander Grand Piano V3（Yamaha C5，Alexander Holm，CC BY 3.0），含快速 4 层（v1/v5/v10/v15）与高质量 8 层（v1/v3/v5/v7/v9/v11/v13/v16）、30 个根音、离键、踏板与 harmS 共鸣；运行时按需处理到 32 kHz 并截断长尾。可用 node scripts/models/prepare_salamander_piano.mjs 生成本地包。</InfoTip>
             </div>
             <TextInput id="model-source-piano" aria-label="Salamander 钢琴采样包 URL" value={modelSources.pianoBase} onChange={(e) => setSources((s) => ({ ...s, pianoBase: e.currentTarget.value }))} />
           </div>
@@ -632,7 +674,7 @@ export function PianoBellApp({ routeMode }: { routeMode?: AppMode }) {
         <Stack gap={0} className="help-copy">
           <div className="help-topic"><h3>输入 → 转写 → 整理 → 乐谱 → 演奏</h3><InfoTip label="查看工作流程说明" width={380}>音频/视频先由 MediaBunny + WebCodecs 在端侧提取 44.1 kHz 单声道 PCM，再由 Transkun 2.0.1 转成原始演奏 MIDI。MIDI 输入直接进入这条流水线。</InfoTip></div>
           <div className="help-topic"><h3>清理边界</h3><InfoTip label="查看清理边界说明" width={400}>DuET 永远读取 Transkun / 导入的原始 MIDI。piano-midi-cleanup 风格清理默认关闭，开启后只生成用于瀑布流和“保存当前演奏 MIDI”的第二份文件，不会改变 DuET 的输入或 MusicXML。</InfoTip></div>
-          <div className="help-topic"><h3>原始 FP32 精度</h3><InfoTip label="查看 DuET FP32 说明" width={400}>编码器与单步解码器由官方 DuET epoch83 权重导出为 ONNX，保持 FP32；编码器处理 8 秒历史 + 32 秒窗口，解码器逐音约束预测，再把原始记录交给 Pyodide 中运行的 DuET 1.3.2 原版 Python 可读化引擎。</InfoTip></div>
+          <div className="help-topic"><h3>原始 FP32 精度</h3><InfoTip label="查看 DuET FP32 说明" width={400}>DuET 的编码器与单步预测器由官方 epoch83 权重导出为 ONNX，保持 FP32；编码器处理 8 秒历史 + 32 秒窗口，预测器逐音约束预测，再把原始记录交给 Pyodide 中运行的 DuET 1.3.2 原版 Python 可读化引擎。</InfoTip></div>
           <div className="help-topic"><h3>钢琴音源与踏板</h3><InfoTip label="查看钢琴音源说明" width={420}>MIDI 合成默认使用 Salamander Grand Piano V3（Yamaha C5，Alexander Holm，CC BY 3.0），可在「快速 · 4 层」与「高质量 · 8 层」间切换（按项目保存），支持 CC64 延音踏板、离键、踏板与 harmS 共鸣；首次按需加载并显示进度，之后复用 Cache Storage，失败时自动回退内置合成。乐谱与瀑布流可切换「MIDI 合成 / 原音频」，纯 MIDI 项目没有原音频。</InfoTip></div>
           <div className="help-topic"><h3>舞台、效果与导出</h3><InfoTip label="查看舞台与导出说明" width={400}>舞台按 Trifle 的参数体系提供音符、键盘、接触线、发光、粒子、背景、曲谱同步、音频偏移、Web MIDI 与逐帧视频导出。视频导出使用同一个渲染器与 WebCodecs；H.265/4K/60 实际可用性由设备编码器决定，不支持时会明确报错。</InfoTip></div>
           <div className="help-topic"><h3>首次加载速度</h3><InfoTip label="查看首次加载说明" width={380}>Transkun 约 57 MB，DuET FP32 包约 436 MB，Salamander 钢琴采样包约 49 MB（含快速 4 层与高质量 8 层；按当前 MIDI 用到的力度层/根音按需加载）；下载后浏览器会复用 Worker / Cache Storage 缓存。DuET 的 8 层双流 Transformer 主要计算在 WebGPU 上，短曲子会明显快于整首流行曲。</InfoTip></div>

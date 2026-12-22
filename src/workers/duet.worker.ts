@@ -168,7 +168,7 @@ async function loadSessions(base: string, emit: (progress: Record<string, unknow
     enableMemPattern: false,
   }
   const encoder = await ort.InferenceSession.create(encoderBytes, sessionOptions)
-  emit({ stage: 'models', progress: 0.34, message: '初始化 DuET WebGPU 解码器' })
+  emit({ stage: 'models', progress: 0.34, message: '初始化 DuET WebGPU 推理器' })
   const step = await ort.InferenceSession.create(stepBytes, sessionOptions)
   cached = { encoder, step, base: root }
   return cached
@@ -342,7 +342,7 @@ async function runDuet(
     const decoded = await decodeWindow(sessions, batch, prefix, anchor, (done, total) => {
       emit({
         stage: 'decode', progress: 0.36 + ((notesDone + (done / Math.max(1, total)) * owned.length) / Math.max(1, totalOwned)) * 0.55,
-        window: index + 1, windows: starts.length, message: `DuET 解码 · 窗口 ${index + 1}/${starts.length} · ${done}/${total}`,
+        window: index + 1, windows: starts.length, message: `DuET 推理 · 窗口 ${index + 1}/${starts.length} · ${done}/${total}`,
       })
     })
     const rows = decoded.rows
