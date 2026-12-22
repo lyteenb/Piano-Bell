@@ -256,7 +256,9 @@ export class PianoSampleBank {
     const candidates = primaryUrl === fallbackUrl ? [primaryUrl] : [primaryUrl, fallbackUrl]
     for (const candidate of candidates) {
       try {
-        const response = await fetch(candidate, preferNetwork ? { mode: 'cors', cache: 'no-store' } : { mode: 'cors' })
+        // Do not add cache:'no-store' or query-busters here: hf-mirror's redirect/CDN omits CORS headers
+        // for those requests. Cache Storage is bypassed above and the Hub's no-store/ETag handles revalidation.
+        const response = await fetch(candidate, { mode: 'cors' })
         if (!response.ok) throw new Error(`HTTP ${response.status}`)
         const bytes = await response.arrayBuffer()
         if (cache) {
