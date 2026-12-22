@@ -3,6 +3,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { parseMidiFile } from '../src/lib/midi.ts'
+import { DEFAULT_HAND_SPLIT_OPTIONS } from '../src/lib/types.ts'
 
 const PROFILE = process.env.PIANO_BELL_E2E_PROFILE || path.join(os.tmpdir(), 'piano-bell-e2e-profile')
 const URL = process.env.PIANO_BELL_URL || 'http://localhost:3000/'
@@ -28,6 +29,8 @@ async function latestProjectSnapshot(page) {
       playbackChannels: channels(latest.cleaned?.notes),
       playbackCount: latest.cleaned?.notes?.length ?? 0,
       handSplit: latest.cleaned?.handSplit ?? null,
+      removedTotal: latest.cleaned ? latest.cleaned.report.inputNotes - latest.cleaned.report.outputNotes : 0,
+      removedUnplayable: latest.cleaned?.report?.removedUnplayable ?? 0,
       hasDuet: !!latest.duet,
     }
   })
@@ -43,10 +46,19 @@ function assertHandSplitSnapshot(snapshot, label, expectedEnabled = false) {
   if (snapshot.playbackChannels.length !== 2 || !snapshot.playbackChannels.includes(0) || !snapshot.playbackChannels.includes(2)) {
     throw new Error(`${label}: playback MIDI should contain hand channels 0 and 2: ${JSON.stringify(snapshot.playbackChannels)}`)
   }
-  if (!snapshot.handSplit || snapshot.handSplit.left + snapshot.handSplit.right !== snapshot.rawCount) {
-    throw new Error(`${label}: hand split stats do not match raw note count: ${JSON.stringify(snapshot.handSplit)}`)
+  if (!snapshot.handSplit || snapshot.handSplit.left + snapshot.handSplit.right !== snapshot.playbackCount) {
+    throw new Error(`${label}: hand split stats do not match playback note count: ${JSON.stringify(snapshot.handSplit)}`)
   }
-  if (snapshot.rawCount !== snapshot.playbackCount) throw new Error(`${label}: hand split unexpectedly changed the note count`)
+  if (snapshot.playbackCount !== snapshot.rawCount - (snapshot.removedTotal ?? 0)) {
+    throw new Error(`${label}: hand split unexpectedly changed the note count beyond cleanup removals`)
+  }
+  if (!expectedEnabled && snapshot.removedTotal !== 0) throw new Error(`${label}: lightweight cleanup removed notes while disabled`)
+}
+
+function assertDefaultHandSplitOptions(options, label) {
+  for (const [key, value] of Object.entries(DEFAULT_HAND_SPLIT_OPTIONS)) {
+    if (options?.[key] !== value) throw new Error(`${label}: ${key} expected ${value}, got ${options?.[key]}`)
+  }
 }
 const errors = []
 page.on('pageerror', (e) => errors.push(e.message))
@@ -163,38 +175,88 @@ await page.locator('.floating-mode-tabs button').filter({ hasText: '整理' }).c
 await page.waitForSelector('.cleanup-paper')
 const handsSwitch = page.getByRole('switch', { name: '左右手分手' })
 const cleanupSwitch = page.getByRole('switch', { name: '启用轻量演奏清理' })
+const algorithmPanel = page.locator('.algorithm-panel')
+const advancedToggle = algorithmPanel.locator('.advanced-toggle')
+const resetAlgorithmButton = page.getByRole('button', { name: '恢复默认算法参数' })
+const maxFingersInput = page.getByLabel(/最多手指/)
+const comfortSpanInput = page.getByLabel(/舒适跨度/)
+const hardSpanInput = page.getByLabel('硬跨度共用', { exact: true })
+const beamInput = page.getByLabel(/Beam 宽度/)
+const groupWindowInput = page.getByLabel(/起音分组/)
 if (!(await handsSwitch.isChecked())) throw new Error('Hand split should be checked by default in Review')
 if (await cleanupSwitch.isChecked()) throw new Error('Lightweight cleanup master should remain off by default')
 if (!(await page.locator('.hand-split-counts').isVisible())) throw new Error('Hand split counts should be visible when enabled')
+if (!(await algorithmPanel.isVisible())) throw new Error('Algorithm options should be visible when hand split is enabled')
+if (await algorithmPanel.locator('.primary-grid .mantine-NumberInput-input').count() !== 3) throw new Error('Shared options should expose max fingers and both spans outside the collapsible area')
+if (await maxFingersInput.inputValue() !== '5' || await comfortSpanInput.inputValue() !== '12' || await hardSpanInput.inputValue() !== '14') throw new Error('Shared options should start with upstream defaults')
+if ((await advancedToggle.getAttribute('aria-expanded')) !== 'false' || await page.locator('.advanced-body').isVisible()) throw new Error('Advanced parameters should be collapsed by default')
+if (await page.locator('.advanced-body .mantine-NumberInput-input').count() !== 0) throw new Error('Collapsed advanced parameters should not render inputs')
+if (!(await resetAlgorithmButton.isVisible())) throw new Error('Reset-defaults button should be visible with algorithm options')
 console.log('hand split counts:', (await page.locator('.hand-split-counts').innerText()).replace(/\s+/g, ' ').trim())
+await advancedToggle.click()
+await page.waitForSelector('.advanced-body', { state: 'visible' })
+if (await page.locator('.advanced-body .mantine-NumberInput-input').count() !== 20) throw new Error('Advanced parameters should contain the remaining 20 options')
+if (await algorithmPanel.locator('.mantine-NumberInput-input').count() !== 23) throw new Error('Algorithm panel should expose all 23 hand-split constants after expanding')
+if (await beamInput.inputValue() !== '32' || await groupWindowInput.inputValue() !== '0.05') throw new Error('Advanced options should start with upstream defaults')
+if (await algorithmPanel.locator('.algorithm-scope.scope-shared').count() !== 3) throw new Error('Shared group window / max fingers / hard span should be marked as shared')
+if (await algorithmPanel.locator('.algorithm-scope.scope-split').count() !== 20) throw new Error('Split-only algorithm options should be marked as split-only')
+if (await page.locator('.cleanup-paper .title-with-help > .algorithm-scope.scope-cleanup').count() !== 1) throw new Error('Lightweight cleanup heading should be marked cleanup-only')
 
-// Turning hand split off alone must restore the raw single-channel playback MIDI.
+// Changing a live option updates playback/save before either switch is changed.
+await beamInput.fill('24')
+await beamInput.press('Tab')
+await page.waitForTimeout(650)
+let configSnapshot = await latestProjectSnapshot(page)
+if (configSnapshot.cleanupOptions?.handSplit?.beamWidth !== 24) throw new Error(`Custom beamWidth was not persisted: ${JSON.stringify(configSnapshot.cleanupOptions?.handSplit)}`)
+if (configSnapshot.cleanupOptions?.handSplit?.maxFingers !== 5) throw new Error('Changing beamWidth should leave other algorithm defaults intact')
+
+// Turning hand split off alone (cleanup already off) hides the options and restores raw playback MIDI.
 await handsSwitch.uncheck({ force: true })
 await page.waitForTimeout(650)
 if (await page.locator('.hand-split-counts').count() !== 0) throw new Error('Hand split counts remained visible after disabling splitHands')
+if (await algorithmPanel.count() !== 0) throw new Error('Algorithm options should be hidden when both switches are off')
+if (await resetAlgorithmButton.count() !== 0) throw new Error('Reset-defaults button should hide together with algorithm options')
 let toggleSnapshot = await latestProjectSnapshot(page)
 console.log('split off snapshot:', toggleSnapshot)
 if (toggleSnapshot.cleanupOptions?.splitHands !== false || toggleSnapshot.cleanupOptions?.enabled !== false) throw new Error(`splitHands off was not persisted: ${JSON.stringify(toggleSnapshot.cleanupOptions)}`)
+if (toggleSnapshot.cleanupOptions?.handSplit?.beamWidth !== 24) throw new Error('Hidden algorithm options lost their configured values')
 if (toggleSnapshot.playbackChannels.length !== 0 || toggleSnapshot.handSplit !== null) throw new Error('Disabling splitHands should restore the raw playback object with no hand split metadata')
 if (JSON.stringify(toggleSnapshot.rawChannels) !== '[0]') throw new Error('Disabling splitHands changed the raw DuET input')
 
-// Lightweight cleanup is independent: with splitHands still off, it cleans notes but keeps channel 0.
+// Lightweight cleanup is independent: enabling it alone re-shows the same options and uses shared limits live.
 await cleanupSwitch.check({ force: true })
+await page.waitForTimeout(250)
+if (!(await algorithmPanel.isVisible())) throw new Error('Algorithm options should reappear when lightweight cleanup is enabled')
+if (await beamInput.inputValue() !== '24' || await maxFingersInput.inputValue() !== '5') throw new Error('Algorithm options should preserve their values across hide/show')
+const playableSwitch = page.getByRole('switch', { name: '可演奏性减音' })
+await playableSwitch.check({ force: true })
+await hardSpanInput.fill('48')
+await hardSpanInput.press('Tab')
 await page.waitForTimeout(650)
+toggleSnapshot = await latestProjectSnapshot(page)
+if (toggleSnapshot.cleanupOptions?.handSplit?.hardSpan !== 48 || toggleSnapshot.removedUnplayable !== 0) throw new Error('Raising shared hardSpan should be used live by playable reduction')
+await maxFingersInput.fill('1')
+await maxFingersInput.press('Tab')
+await page.waitForTimeout(700)
 toggleSnapshot = await latestProjectSnapshot(page)
 console.log('cleanup only snapshot:', toggleSnapshot)
 if (toggleSnapshot.cleanupOptions?.enabled !== true || toggleSnapshot.cleanupOptions?.splitHands !== false) throw new Error(`cleanup-only options were not persisted: ${JSON.stringify(toggleSnapshot.cleanupOptions)}`)
+if (toggleSnapshot.cleanupOptions?.handSplit?.maxFingers !== 1 || toggleSnapshot.cleanupOptions?.handSplit?.beamWidth !== 24 || toggleSnapshot.cleanupOptions?.handSplit?.hardSpan !== 48) throw new Error('Shared algorithm options were not saved with cleanup-only mode')
+if (toggleSnapshot.removedUnplayable < 1 || toggleSnapshot.playbackCount >= toggleSnapshot.rawCount) throw new Error('Playable reduction did not use the shared maxFingers option')
 if (JSON.stringify(toggleSnapshot.playbackChannels) !== '[0]' || toggleSnapshot.handSplit !== null) throw new Error(`cleanup without hand split should keep channel 0: ${JSON.stringify(toggleSnapshot.playbackChannels)}`)
 if (JSON.stringify(toggleSnapshot.rawChannels) !== '[0]') throw new Error('Cleanup changed the raw DuET input')
 if (!(await page.locator('.cleanup-report').isVisible())) throw new Error('Cleanup report should appear after enabling lightweight cleanup')
-console.log('cleanup:', (await page.locator('.cleanup-report').textContent())?.replace(/\s+/g, ' ').trim())
+const cleanupText = (await page.locator('.cleanup-report').textContent())?.replace(/\s+/g, ' ').trim() ?? ''
+if (!/可演奏性\s*[1-9]/.test(cleanupText)) throw new Error(`Cleanup report did not show playable-reduction removals: ${cleanupText}`)
+console.log('cleanup:', cleanupText)
 
 await handsSwitch.check({ force: true })
-await page.waitForTimeout(650)
+await page.waitForTimeout(700)
 const cleanupAndHands = await latestProjectSnapshot(page)
 assertHandSplitSnapshot(cleanupAndHands, 'cleanup + hands split', true)
+if (cleanupAndHands.cleanupOptions?.handSplit?.beamWidth !== 24 || cleanupAndHands.cleanupOptions?.handSplit?.maxFingers !== 1 || cleanupAndHands.cleanupOptions?.handSplit?.hardSpan !== 48) throw new Error('Both features should share the same configured options')
+if (!(await algorithmPanel.isVisible())) throw new Error('Algorithm options should stay visible when both features are enabled')
 if (!(await page.locator('.hand-split-counts').isVisible())) throw new Error('Hand split counts did not return after re-enabling splitHands')
-
 // Reopen the project from the local library: saved cleanup choices and playback hand split must restore.
 await page.locator('.floating-mode-tabs button', { hasText: '输入' }).click()
 await page.waitForSelector('.project-open', { timeout: 10000 })
@@ -205,6 +267,7 @@ await page.waitForSelector('.cleanup-paper')
 if (!(await handsSwitch.isChecked())) throw new Error('Reopened project lost splitHands=true')
 if (!(await cleanupSwitch.isChecked())) throw new Error('Reopened project lost cleanup.enabled=true')
 const reopenedSnapshot = await latestProjectSnapshot(page)
+if (reopenedSnapshot.cleanupOptions?.handSplit?.beamWidth !== 24 || reopenedSnapshot.cleanupOptions?.handSplit?.maxFingers !== 1 || reopenedSnapshot.cleanupOptions?.handSplit?.hardSpan !== 48) throw new Error('Reopened project lost custom algorithm options')
 assertHandSplitSnapshot(reopenedSnapshot, 'reopened project', true)
 
 // Export `.pianobell.zip` and import it back: the new project must recover splitHands and raw DuET input.
@@ -227,7 +290,22 @@ if (!(await handsSwitch.isChecked())) throw new Error('Imported project bundle l
 if (!(await cleanupSwitch.isChecked())) throw new Error('Imported project bundle lost cleanup.enabled=true')
 await page.waitForTimeout(650)
 const importedSnapshot = await latestProjectSnapshot(page)
+if (importedSnapshot.cleanupOptions?.handSplit?.beamWidth !== 24 || importedSnapshot.cleanupOptions?.handSplit?.maxFingers !== 1 || importedSnapshot.cleanupOptions?.handSplit?.hardSpan !== 48) throw new Error('Imported project bundle lost custom algorithm options')
 assertHandSplitSnapshot(importedSnapshot, 'imported project bundle', true)
 if (importedSnapshot.id === preImportSnapshot.id) throw new Error('Importing a project bundle did not create a restored project record')
+
+// Reset defaults restores every upstream constant without changing either switch.
+if (!(await resetAlgorithmButton.isVisible())) throw new Error('Reset-defaults button should be visible after importing the bundle')
+await resetAlgorithmButton.click()
+await page.waitForTimeout(700)
+const resetSnapshot = await latestProjectSnapshot(page)
+assertDefaultHandSplitOptions(resetSnapshot.cleanupOptions?.handSplit, 'reset algorithm options')
+assertHandSplitSnapshot(resetSnapshot, 'reset algorithm options', true)
+if (resetSnapshot.removedUnplayable <= importedSnapshot.removedUnplayable) throw new Error('Resetting shared limits should live-rerun cleanup with upstream defaults')
+if (await maxFingersInput.inputValue() !== '5' || await comfortSpanInput.inputValue() !== '12' || await hardSpanInput.inputValue() !== '14') throw new Error('Reset button did not restore always-visible option values')
+if (!(await page.locator('.advanced-body').isVisible())) await advancedToggle.click()
+await page.waitForSelector('.advanced-body', { state: 'visible' })
+if (await beamInput.inputValue() !== '32' || await groupWindowInput.inputValue() !== '0.05') throw new Error('Reset button did not restore advanced option values')
+if (!(await handsSwitch.isChecked()) || !(await cleanupSwitch.isChecked())) throw new Error('Reset defaults should not toggle split/cleanup switches')
 if (errors.length) { console.error(errors.slice(0, 12).join('\n')); process.exitCode = 1 }
 await context.close()

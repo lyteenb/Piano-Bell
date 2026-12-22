@@ -6,8 +6,8 @@ import { spawnSync } from 'node:child_process'
 import { performance } from 'node:perf_hooks'
 import { writeMidi as writeMidiFile } from 'midi-file'
 import { parseMidiFile, writeMidi } from '../src/lib/midi.ts'
-import { buildPlaybackMidi } from '../src/lib/cleanup.ts'
-import { DEFAULT_CLEANUP_OPTIONS, normalizeCleanupOptions } from '../src/lib/types.ts'
+import { buildPlaybackMidi, cleanPerformanceMidi } from '../src/lib/cleanup.ts'
+import { DEFAULT_CLEANUP_OPTIONS, DEFAULT_HAND_SPLIT_OPTIONS, normalizeCleanupOptions, normalizeHandSplitOptions } from '../src/lib/types.ts'
 import { WebMidiOut } from '../src/lib/visualizer/webMidi.ts'
 import { TrifleRenderer } from '../src/lib/visualizer/renderer.ts'
 import { DEFAULT_VISUAL_SETTINGS } from '../src/lib/visualizer/settings.ts'
@@ -115,6 +115,9 @@ function loadMidiFile(filePath) {
 function midiBytesToBuffer(bytes) {
   const copy = new Uint8Array(bytes)
   return copy.buffer
+}
+function handConfig(overrides = {}) {
+  return normalizeHandSplitOptions({ ...DEFAULT_HAND_SPLIT_OPTIONS, ...overrides })
 }
 
 // 1) Upstream constants (v1.5.19 hand_split_channels.py).
@@ -232,6 +235,167 @@ approx(blobCost([[60, 66], [64, 70]], blobLine), 8, 'blob wrong side cost')
 approx(blobCost([[60, 66], [64, 70]], { line: 65, clarity: 0.5 }), 4, 'blob clarity scaling')
 assert.deepEqual(cutOptions(3, 2), [[0], [1], [2], [3]])
 assert.deepEqual(bestPreviousLines([0, 0, 0]), [0, 1, 2])
+// 3b) Configurable algorithm constants: normalization, every cost branch, blob Viterbi, beam width and shared cleanup usage.
+{
+  const custom = {
+    ...DEFAULT_HAND_SPLIT_OPTIONS,
+    groupStartWindowSeconds: 0.09,
+    beamWidth: 64,
+    comfortSpan: 9,
+    hardSpan: 11,
+    spanCostPerSemitone: 1.5,
+    hardSpanCostPerSemitone: 9,
+    leftComfortMax: 58,
+    rightComfortMin: 61,
+    registerCostPerSemitone: 2,
+    moveCostWeight: 0.03,
+    minMoveSeconds: 0.02,
+    fastRunSeconds: 0.15,
+    fastRunMinNotes: 4,
+    fastRunExtraNoteCost: 6,
+    maxFingers: 4,
+    extraFingerCost: 12,
+    blobLowestLine: 30,
+    blobHighestLine: 90,
+    blobContextBeats: 2,
+    blobMaxGap: 8,
+    blobLineMoveCost: 0.25,
+    blobSideCost: 7,
+    blobClearGap: 3,
+  }
+  assert.deepEqual(normalizeHandSplitOptions(custom), custom, 'all algorithm constants must round-trip')
+  assert.deepEqual(normalizeHandSplitOptions({}), DEFAULT_HAND_SPLIT_OPTIONS)
+  assert.equal(normalizeHandSplitOptions({ beamWidth: 0 }).beamWidth, 1)
+  assert.equal(normalizeHandSplitOptions({ comfortSpan: 20, hardSpan: 10 }).hardSpan, 20)
+  assert.equal(normalizeHandSplitOptions({ blobLowestLine: 80, blobHighestLine: 40 }).blobHighestLine, 80)
+  assert.equal(normalizeHandSplitOptions({ fastRunMinNotes: 0 }).fastRunMinNotes, 1)
+  const migrated = normalizeCleanupOptions({ maxNotesPerHand: 7, maxSpan: 19 })
+  assert.equal(migrated.handSplit.maxFingers, 7, 'legacy maxNotesPerHand should migrate into shared maxFingers')
+  assert.equal(migrated.handSplit.hardSpan, 19, 'legacy maxSpan should migrate into shared hardSpan')
+  const legacyTight = normalizeCleanupOptions({ maxSpan: 8 }).handSplit
+  assert.equal(legacyTight.hardSpan, 8)
+  assert.equal(legacyTight.comfortSpan, 8, 'legacy maxSpan below default comfortSpan must stay within comfort <= hard')
+  assert.deepEqual(normalizeCleanupOptions({ handSplit: custom }).handSplit, custom)
+  assert.equal(normalizeCleanupOptions({ handSplit: { beamWidth: 12 } }).handSplit.maxFingers, DEFAULT_HAND_SPLIT_OPTIONS.maxFingers)
+
+  const cfg = handConfig({
+    comfortSpan: 5,
+    hardSpan: 8,
+    spanCostPerSemitone: 2,
+    hardSpanCostPerSemitone: 7,
+    leftComfortMax: 50,
+    rightComfortMin: 70,
+    registerCostPerSemitone: 0.5,
+    maxFingers: 2,
+    extraFingerCost: 11,
+    moveCostWeight: 0.2,
+    minMoveSeconds: 0.1,
+    fastRunSeconds: 0.5,
+    fastRunMinNotes: 2,
+    fastRunExtraNoteCost: 4,
+    blobSideCost: 9,
+  })
+  approx(spanCost([60, 66], cfg), 2, 'custom comfort/hard span cost')
+  approx(spanCost([60, 72], cfg), 34, 'custom hard span cost')
+  approx(registerCost([55], [60], cfg), 7.5, 'custom register cost')
+  assert.equal(nextRunLength([60], 0.2, 0, 1, cfg), 2)
+  assert.equal(nextRunLength([60], 0.6, 0, 1, cfg), 1)
+  assert.equal(nextRunLength([60], 0.2, 0, 1, handConfig({ fastRunSeconds: 0 })), 1)
+  assert.equal(inFastRun(0.2, 0, 2, cfg), true)
+  assert.equal(inFastRun(0.2, 0, 1, cfg), false)
+  assert.equal(inFastRun(0.2, 0, 2, handConfig({ fastRunSeconds: 0 })), false)
+  assert.equal(inFastRun(0.2, 0, 2, handConfig({ fastRunMinNotes: 3 })), false)
+  const baseHandCost = spanCost([60, 64, 67], cfg) + 11 + (0.2 * Math.abs(191 / 3 - 60) / 0.2)
+  approx(handCost([60, 64, 67], 0.2, 60, 0, 1, cfg), baseHandCost, 'custom fastRunMinNotes keeps a short run inactive')
+  approx(handCost([60, 64, 67], 0.2, 60, 0, 2, cfg), baseHandCost + (2 * 4 * (1 - 0.2 / 0.5)), 'custom hand cost composition')
+  approx(handCost([64], 0.01, 60, 0, 0, cfg), 0.2 * 4 / 0.1, 'custom minMoveSeconds')
+  approx(handCost([1, 2, 3], 0, null, null, 0, cfg), 11, 'custom maxFingers/extraFingerCost')
+
+  const scoreCfg = handConfig({ blobLowestLine: 40, blobHighestLine: 45, blobMaxGap: 5 })
+  const scores = lineScores([36, 48], scoreCfg)
+  assert.equal(scores.length, 6)
+  approx(scores[42 - 40], 5, 'custom blob range/max gap')
+  approx(lineScores([36, 48], handConfig({ blobLowestLine: 40, blobHighestLine: 45, blobMaxGap: 2 }))[42 - 40], 2)
+  assert.deepEqual(bestPreviousLines([10, 0, 1], handConfig({ blobLineMoveCost: 0 })), [0, 0, 0])
+  assert.deepEqual(bestPreviousLines([10, 0, 1], handConfig({ blobLineMoveCost: 100 })), [0, 1, 2])
+  approx(blobCost([[60, 70], [50]], { line: 65, clarity: 1 }, cfg), 18, 'custom blob side cost')
+
+  const timeline = buildMidiTimeline(makeParsed([]))
+  const placed = collectSplitNotes([
+    { id: 'l0', track: 0, channel: 0, pitch: 40, velocity: 80, start: 0, end: 0.2 },
+    { id: 'l1', track: 0, channel: 0, pitch: 43, velocity: 80, start: 0, end: 0.2 },
+    { id: 'h0', track: 0, channel: 0, pitch: 72, velocity: 80, start: 0.5, end: 0.7 },
+    { id: 'h1', track: 0, channel: 0, pitch: 76, velocity: 80, start: 0.5, end: 0.7 },
+    { id: 'l2', track: 0, channel: 0, pitch: 40, velocity: 80, start: 1, end: 1.2 },
+    { id: 'l3', track: 0, channel: 0, pitch: 43, velocity: 80, start: 1, end: 1.2 },
+  ], timeline)
+  const noContext = blobLines(placed, 480, 2, handConfig({ blobLowestLine: 50, blobHighestLine: 70, blobContextBeats: 0, blobClearGap: 2 }))
+  assert.equal(noContext.length, 3)
+  assert.ok(noContext.every((blob) => blob.line >= 50 && blob.line <= 70))
+  assert.deepEqual(noContext.map((blob) => blob.line), [50, 50, 50], 'blobContextBeats=0 must only inspect the current beat')
+  const context = blobLines(placed, 480, 2, handConfig({ blobLowestLine: 50, blobHighestLine: 70, blobContextBeats: 1, blobClearGap: 2 }))
+  assert.ok(context.every((blob) => blob.line >= 50 && blob.line <= 70))
+  assert.ok(context.some((blob) => blob.line > 50), 'blobContextBeats=1 should see the surrounding low/high blobs')
+  assert.ok(context.every((blob) => blob.clarity === 1), 'custom blobClearGap=2 should saturate clarity to 1')
+  const lowClarity = blobLines(placed, 480, 2, handConfig({ blobLowestLine: 50, blobHighestLine: 70, blobContextBeats: 1, blobClearGap: 24 }))
+  assert.ok(lowClarity.some((blob) => blob.clarity < 1), 'custom blobClearGap must scale clarity')
+
+  const nearby = makeParsed([[60, 0, 0.3], [64, 0.08, 0.38]])
+  assert.equal(splitHandsTwoWay(nearby, nearby.notes, handConfig({ groupStartWindowSeconds: 0.05 })).stats.onsetGroups, 2)
+  assert.equal(splitHandsTwoWay(nearby, nearby.notes, handConfig({ groupStartWindowSeconds: 0.1 })).stats.onsetGroups, 1)
+
+  const beamParsed = makeParsed([
+    [55, 0, 0.3], [62, 0, 0.3], [70, 0, 0.3],
+    [58, 0.4, 0.7], [66, 0.4, 0.7], [70, 0.4, 0.7], [76, 0.4, 0.7], [81, 0.4, 0.7],
+    [57, 0.8, 1.1], [63, 0.8, 1.1], [70, 0.8, 1.1],
+    [98, 1.2, 1.5], [100, 1.2, 1.5], [104, 1.2, 1.5], [106, 1.2, 1.5], [108, 1.2, 1.5],
+  ])
+  const beamOne = splitHandsTwoWay(beamParsed, beamParsed.notes, handConfig({ beamWidth: 1 }))
+  const beamFull = splitHandsTwoWay(beamParsed, beamParsed.notes, handConfig({ beamWidth: 32 }))
+  assert.notEqual(noteChannelsByPitch(beamOne.notes), noteChannelsByPitch(beamFull.notes), 'beamWidth must affect beam search results')
+
+  const cleanupWith = (handSplit = {}) => normalizeCleanupOptions({
+    enabled: true,
+    playableReduction: true,
+    minDurationMs: 0,
+    minVelocity: 0,
+    softVelocity: 0,
+    softShortMs: 0,
+    handSplit: { ...DEFAULT_HAND_SPLIT_OPTIONS, ...handSplit },
+  })
+  const chord = makeParsed([[60, 0, 0.4], [64, 0, 0.4], [67, 0, 0.4]]).notes
+  assert.equal(cleanPerformanceMidi(chord, cleanupWith()).report.removedUnplayable, 0)
+  const fingerReduced = cleanPerformanceMidi(chord, cleanupWith({ maxFingers: 1 }))
+  assert.equal(fingerReduced.report.removedUnplayable, 1, 'playableReduction must use shared maxFingers')
+  assert.equal(fingerReduced.notes.length, 2)
+  const widePair = makeParsed([[50, 0, 0.4], [64, 0, 0.4]]).notes
+  assert.equal(cleanPerformanceMidi(widePair, cleanupWith()).report.removedUnplayable, 0)
+  const spanReduced = cleanPerformanceMidi(widePair, cleanupWith({ hardSpan: 12 }))
+  assert.equal(spanReduced.report.removedUnplayable, 1, 'playableReduction must use shared hardSpan')
+  assert.equal(spanReduced.notes.length, 1)
+  const staggered = makeParsed([[60, 0, 0.3], [64, 0.08, 0.38], [67, 0.16, 0.46]]).notes
+  assert.equal(cleanPerformanceMidi(staggered, cleanupWith({ maxFingers: 1, groupStartWindowSeconds: 0.05 })).report.removedUnplayable, 0)
+  assert.equal(cleanPerformanceMidi(staggered, cleanupWith({ maxFingers: 1, groupStartWindowSeconds: 0.2 })).report.removedUnplayable, 1, 'playableReduction must use shared groupStartWindowSeconds')
+
+  const combinedRaw = makeParsed([[48, 0, 0.4], [52, 0, 0.4], [55, 0, 0.4], [72, 0, 0.4], [76, 0, 0.4]])
+  const combinedOptions = normalizeCleanupOptions({
+    enabled: true,
+    playableReduction: true,
+    minDurationMs: 0,
+    minVelocity: 0,
+    softVelocity: 0,
+    softShortMs: 0,
+    handSplit: { ...DEFAULT_HAND_SPLIT_OPTIONS, maxFingers: 1, hardSpan: 50, groupStartWindowSeconds: 0.1 },
+  })
+  const combined = buildPlaybackMidi(combinedRaw, combinedOptions)
+  assert.equal(combinedRaw.notes.length, 5, 'shared config must not mutate raw DuET input')
+  assert.equal(combined.playback.notes.length, 2)
+  assert.equal(combined.cleaned.report.removedUnplayable, 3)
+  assert.equal(combined.cleaned.handSplit.left + combined.cleaned.handSplit.right, 2)
+  assert.ok(combined.playback.notes.every((note) => note.channel === 0 || note.channel === 2))
+  const splitOnlyCustom = buildPlaybackMidi(nearby, normalizeCleanupOptions({ handSplit: { ...DEFAULT_HAND_SPLIT_OPTIONS, groupStartWindowSeconds: 0.1 } }))
+  assert.equal(splitOnlyCustom.cleaned.handSplit.onsetGroups, 1, 'hand split playback must use configured groupStartWindowSeconds')
+}
 
 // 4) Per-beat Viterbi blob line and line cost.
 {

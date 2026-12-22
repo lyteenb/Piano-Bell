@@ -1,51 +1,39 @@
-import type { HandSplitStats, MidiNoteEvent, ParsedMidi, TempoEvent, TimeSignatureEvent } from './types'
+import { DEFAULT_HAND_SPLIT_OPTIONS, normalizeHandSplitOptions } from './types.ts'
+import type { HandSplitOptions, HandSplitStats, MidiNoteEvent, ParsedMidi, TempoEvent, TimeSignatureEvent } from './types.ts'
 
 /**
- * Two-hand piano split, ported 1:1 from hibikiwtnb/piano-midi-cleanup v1.5.19
+ * Two-hand piano split ported from hibikiwtnb/piano-midi-cleanup v1.5.19
  * `src/hand_split_channels.py` (AGPL-3.0-only).
  *
  * Only the approved two-hand path is implemented: left -> MIDI channel 2 (DAW channel 3),
- * right -> MIDI channel 0 (DAW channel 1). Constants, cost arithmetic, beam search order and
- * Viterbi backtracking follow the upstream implementation exactly. 3/4-hand paths, playable
- * limits, bar-segment activation and optional repeat/melodic continuity experiments are not used
- * by this port (their upstream defaults are disabled or only apply to 3/4 hands).
+ * right -> MIDI channel 0 (DAW channel 1). Default constants, cost arithmetic, beam search order
+ * and Viterbi backtracking match upstream 1:1; every tuning constant is read from HandSplitOptions.
+ * 3/4-hand paths, bar-segment activation and optional repeat/melodic continuity experiments are not used.
  */
 
-export const GROUP_START_WINDOW_SECONDS = 0.05
-export const BEAM_WIDTH = 32
-
-// Span in semitones within one onset group for one hand.
-export const COMFORT_SPAN = 12
-export const HARD_SPAN = 14
-export const SPAN_COST_PER_SEMITONE = 3.0
-export const HARD_SPAN_COST_PER_SEMITONE = 20.0
-
-// Soft register preference: left hand above LEFT_COMFORT_MAX, right hand below RIGHT_COMFORT_MIN.
-export const LEFT_COMFORT_MAX = 62
-export const RIGHT_COMFORT_MIN = 55
-export const REGISTER_COST_PER_SEMITONE = 1.0
-
-// Hand movement cost is semitones per second since that hand's previous onset.
-export const MOVE_COST_WEIGHT = 0.01
-export const MIN_MOVE_SECONDS = 0.05
-
-// Extra simultaneous notes for a hand inside a fast single-note run.
-export const FAST_RUN_SECONDS = 0.25
-export const FAST_RUN_MIN_NOTES = 3
-export const FAST_RUN_EXTRA_NOTE_COST = 3.0
-
-export const MAX_FINGERS = 5
-export const EXTRA_FINGER_COST = 20.0
-
-// Register line between the lower and upper blob of notes, one per beat, chosen by Viterbi.
-export const BLOB_LOWEST_LINE = 21
-export const BLOB_HIGHEST_LINE = 108
-export const BLOB_CONTEXT_BEATS = 1
-export const BLOB_MAX_GAP = 12
-export const BLOB_LINE_MOVE_COST = 0.5
-export const BLOB_SIDE_COST = 4.0
-export const BLOB_CLEAR_GAP = 4
-
+export const GROUP_START_WINDOW_SECONDS = DEFAULT_HAND_SPLIT_OPTIONS.groupStartWindowSeconds
+export const BEAM_WIDTH = DEFAULT_HAND_SPLIT_OPTIONS.beamWidth
+export const COMFORT_SPAN = DEFAULT_HAND_SPLIT_OPTIONS.comfortSpan
+export const HARD_SPAN = DEFAULT_HAND_SPLIT_OPTIONS.hardSpan
+export const SPAN_COST_PER_SEMITONE = DEFAULT_HAND_SPLIT_OPTIONS.spanCostPerSemitone
+export const HARD_SPAN_COST_PER_SEMITONE = DEFAULT_HAND_SPLIT_OPTIONS.hardSpanCostPerSemitone
+export const LEFT_COMFORT_MAX = DEFAULT_HAND_SPLIT_OPTIONS.leftComfortMax
+export const RIGHT_COMFORT_MIN = DEFAULT_HAND_SPLIT_OPTIONS.rightComfortMin
+export const REGISTER_COST_PER_SEMITONE = DEFAULT_HAND_SPLIT_OPTIONS.registerCostPerSemitone
+export const MOVE_COST_WEIGHT = DEFAULT_HAND_SPLIT_OPTIONS.moveCostWeight
+export const MIN_MOVE_SECONDS = DEFAULT_HAND_SPLIT_OPTIONS.minMoveSeconds
+export const FAST_RUN_SECONDS = DEFAULT_HAND_SPLIT_OPTIONS.fastRunSeconds
+export const FAST_RUN_MIN_NOTES = DEFAULT_HAND_SPLIT_OPTIONS.fastRunMinNotes
+export const FAST_RUN_EXTRA_NOTE_COST = DEFAULT_HAND_SPLIT_OPTIONS.fastRunExtraNoteCost
+export const MAX_FINGERS = DEFAULT_HAND_SPLIT_OPTIONS.maxFingers
+export const EXTRA_FINGER_COST = DEFAULT_HAND_SPLIT_OPTIONS.extraFingerCost
+export const BLOB_LOWEST_LINE = DEFAULT_HAND_SPLIT_OPTIONS.blobLowestLine
+export const BLOB_HIGHEST_LINE = DEFAULT_HAND_SPLIT_OPTIONS.blobHighestLine
+export const BLOB_CONTEXT_BEATS = DEFAULT_HAND_SPLIT_OPTIONS.blobContextBeats
+export const BLOB_MAX_GAP = DEFAULT_HAND_SPLIT_OPTIONS.blobMaxGap
+export const BLOB_LINE_MOVE_COST = DEFAULT_HAND_SPLIT_OPTIONS.blobLineMoveCost
+export const BLOB_SIDE_COST = DEFAULT_HAND_SPLIT_OPTIONS.blobSideCost
+export const BLOB_CLEAR_GAP = DEFAULT_HAND_SPLIT_OPTIONS.blobClearGap
 export const RIGHT_HAND_CHANNEL = 0
 export const LEFT_HAND_CHANNEL = 2
 
@@ -219,8 +207,8 @@ export function collectSplitNotes(inputNotes: MidiNoteEvent[], timeline: MidiTim
   return notes
 }
 
-/** Upstream group_notes: onset groups share the first note's start time within GROUP_START_WINDOW_SECONDS. */
-export function groupNotes(notes: SplitNote[]): SplitNote[][] {
+/** Upstream group_notes: onset groups share the first note's start time within groupStartWindowSeconds. */
+export function groupNotes(notes: SplitNote[], config: HandSplitOptions = DEFAULT_HAND_SPLIT_OPTIONS): SplitNote[][] {
   const groups: SplitNote[][] = []
   let current: SplitNote[] = []
   let groupStart: number | null = null
@@ -230,7 +218,7 @@ export function groupNotes(notes: SplitNote[]): SplitNote[][] {
       groupStart = note.startSeconds
       continue
     }
-    if (note.startSeconds - (groupStart ?? note.startSeconds) <= GROUP_START_WINDOW_SECONDS) {
+    if (note.startSeconds - (groupStart ?? note.startSeconds) <= config.groupStartWindowSeconds) {
       current.push(note)
     } else {
       groups.push(current)
@@ -242,30 +230,48 @@ export function groupNotes(notes: SplitNote[]): SplitNote[][] {
   return groups
 }
 
-export function spanCost(pitches: number[]): number {
+export function spanCost(pitches: number[], config: HandSplitOptions = DEFAULT_HAND_SPLIT_OPTIONS): number {
   if (pitches.length < 2) return 0.0
   const span = pitches[pitches.length - 1] - pitches[0]
-  if (span <= COMFORT_SPAN) return 0.0
-  if (span <= HARD_SPAN) return (span - COMFORT_SPAN) * SPAN_COST_PER_SEMITONE
-  return ((HARD_SPAN - COMFORT_SPAN) * SPAN_COST_PER_SEMITONE
-    + (span - HARD_SPAN) * HARD_SPAN_COST_PER_SEMITONE)
+  if (span <= config.comfortSpan) return 0.0
+  if (span <= config.hardSpan) return (span - config.comfortSpan) * config.spanCostPerSemitone
+  return ((config.hardSpan - config.comfortSpan) * config.spanCostPerSemitone
+    + (span - config.hardSpan) * config.hardSpanCostPerSemitone)
 }
 
-export function registerCost(leftPitches: number[], rightPitches: number[]): number {
+export function registerCost(
+  leftPitches: number[],
+  rightPitches: number[],
+  config: HandSplitOptions = DEFAULT_HAND_SPLIT_OPTIONS,
+): number {
   let cost = 0
-  for (const pitch of leftPitches) cost += Math.max(0, pitch - LEFT_COMFORT_MAX)
-  for (const pitch of rightPitches) cost += Math.max(0, RIGHT_COMFORT_MIN - pitch)
-  return cost * REGISTER_COST_PER_SEMITONE
+  for (const pitch of leftPitches) cost += Math.max(0, pitch - config.leftComfortMax)
+  for (const pitch of rightPitches) cost += Math.max(0, config.rightComfortMin - pitch)
+  return cost * config.registerCostPerSemitone
 }
 
-export function nextRunLength(pitches: number[], onset: number, lastOnset: number | null, runLength: number): number {
+export function nextRunLength(
+  pitches: number[],
+  onset: number,
+  lastOnset: number | null,
+  runLength: number,
+  config: HandSplitOptions = DEFAULT_HAND_SPLIT_OPTIONS,
+): number {
   if (pitches.length !== 1) return 0
-  if (lastOnset !== null && onset - lastOnset < FAST_RUN_SECONDS && runLength > 0) return runLength + 1
+  if (config.fastRunSeconds > 0 && lastOnset !== null && onset - lastOnset < config.fastRunSeconds && runLength > 0) return runLength + 1
   return 1
 }
 
-export function inFastRun(onset: number, lastOnset: number | null, runLength: number): boolean {
-  return lastOnset !== null && onset - lastOnset < FAST_RUN_SECONDS && runLength >= FAST_RUN_MIN_NOTES
+export function inFastRun(
+  onset: number,
+  lastOnset: number | null,
+  runLength: number,
+  config: HandSplitOptions = DEFAULT_HAND_SPLIT_OPTIONS,
+): boolean {
+  return config.fastRunSeconds > 0
+    && lastOnset !== null
+    && onset - lastOnset < config.fastRunSeconds
+    && runLength >= config.fastRunMinNotes
 }
 
 function sumPitches(pitches: number[]): number {
@@ -275,21 +281,27 @@ function sumPitches(pitches: number[]): number {
 }
 
 /** Cost for one hand playing sorted pitches at onset, given its previous position. */
-export function handCost(pitches: number[], onset: number, lastPitch: number | null, lastOnset: number | null, runLength: number): number {
+export function handCost(
+  pitches: number[],
+  onset: number,
+  lastPitch: number | null,
+  lastOnset: number | null,
+  runLength: number,
+  config: HandSplitOptions = DEFAULT_HAND_SPLIT_OPTIONS,
+): number {
   if (!pitches.length) return 0.0
-  let cost = spanCost(pitches)
-  cost += Math.max(0, pitches.length - MAX_FINGERS) * EXTRA_FINGER_COST
+  let cost = spanCost(pitches, config)
+  cost += Math.max(0, pitches.length - config.maxFingers) * config.extraFingerCost
   if (lastOnset !== null) {
-    const elapsed = Math.max(onset - lastOnset, MIN_MOVE_SECONDS)
+    const elapsed = Math.max(onset - lastOnset, config.minMoveSeconds, 1e-9)
     const center = sumPitches(pitches) / pitches.length
-    cost += MOVE_COST_WEIGHT * Math.abs(center - (lastPitch ?? 0)) / elapsed
-    if (inFastRun(onset, lastOnset, runLength)) {
-      cost += ((pitches.length - 1) * FAST_RUN_EXTRA_NOTE_COST * (1 - elapsed / FAST_RUN_SECONDS))
+    cost += config.moveCostWeight * Math.abs(center - (lastPitch ?? 0)) / elapsed
+    if (inFastRun(onset, lastOnset, runLength, config)) {
+      cost += ((pitches.length - 1) * config.fastRunExtraNoteCost * (1 - elapsed / config.fastRunSeconds))
     }
   }
   return cost
 }
-
 function lowerBound(sorted: number[], value: number): number {
   let low = 0
   let high = sorted.length
@@ -302,20 +314,20 @@ function lowerBound(sorted: number[], value: number): number {
 }
 
 /** Half-width of the empty band around each candidate line, or 0 when one side has no notes. */
-export function lineScores(pitches: number[]): number[] {
+export function lineScores(pitches: number[], config: HandSplitOptions = DEFAULT_HAND_SPLIT_OPTIONS): number[] {
   const scores: number[] = []
-  for (let line = BLOB_LOWEST_LINE; line <= BLOB_HIGHEST_LINE; line += 1) {
+  for (let line = config.blobLowestLine; line <= config.blobHighestLine; line += 1) {
     const index = lowerBound(pitches, line)
     if (index === 0 || index === pitches.length) scores.push(0.0)
-    else scores.push(Math.min(line - 0.5 - pitches[index - 1], pitches[index] - line + 0.5, BLOB_MAX_GAP))
+    else scores.push(Math.min(line - 0.5 - pitches[index - 1], pitches[index] - line + 0.5, config.blobMaxGap))
   }
   return scores
 }
 
 /** For each line, the previous line maximising total minus move cost (linear distance transform). */
-export function bestPreviousLines(totals: number[]): number[] {
+export function bestPreviousLines(totals: number[], config: HandSplitOptions = DEFAULT_HAND_SPLIT_OPTIONS): number[] {
   const best = totals.map((_, index) => index)
-  const value = (previous: number, line: number) => totals[previous] - BLOB_LINE_MOVE_COST * Math.abs(line - previous)
+  const value = (previous: number, line: number) => totals[previous] - config.blobLineMoveCost * Math.abs(line - previous)
   for (let line = 1; line < totals.length; line += 1) {
     if (value(best[line - 1], line) > value(best[line], line)) best[line] = best[line - 1]
   }
@@ -326,7 +338,12 @@ export function bestPreviousLines(totals: number[]): number[] {
 }
 
 /** Per-beat Viterbi line between lower (left) and upper (right) blobs. Two-hand path of upstream blob_lines. */
-export function blobLines(notes: SplitNote[], ticksPerBeat: number, hands = 2): BlobLine[] {
+export function blobLines(
+  notes: SplitNote[],
+  ticksPerBeat: number,
+  hands = 2,
+  config: HandSplitOptions = DEFAULT_HAND_SPLIT_OPTIONS,
+): BlobLine[] {
   if (hands !== 2) throw new Error('Only the two-hand split path is implemented.')
   if (!notes.length) return []
   let maxStartTick = 0
@@ -339,13 +356,13 @@ export function blobLines(notes: SplitNote[], ticksPerBeat: number, hands = 2): 
   const beatGaps: number[][] = []
   for (let beat = 0; beat < beats; beat += 1) {
     const pitches: number[] = []
-    const from = Math.max(0, beat - BLOB_CONTEXT_BEATS)
-    const to = Math.min(beats - 1, beat + BLOB_CONTEXT_BEATS)
+    const from = Math.max(0, beat - config.blobContextBeats)
+    const to = Math.min(beats - 1, beat + config.blobContextBeats)
     for (let b = from; b <= to; b += 1) {
       for (const pitch of onsets[b]) pitches.push(pitch)
     }
     pitches.sort((a, b) => a - b)
-    const scores = lineScores(pitches)
+    const scores = lineScores(pitches, config)
     beatGaps.push(scores)
     beatScores.push(scores)
   }
@@ -354,9 +371,9 @@ export function blobLines(notes: SplitNote[], ticksPerBeat: number, hands = 2): 
   const back: number[][] = []
   for (let beat = 1; beat < beats; beat += 1) {
     const scores = beatScores[beat]
-    const best = bestPreviousLines(totals)
+    const best = bestPreviousLines(totals, config)
     back.push(best)
-    totals = best.map((previous, line) => totals[previous] - BLOB_LINE_MOVE_COST * Math.abs(line - previous) + scores[line])
+    totals = best.map((previous, line) => totals[previous] - config.blobLineMoveCost * Math.abs(line - previous) + scores[line])
   }
   let bestLine = 0
   for (let line = 1; line < totals.length; line += 1) {
@@ -366,25 +383,35 @@ export function blobLines(notes: SplitNote[], ticksPerBeat: number, hands = 2): 
   for (let index = back.length - 1; index >= 0; index -= 1) path.push(back[index][path[path.length - 1]])
   path.reverse()
   return path.map((line, beat) => ({
-    line: BLOB_LOWEST_LINE + line,
-    clarity: Math.min(beatGaps[beat][line], BLOB_CLEAR_GAP) / BLOB_CLEAR_GAP,
+    line: config.blobLowestLine + line,
+    clarity: config.blobClearGap > 0 ? Math.min(beatGaps[beat][line], config.blobClearGap) / config.blobClearGap : 0,
   }))
 }
 
 /** Two hands: left stays below the line, right stays above it. */
-export function blobCost(slices: [number[], number[]], blob: BlobLine): number {
+export function blobCost(
+  slices: [number[], number[]],
+  blob: BlobLine,
+  config: HandSplitOptions = DEFAULT_HAND_SPLIT_OPTIONS,
+): number {
   const [left, right] = slices
   let wrong = 0
   for (const pitch of right) if (pitch < blob.line) wrong += 1
   for (const pitch of left) if (pitch >= blob.line) wrong += 1
-  return wrong * BLOB_SIDE_COST * blob.clarity
+  return wrong * config.blobSideCost * blob.clarity
 }
 
-export function splitCost(slices: [number[], number[]], onset: number, state: SplitState, blob: BlobLine): number {
-  let cost = handCost(slices[0], onset, state.pitch[0], state.onset[0], state.run[0])
-  cost += handCost(slices[1], onset, state.pitch[1], state.onset[1], state.run[1])
-  cost += registerCost(slices[0], slices[1])
-  return cost + blobCost(slices, blob)
+export function splitCost(
+  slices: [number[], number[]],
+  onset: number,
+  state: SplitState,
+  blob: BlobLine,
+  config: HandSplitOptions = DEFAULT_HAND_SPLIT_OPTIONS,
+): number {
+  let cost = handCost(slices[0], onset, state.pitch[0], state.onset[0], state.run[0], config)
+  cost += handCost(slices[1], onset, state.pitch[1], state.onset[1], state.run[1], config)
+  cost += registerCost(slices[0], slices[1], config)
+  return cost + blobCost(slices, blob, config)
 }
 
 export function nextState(
@@ -394,6 +421,7 @@ export function nextState(
   cost: number,
   cuts: number[],
   parent: SplitState | null,
+  config: HandSplitOptions = DEFAULT_HAND_SPLIT_OPTIONS,
 ): SplitState {
   const pitch: [number | null, number | null] = [state.pitch[0], state.pitch[1]]
   const onsetState: [number | null, number | null] = [state.onset[0], state.onset[1]]
@@ -402,13 +430,12 @@ export function nextState(
     const pitches = slices[hand]
     if (pitches.length) {
       pitch[hand] = sumPitches(pitches) / pitches.length
-      run[hand] = nextRunLength(pitches, onset, state.onset[hand], state.run[hand])
+      run[hand] = nextRunLength(pitches, onset, state.onset[hand], state.run[hand], config)
       onsetState[hand] = onset
     }
   }
   return { pitch, onset: onsetState, run, cost: state.cost + cost, cuts, parent }
 }
-
 /** itertools.combinations_with_replacement(range(size + 1), hands - 1). */
 export function cutOptions(size: number, hands = 2): number[][] {
   if (hands < 2) return [[]]
@@ -437,7 +464,13 @@ function buildSplitOptions(pitches: number[]): SplitOption[] {
 }
 
 /** Beam search over onset groups; each cut divides sorted pitches into contiguous left/right slices. */
-export function searchSplits(groups: SplitNote[][], hands: number, blobs: BlobLine[], ticksPerBeat: number): number[][] {
+export function searchSplits(
+  groups: SplitNote[][],
+  hands: number,
+  blobs: BlobLine[],
+  ticksPerBeat: number,
+  config: HandSplitOptions = DEFAULT_HAND_SPLIT_OPTIONS,
+): number[][] {
   if (hands !== 2) throw new Error('Only the two-hand split path is implemented.')
   if (!groups.length) return []
   let beam: SplitState[] = [{
@@ -457,12 +490,12 @@ export function searchSplits(groups: SplitNote[][], hands: number, blobs: BlobLi
     const candidates: SplitState[] = []
     for (const state of beam) {
       for (const option of options) {
-        const cost = splitCost(option.slices, onset, state, blob)
-        candidates.push(nextState(state, option.slices, onset, cost, option.cuts, state))
+        const cost = splitCost(option.slices, onset, state, blob, config)
+        candidates.push(nextState(state, option.slices, onset, cost, option.cuts, state, config))
       }
     }
     candidates.sort((a, b) => a.cost - b.cost)
-    beam = candidates.slice(0, BEAM_WIDTH)
+    beam = candidates.slice(0, config.beamWidth)
   }
   const cutsPerGroup: number[][] = []
   let state = beam[0]
@@ -475,10 +508,16 @@ export function searchSplits(groups: SplitNote[][], hands: number, blobs: BlobLi
 }
 
 /** Assign each onset group's sorted pitches to contiguous low-to-high hand slices. */
-export function assignGroups(groups: SplitNote[][], hands: number, blobs: BlobLine[], ticksPerBeat: number): void {
+export function assignGroups(
+  groups: SplitNote[][],
+  hands: number,
+  blobs: BlobLine[],
+  ticksPerBeat: number,
+  config: HandSplitOptions = DEFAULT_HAND_SPLIT_OPTIONS,
+): void {
   if (hands !== 2) throw new Error('Only the two-hand split path is implemented.')
   const names: Hand[] = ['left', 'right']
-  const cutsPerGroup = searchSplits(groups, hands, blobs, ticksPerBeat)
+  const cutsPerGroup = searchSplits(groups, hands, blobs, ticksPerBeat, config)
   for (let groupIndex = 0; groupIndex < groups.length; groupIndex += 1) {
     const cuts = cutsPerGroup[groupIndex] ?? []
     const ordered = groups[groupIndex].slice().sort((a, b) => a.pitch - b.pitch)
@@ -490,7 +529,10 @@ export function assignGroups(groups: SplitNote[][], hands: number, blobs: BlobLi
   }
 }
 
-export function summarizeGroups(groups: SplitNote[][]): { wideSpanGroups: number; fastRunChords: number } {
+export function summarizeGroups(
+  groups: SplitNote[][],
+  config: HandSplitOptions = DEFAULT_HAND_SPLIT_OPTIONS,
+): { wideSpanGroups: number; fastRunChords: number } {
   let wideSpanGroups = 0
   let fastRunChords = 0
   const lastOnset: Record<Hand, number | null> = { left: null, right: null }
@@ -501,9 +543,9 @@ export function summarizeGroups(groups: SplitNote[][]): { wideSpanGroups: number
     for (const hand of ['left', 'right'] as const) {
       const pitches = group.filter((note) => note.hand === hand).map((note) => note.pitch)
       if (!pitches.length) continue
-      if (Math.max(...pitches) - Math.min(...pitches) > COMFORT_SPAN) wide = true
-      if (pitches.length > 1 && inFastRun(onset, lastOnset[hand], runLength[hand])) fastRunChords += 1
-      runLength[hand] = nextRunLength(pitches, onset, lastOnset[hand], runLength[hand])
+      if (Math.max(...pitches) - Math.min(...pitches) > config.comfortSpan) wide = true
+      if (pitches.length > 1 && inFastRun(onset, lastOnset[hand], runLength[hand], config)) fastRunChords += 1
+      runLength[hand] = nextRunLength(pitches, onset, lastOnset[hand], runLength[hand], config)
       lastOnset[hand] = onset
     }
     if (wide) wideSpanGroups += 1
@@ -515,15 +557,20 @@ export function summarizeGroups(groups: SplitNote[][]): { wideSpanGroups: number
  * Split notes into two hands using the upstream algorithm. Only `channel` is changed on returned
  * notes; pitch, start/end, velocity, count, order and the original ParsedMidi/pedal are untouched.
  */
-export function splitHandsTwoWay(performance: ParsedMidi, inputNotes: MidiNoteEvent[] = performance.notes): HandSplitResult {
+export function splitHandsTwoWay(
+  performance: ParsedMidi,
+  inputNotes: MidiNoteEvent[] = performance.notes,
+  configInput: Partial<HandSplitOptions> = DEFAULT_HAND_SPLIT_OPTIONS,
+): HandSplitResult {
   if (!inputNotes.length) {
     return { notes: [], stats: { left: 0, right: 0, onsetGroups: 0, wideSpanGroups: 0, fastRunChords: 0 } }
   }
+  const config = normalizeHandSplitOptions(configInput)
   const timeline = buildMidiTimeline(performance)
   const notes = collectSplitNotes(inputNotes, timeline)
-  const groups = groupNotes(notes)
-  const blobs = blobLines(notes, timeline.ppq, 2)
-  assignGroups(groups, 2, blobs, timeline.ppq)
+  const groups = groupNotes(notes, config)
+  const blobs = blobLines(notes, timeline.ppq, 2, config)
+  assignGroups(groups, 2, blobs, timeline.ppq, config)
   const handBySource = new Map<MidiNoteEvent, Hand>()
   for (const note of notes) if (note.hand) handBySource.set(note.source, note.hand)
   const output = inputNotes.map((note) => {
@@ -539,7 +586,7 @@ export function splitHandsTwoWay(performance: ParsedMidi, inputNotes: MidiNoteEv
     if (note.hand === 'left') left += 1
     else if (note.hand === 'right') right += 1
   }
-  const summary = summarizeGroups(groups)
+  const summary = summarizeGroups(groups, config)
   return {
     notes: output,
     stats: { left, right, onsetGroups: groups.length, ...summary },

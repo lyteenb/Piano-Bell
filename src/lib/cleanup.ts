@@ -1,5 +1,6 @@
 import { splitHandsTwoWay } from './handSplit.ts'
-import type { CleanupOptions, CleanupReport, CleanedResult, MidiNoteEvent, ParsedMidi } from './types'
+import { normalizeHandSplitOptions } from './types.ts'
+import type { CleanupOptions, CleanupReport, CleanedResult, MidiNoteEvent, ParsedMidi } from './types.ts'
 
 function cloneNotes(notes: MidiNoteEvent[]): MidiNoteEvent[] {
   return notes.map((n) => ({ ...n }))
@@ -31,6 +32,7 @@ export function cleanPerformanceMidi(
 
   const minDur = options.minDurationMs / 1000
   const softShort = options.softShortMs / 1000
+  const handSplit = normalizeHandSplitOptions(options.handSplit)
   let notes = cloneNotes(inputNotes)
 
   // Deterministic first-pass rules. No high-phantom rule is included: it was tuned for Pianotrans'
@@ -79,15 +81,14 @@ export function cleanPerformanceMidi(
     const groups: MidiNoteEvent[][] = []
     for (const note of sorted) {
       const last = groups[groups.length - 1]
-      if (last && note.start - last[0].start <= 0.05) last.push(note)
+      if (last && note.start - last[0].start <= handSplit.groupStartWindowSeconds) last.push(note)
       else groups.push([note])
     }
     const keep = new Set<string>()
-    const maxTotal = options.maxNotesPerHand * 2
+    const maxTotal = handSplit.maxFingers * 2
     for (const group of groups) {
       let current = [...group]
-      const span = Math.max(...current.map((n) => n.pitch)) - Math.min(...current.map((n) => n.pitch))
-      while (current.length > maxTotal || (current.length > 1 && span > options.maxSpan)) {
+      while (current.length > maxTotal || (current.length > 1 && Math.max(...current.map((n) => n.pitch)) - Math.min(...current.map((n) => n.pitch)) > handSplit.hardSpan)) {
         const pitches = current.map((n) => n.pitch)
         const lo = Math.min(...pitches), hi = Math.max(...pitches)
         const scores = current.map((n) => {
@@ -164,9 +165,11 @@ export function buildPlaybackMidi(performance: ParsedMidi | null, options: Clean
   const splitHands = options.splitHands !== false
   if (!options.enabled && !splitHands) return { playback: performance, cleaned: null }
 
-  const cleanedBase = options.enabled ? cleanPerformanceMidi(performance.notes, options) : null
+  const handSplitOptions = normalizeHandSplitOptions(options.handSplit)
+  const effectiveOptions = { ...options, handSplit: handSplitOptions }
+  const cleanedBase = options.enabled ? cleanPerformanceMidi(performance.notes, effectiveOptions) : null
   const baseNotes = cleanedBase?.notes ?? cloneNotes(performance.notes)
-  const split = splitHands ? splitHandsTwoWay(performance, baseNotes) : null
+  const split = splitHands ? splitHandsTwoWay(performance, baseNotes, handSplitOptions) : null
   const playbackNotes = split?.notes ?? baseNotes
   let duration = performance.duration
   for (const note of playbackNotes) if (note.end > duration) duration = note.end

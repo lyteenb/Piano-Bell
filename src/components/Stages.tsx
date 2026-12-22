@@ -1,15 +1,15 @@
 import { useEffect, useRef, useState } from 'react'
 import {
-  ActionIcon, Alert, Badge, Button, ColorInput, Group, NumberInput, Paper, Progress, ScrollArea,
+  ActionIcon, Alert, Badge, Button, Collapse, ColorInput, Group, NumberInput, Paper, Progress, ScrollArea,
   SegmentedControl, Slider, Stack, Switch, Text, ThemeIcon, Tooltip,
 } from '@mantine/core'
 import {
-  IconAlertCircle, IconArrowRight, IconCheck, IconDeviceFloppy, IconDownload, IconFileMusic,
+  IconAlertCircle, IconArrowRight, IconCheck, IconChevronDown, IconDeviceFloppy, IconDownload, IconFileMusic,
   IconFileUpload, IconHistory, IconInfoCircle, IconPlayerPause,
   IconPlayerPlay, IconPlayerStop, IconRefresh, IconSparkles, IconTrash, IconWaveSine,
 } from '@tabler/icons-react'
-import type { AudioSourceMode, CleanupOptions, DuetArtifacts, EngravingConfig, ParsedMidi, PianoQuality, ProjectRecord } from '../lib/types'
-import type { CleanedResult } from '../lib/types'
+import { DEFAULT_HAND_SPLIT_OPTIONS, normalizeHandSplitOptions } from '../lib/types'
+import type { AudioSourceMode, CleanedResult, CleanupOptions, DuetArtifacts, EngravingConfig, HandSplitOptions, ParsedMidi, PianoQuality, ProjectRecord } from '../lib/types'
 import { canUseOriginalAudio, normalizeAudioSource } from '../lib/store'
 import { AUDIO_PIPELINE_STEPS, resolvePipelineStepState } from '../lib/pipelineSteps'
 import { InfoTip } from './InfoTip'
@@ -201,6 +201,89 @@ export function PianoRollPreview({ raw, preview, showGhost, height = 300 }: { ra
   return <div className="pianoroll-host"><canvas ref={canvasRef} aria-label="钢琴卷帘对比" /></div>
 }
 
+type HandSplitScope = 'shared' | 'split'
+
+type HandSplitField = {
+  key: keyof HandSplitOptions
+  label: string
+  min?: number | ((handSplit: HandSplitOptions) => number)
+  max?: number | ((handSplit: HandSplitOptions) => number)
+  step?: number
+  scope: HandSplitScope
+}
+
+const OPTION_SCOPE_LABELS: Record<HandSplitScope | 'cleanup', string> = {
+  shared: '共用',
+  split: '仅分手',
+  cleanup: '仅清理',
+}
+
+function OptionScopeTag({ scope }: { scope: HandSplitScope | 'cleanup' }) {
+  return <small className={`algorithm-scope scope-${scope}`}>{OPTION_SCOPE_LABELS[scope]}</small>
+}
+
+function HandSplitFieldLabel({ field }: { field: HandSplitField }) {
+  return <span>{field.label}<OptionScopeTag scope={field.scope} /></span>
+}
+
+// Always-visible core constraints: shared by cleanup where applicable, plus the split comfort span.
+const PRIMARY_HAND_SPLIT_FIELDS: HandSplitField[] = [
+  { key: 'maxFingers', label: '最多手指', min: 1, max: 10, step: 1, scope: 'shared' },
+  { key: 'comfortSpan', label: '舒适跨度', min: 0, max: (h) => h.hardSpan, step: 1, scope: 'split' },
+  { key: 'hardSpan', label: '硬跨度', min: (h) => h.comfortSpan, max: 48, step: 1, scope: 'shared' },
+]
+
+const HAND_SPLIT_GROUPS: Array<{ title: string; fields: HandSplitField[] }> = [
+  {
+    title: '分组与搜索',
+    fields: [
+      { key: 'groupStartWindowSeconds', label: '起音分组 (s)', min: 0, max: 5, step: 0.01, scope: 'shared' },
+      { key: 'beamWidth', label: 'Beam 宽度', min: 1, max: 256, step: 1, scope: 'split' },
+      { key: 'extraFingerCost', label: '超指成本', min: 0, max: 200, step: 1, scope: 'split' },
+    ],
+  },
+  {
+    title: '跨度与音区',
+    fields: [
+      { key: 'spanCostPerSemitone', label: '跨度成本 / 半音', min: 0, max: 200, step: 0.5, scope: 'split' },
+      { key: 'hardSpanCostPerSemitone', label: '硬跨度成本 / 半音', min: 0, max: 500, step: 1, scope: 'split' },
+      { key: 'leftComfortMax', label: '左手音区上限', min: 0, max: 127, step: 1, scope: 'split' },
+      { key: 'rightComfortMin', label: '右手音区下限', min: 0, max: 127, step: 1, scope: 'split' },
+      { key: 'registerCostPerSemitone', label: '音区成本 / 半音', min: 0, max: 100, step: 1, scope: 'split' },
+    ],
+  },
+  {
+    title: '移动与快速跑动',
+    fields: [
+      { key: 'moveCostWeight', label: '移动成本权重', min: 0, max: 1, step: 0.01, scope: 'split' },
+      { key: 'minMoveSeconds', label: '最小移动时间 (s)', min: 0, max: 1, step: 0.01, scope: 'split' },
+      { key: 'fastRunSeconds', label: '快速跑动窗口 (s)', min: 0, max: 2, step: 0.01, scope: 'split' },
+      { key: 'fastRunMinNotes', label: '快速跑动最少音', min: 1, max: 32, step: 1, scope: 'split' },
+      { key: 'fastRunExtraNoteCost', label: '跑动复音成本', min: 0, max: 200, step: 1, scope: 'split' },
+    ],
+  },
+  {
+    title: 'Blob Viterbi',
+    fields: [
+      { key: 'blobLowestLine', label: '分界最低音', min: 0, max: (h) => h.blobHighestLine, step: 1, scope: 'split' },
+      { key: 'blobHighestLine', label: '分界最高音', min: (h) => h.blobLowestLine, max: 127, step: 1, scope: 'split' },
+      { key: 'blobContextBeats', label: '上下文拍数', min: 0, max: 8, step: 1, scope: 'split' },
+      { key: 'blobMaxGap', label: '最大间隔', min: 0, max: 48, step: 1, scope: 'split' },
+      { key: 'blobLineMoveCost', label: '分界移动成本', min: 0, max: 20, step: 0.1, scope: 'split' },
+      { key: 'blobSideCost', label: '越界成本', min: 0, max: 200, step: 1, scope: 'split' },
+      { key: 'blobClearGap', label: '清晰度间隔', min: 0, max: 48, step: 1, scope: 'split' },
+    ],
+  },
+]
+
+const ADVANCED_HAND_SPLIT_COUNT = HAND_SPLIT_GROUPS.reduce((total, group) => total + group.fields.length, 0)
+
+function numericInputValue(value: number | string, fallback: number): number {
+  if (value === '') return fallback
+  const parsed = Number(value)
+  return Number.isFinite(parsed) ? parsed : fallback
+}
+
 export function ReviewStage({ raw, playback, cleaned, cleanup, engraving, duet, skipDuet, busy, onCleanupChange, onEngravingChange, onRunDuet, onReengrave, onOpenScore }: {
   raw: ParsedMidi | null
   playback: ParsedMidi | null
@@ -216,8 +299,29 @@ export function ReviewStage({ raw, playback, cleaned, cleanup, engraving, duet, 
   onReengrave: () => void
   onOpenScore: () => void
 }) {
+  const [advancedOpen, setAdvancedOpen] = useState(false)
   const setCleanup = (patch: Partial<CleanupOptions>) => onCleanupChange({ ...cleanup, ...patch })
+  const updateHandSplit = (key: keyof HandSplitOptions, value: number) => {
+    setCleanup({ handSplit: normalizeHandSplitOptions({ ...cleanup.handSplit, [key]: value }, cleanup.handSplit) })
+  }
+  const resetHandSplit = () => setCleanup({ handSplit: normalizeHandSplitOptions(DEFAULT_HAND_SPLIT_OPTIONS) })
   const setEngraving = (patch: Partial<EngravingConfig>) => onEngravingChange({ ...engraving, ...patch })
+  const renderHandSplitField = (field: HandSplitField) => {
+    const min = typeof field.min === 'function' ? field.min(cleanup.handSplit) : field.min
+    const max = typeof field.max === 'function' ? field.max(cleanup.handSplit) : field.max
+    return (
+      <NumberInput
+        key={field.key}
+        size="xs"
+        label={<HandSplitFieldLabel field={field} />}
+        min={min}
+        max={max}
+        step={field.step}
+        value={cleanup.handSplit[field.key]}
+        onChange={(value) => updateHandSplit(field.key, numericInputValue(value, cleanup.handSplit[field.key]))}
+      />
+    )
+  }
   const handSplit = cleanup.splitHands
     ? cleaned?.handSplit ?? {
         left: playback?.notes.filter((note) => note.channel === 2).length ?? 0,
@@ -255,8 +359,8 @@ export function ReviewStage({ raw, playback, cleaned, cleanup, engraving, duet, 
               <div className="toggle-panel-head">
                 <div>
                   <div className="title-with-help">
-                    <h3>轻量演奏清理 <Badge size="xs" variant="light" color="gray" ml={6}>可选 · 默认关闭</Badge> <Badge size="xs" variant="light" color="brass">piano-midi-cleanup 策略</Badge></h3>
-                    <InfoTip label="查看轻量演奏清理说明" width={400}><Stack gap={8}><Text size="xs">只用于瀑布流与“保存 MIDI”。高音幻觉规则不移植，半音双音删除默认关闭，所有删除/截断都给出计数。</Text><Text size="xs">这些阈值主要来自 Pianotrans / Transkun 的真实曲目调参，开启前请对照上方卷帘预览；关闭轻量清理仍会保留左右手分手，DuET 始终读取原始 MIDI。</Text></Stack></InfoTip>
+                    <h3>轻量演奏清理 <Badge size="xs" variant="light" color="gray" ml={6}>可选 · 默认关闭</Badge> <Badge size="xs" variant="light" color="brass">piano-midi-cleanup 策略</Badge></h3><OptionScopeTag scope="cleanup" />
+                    <InfoTip label="查看轻量演奏清理说明" width={400}><Stack gap={8}><Text size="xs">只用于瀑布流与“保存 MIDI”。高音幻觉规则不移植，半音双音删除默认关闭，所有删除/截断都给出计数。</Text><Text size="xs">这些阈值主要来自 Pianotrans / Transkun 的真实曲目调参；可演奏性减音共用下方起音窗口、最多手指与硬跨度。关闭轻量清理仍会保留左右手分手，DuET 始终读取原始 MIDI。</Text></Stack></InfoTip>
                   </div>
                 </div>
                 <Switch size="lg" color="felt" checked={cleanup.enabled} onChange={(e) => setCleanup({ enabled: e.currentTarget.checked })} aria-label="启用轻量演奏清理" />
@@ -268,14 +372,45 @@ export function ReviewStage({ raw, playback, cleaned, cleanup, engraving, duet, 
                     <NumberInput size="xs" label="最低力度" min={0} max={127} value={cleanup.minVelocity} onChange={(v) => setCleanup({ minVelocity: Number(v) || 0 })} />
                     <NumberInput size="xs" label="轻音力度上限" min={0} max={127} value={cleanup.softVelocity} onChange={(v) => setCleanup({ softVelocity: Number(v) || 0 })} />
                     <NumberInput size="xs" label="轻而短阈值 (ms)" min={0} max={2000} value={cleanup.softShortMs} onChange={(v) => setCleanup({ softShortMs: Number(v) || 0 })} />
-                    <NumberInput size="xs" label="每手最多音符" min={1} max={10} value={cleanup.maxNotesPerHand} onChange={(v) => setCleanup({ maxNotesPerHand: Number(v) || 5 })} />
-                    <NumberInput size="xs" label="单手最大跨度" min={5} max={24} value={cleanup.maxSpan} onChange={(v) => setCleanup({ maxSpan: Number(v) || 14 })} />
                   </div>
                   <Group mt="md" gap="lg"><Switch size="xs" color="felt" label="删除半音双音中较弱的一颗" checked={cleanup.removeSemitonePairs} onChange={(e) => setCleanup({ removeSemitonePairs: e.currentTarget.checked })} /><Switch size="xs" color="felt" label="可演奏性减音" checked={cleanup.playableReduction} onChange={(e) => setCleanup({ playableReduction: e.currentTarget.checked })} /><Switch size="xs" color="felt" label="截断同音重叠" checked={cleanup.trimOverlaps} onChange={(e) => setCleanup({ trimOverlaps: e.currentTarget.checked })} /></Group>
                   {cleaned && <div className="cleanup-report"><Badge variant="light" color="brass">共移除 {cleaned.report.inputNotes - cleaned.report.outputNotes} 个音符</Badge><span>过短 {cleaned.report.removedTooShort}</span><span>过轻 {cleaned.report.removedTooQuiet}</span><span>轻而短 {cleaned.report.removedSoftShort}</span><span>半音双音 {cleaned.report.removedSemitonePairs}</span><span>可演奏性 {cleaned.report.removedUnplayable}</span><span>截断 {cleaned.report.trimmedOverlaps}</span></div>}
                 </div>
               )}
             </div>
+            {(cleanup.splitHands || cleanup.enabled) && (
+              <div className="algorithm-panel" aria-label="算法参数">
+                <div className="algorithm-panel-head">
+                  <div className="algorithm-title">
+                    <h4>共用选项</h4>
+                    <Badge size="xs" variant="light" color="gray">piano-midi-cleanup</Badge>
+                  </div>
+                  <Button size="xs" variant="light" color="dark" leftSection={<IconRefresh size={13} />} onClick={resetHandSplit} aria-label="恢复默认算法参数">恢复默认</Button>
+                </div>
+                <div className="algorithm-grid primary-grid">
+                  {PRIMARY_HAND_SPLIT_FIELDS.map(renderHandSplitField)}
+                </div>
+                <div className="advanced-panel">
+                  <button type="button" className="advanced-toggle" aria-expanded={advancedOpen} onClick={() => setAdvancedOpen((open) => !open)}>
+                    <IconChevronDown size={15} className={advancedOpen ? 'is-open' : ''} />
+                    <span>高级参数</span>
+                    <Badge size="xs" variant="light" color="gray">{ADVANCED_HAND_SPLIT_COUNT} 项</Badge>
+                  </button>
+                  <Collapse expanded={advancedOpen} keepMounted={false}>
+                    <div className="advanced-body">
+                      {HAND_SPLIT_GROUPS.map((group) => (
+                        <div className="algorithm-group" key={group.title}>
+                          <span className="algorithm-group-title">{group.title}</span>
+                          <div className="algorithm-grid">
+                            {group.fields.map(renderHandSplitField)}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </Collapse>
+                </div>
+              </div>
+            )}
           </Paper>
 
           {!skipDuet && (

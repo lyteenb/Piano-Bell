@@ -1,6 +1,6 @@
 import { Store } from '@tanstack/store'
 import {
-  DEFAULT_CLEANUP_OPTIONS, DEFAULT_ENGRAVING_CONFIG,
+  DEFAULT_ENGRAVING_CONFIG, normalizeCleanupOptions,
   DEFAULT_PIANO_QUALITY, type AppMode, type AudioSourceMode, type CleanupOptions, type DuetArtifacts,
   type EngravingConfig, type ParsedMidi, type PianoQuality, type ProjectRecord, type TranskunResult,
 } from './types'
@@ -69,7 +69,7 @@ export const initialStudioState: StudioState = {
   cleanedResult: null,
   playbackMidi: null,
   duetArtifacts: null,
-  cleanupOptions: { ...DEFAULT_CLEANUP_OPTIONS },
+  cleanupOptions: normalizeCleanupOptions(),
   engravingConfig: { ...DEFAULT_ENGRAVING_CONFIG },
   visualSettings: cloneSettings(DEFAULT_VISUAL_SETTINGS),
   recentProjects: [],

@@ -56,9 +56,38 @@ export interface TranskunResult {
   noteCount: number
 }
 
+/** Configurable constants for the two-hand split (defaults match piano-midi-cleanup v1.5.19 1:1). */
+export interface HandSplitOptions {
+  groupStartWindowSeconds: number
+  beamWidth: number
+  comfortSpan: number
+  hardSpan: number
+  spanCostPerSemitone: number
+  hardSpanCostPerSemitone: number
+  leftComfortMax: number
+  rightComfortMin: number
+  registerCostPerSemitone: number
+  moveCostWeight: number
+  minMoveSeconds: number
+  fastRunSeconds: number
+  fastRunMinNotes: number
+  fastRunExtraNoteCost: number
+  maxFingers: number
+  extraFingerCost: number
+  blobLowestLine: number
+  blobHighestLine: number
+  blobContextBeats: number
+  blobMaxGap: number
+  blobLineMoveCost: number
+  blobSideCost: number
+  blobClearGap: number
+}
+
 export interface CleanupOptions {
   enabled: boolean
   splitHands: boolean
+  /** Shared hand-split algorithm settings; playable reduction also uses window / maxFingers / hardSpan. */
+  handSplit: HandSplitOptions
   minDurationMs: number
   minVelocity: number
   softVelocity: number
@@ -66,8 +95,6 @@ export interface CleanupOptions {
   removeSemitonePairs: boolean
   semitoneWindowMs: number
   playableReduction: boolean
-  maxNotesPerHand: number
-  maxSpan: number
   trimOverlaps: boolean
 }
 
@@ -200,9 +227,36 @@ export interface ModelSourceConfig {
   duetLocalFiles?: { encoder?: string; step?: string }
 }
 
+export const DEFAULT_HAND_SPLIT_OPTIONS: HandSplitOptions = {
+  groupStartWindowSeconds: 0.05,
+  beamWidth: 32,
+  comfortSpan: 12,
+  hardSpan: 14,
+  spanCostPerSemitone: 3.0,
+  hardSpanCostPerSemitone: 20.0,
+  leftComfortMax: 62,
+  rightComfortMin: 55,
+  registerCostPerSemitone: 1.0,
+  moveCostWeight: 0.01,
+  minMoveSeconds: 0.05,
+  fastRunSeconds: 0.25,
+  fastRunMinNotes: 3,
+  fastRunExtraNoteCost: 3.0,
+  maxFingers: 5,
+  extraFingerCost: 20.0,
+  blobLowestLine: 21,
+  blobHighestLine: 108,
+  blobContextBeats: 1,
+  blobMaxGap: 12,
+  blobLineMoveCost: 0.5,
+  blobSideCost: 4.0,
+  blobClearGap: 4,
+}
+
 export const DEFAULT_CLEANUP_OPTIONS: CleanupOptions = {
   enabled: false,
   splitHands: true,
+  handSplit: DEFAULT_HAND_SPLIT_OPTIONS,
   minDurationMs: 30,
   minVelocity: 35,
   softVelocity: 50,
@@ -210,27 +264,83 @@ export const DEFAULT_CLEANUP_OPTIONS: CleanupOptions = {
   removeSemitonePairs: false,
   semitoneWindowMs: 50,
   playableReduction: false,
-  maxNotesPerHand: 5,
-  maxSpan: 14,
   trimOverlaps: false,
 }
 
-/** Fill cleanup options from older local projects / `.pianobell.zip` packages. Missing splitHands defaults on. */
-export function normalizeCleanupOptions(saved?: Partial<CleanupOptions> | null): CleanupOptions {
+function numericConfigValue(value: unknown, fallback: number): number {
+  const parsed = typeof value === 'number' ? value : typeof value === 'string' && value.trim() !== '' ? Number(value) : Number.NaN
+  return Number.isFinite(parsed) ? parsed : fallback
+}
+
+function clampConfig(value: number, min: number, max: number): number {
+  return Math.max(min, Math.min(max, value))
+}
+
+/** Normalize partial/old configs while keeping every algorithm constant numeric and structurally valid. */
+export function normalizeHandSplitOptions(
+  saved?: Partial<HandSplitOptions> | null,
+  fallback: HandSplitOptions = DEFAULT_HAND_SPLIT_OPTIONS,
+): HandSplitOptions {
   const source = saved ?? {}
-  const numberOr = (value: unknown, fallback: number) => (typeof value === 'number' && Number.isFinite(value) ? value : fallback)
+  const read = (key: keyof HandSplitOptions) => numericConfigValue(source[key], numericConfigValue(fallback[key], DEFAULT_HAND_SPLIT_OPTIONS[key]))
+  const comfortSpan = clampConfig(read('comfortSpan'), 0, 128)
+  const hardSpan = clampConfig(Math.max(comfortSpan, read('hardSpan')), 0, 128)
+  const blobLowestLine = clampConfig(Math.round(read('blobLowestLine')), 0, 127)
+  const blobHighestLine = clampConfig(Math.max(blobLowestLine, Math.round(read('blobHighestLine'))), 0, 127)
+  return {
+    groupStartWindowSeconds: clampConfig(read('groupStartWindowSeconds'), 0, 60),
+    beamWidth: clampConfig(Math.round(read('beamWidth')), 1, 4096),
+    comfortSpan,
+    hardSpan,
+    spanCostPerSemitone: clampConfig(read('spanCostPerSemitone'), 0, 1_000_000),
+    hardSpanCostPerSemitone: clampConfig(read('hardSpanCostPerSemitone'), 0, 1_000_000),
+    leftComfortMax: clampConfig(Math.round(read('leftComfortMax')), 0, 127),
+    rightComfortMin: clampConfig(Math.round(read('rightComfortMin')), 0, 127),
+    registerCostPerSemitone: clampConfig(read('registerCostPerSemitone'), 0, 1_000_000),
+    moveCostWeight: clampConfig(read('moveCostWeight'), 0, 1_000_000),
+    minMoveSeconds: clampConfig(read('minMoveSeconds'), 0, 60),
+    fastRunSeconds: clampConfig(read('fastRunSeconds'), 0, 60),
+    fastRunMinNotes: clampConfig(Math.round(read('fastRunMinNotes')), 1, 1024),
+    fastRunExtraNoteCost: clampConfig(read('fastRunExtraNoteCost'), 0, 1_000_000),
+    maxFingers: clampConfig(Math.round(read('maxFingers')), 1, 128),
+    extraFingerCost: clampConfig(read('extraFingerCost'), 0, 1_000_000),
+    blobLowestLine,
+    blobHighestLine,
+    blobContextBeats: clampConfig(Math.round(read('blobContextBeats')), 0, 64),
+    blobMaxGap: clampConfig(read('blobMaxGap'), 0, 127),
+    blobLineMoveCost: clampConfig(read('blobLineMoveCost'), 0, 1_000_000),
+    blobSideCost: clampConfig(read('blobSideCost'), 0, 1_000_000),
+    blobClearGap: clampConfig(read('blobClearGap'), 0, 127),
+  }
+}
+
+type LegacyCleanupOptions = {
+  maxNotesPerHand?: unknown
+  maxSpan?: unknown
+}
+
+/** Fill cleanup options from older local projects / `.pianobell.zip` packages. Missing splitHands defaults on. */
+export function normalizeCleanupOptions(saved?: (Partial<CleanupOptions> & LegacyCleanupOptions) | null): CleanupOptions {
+  const source = saved ?? {}
+  const legacyHandSplit: Partial<HandSplitOptions> = {}
+  if (source.maxNotesPerHand !== undefined) legacyHandSplit.maxFingers = numericConfigValue(source.maxNotesPerHand, DEFAULT_HAND_SPLIT_OPTIONS.maxFingers)
+  if (source.maxSpan !== undefined) {
+    const legacyMaxSpan = Math.max(0, numericConfigValue(source.maxSpan, DEFAULT_HAND_SPLIT_OPTIONS.hardSpan))
+    legacyHandSplit.hardSpan = legacyMaxSpan
+    legacyHandSplit.comfortSpan = Math.min(DEFAULT_HAND_SPLIT_OPTIONS.comfortSpan, legacyMaxSpan)
+  }
+  const handSplitFallback = normalizeHandSplitOptions(legacyHandSplit)
   return {
     enabled: source.enabled === true,
     splitHands: source.splitHands !== false,
-    minDurationMs: numberOr(source.minDurationMs, DEFAULT_CLEANUP_OPTIONS.minDurationMs),
-    minVelocity: numberOr(source.minVelocity, DEFAULT_CLEANUP_OPTIONS.minVelocity),
-    softVelocity: numberOr(source.softVelocity, DEFAULT_CLEANUP_OPTIONS.softVelocity),
-    softShortMs: numberOr(source.softShortMs, DEFAULT_CLEANUP_OPTIONS.softShortMs),
+    handSplit: normalizeHandSplitOptions(source.handSplit, handSplitFallback),
+    minDurationMs: numericConfigValue(source.minDurationMs, DEFAULT_CLEANUP_OPTIONS.minDurationMs),
+    minVelocity: numericConfigValue(source.minVelocity, DEFAULT_CLEANUP_OPTIONS.minVelocity),
+    softVelocity: numericConfigValue(source.softVelocity, DEFAULT_CLEANUP_OPTIONS.softVelocity),
+    softShortMs: numericConfigValue(source.softShortMs, DEFAULT_CLEANUP_OPTIONS.softShortMs),
     removeSemitonePairs: source.removeSemitonePairs === true,
-    semitoneWindowMs: numberOr(source.semitoneWindowMs, DEFAULT_CLEANUP_OPTIONS.semitoneWindowMs),
+    semitoneWindowMs: numericConfigValue(source.semitoneWindowMs, DEFAULT_CLEANUP_OPTIONS.semitoneWindowMs),
     playableReduction: source.playableReduction === true,
-    maxNotesPerHand: numberOr(source.maxNotesPerHand, DEFAULT_CLEANUP_OPTIONS.maxNotesPerHand),
-    maxSpan: numberOr(source.maxSpan, DEFAULT_CLEANUP_OPTIONS.maxSpan),
     trimOverlaps: source.trimOverlaps === true,
   }
 }

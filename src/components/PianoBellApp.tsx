@@ -10,7 +10,7 @@ import {
 import { notifications } from '@mantine/notifications'
 import { IconAlertCircle, IconHelpCircle, IconSettings } from '@tabler/icons-react'
 import type { AppMode, AudioSourceMode, CleanupOptions, EngravingConfig, ParsedMidi, PianoQuality, ProjectRecord } from '../lib/types'
-import { DEFAULT_CLEANUP_OPTIONS, DEFAULT_ENGRAVING_CONFIG, normalizeCleanupOptions } from '../lib/types'
+import { DEFAULT_ENGRAVING_CONFIG, normalizeCleanupOptions } from '../lib/types'
 import { buildProjectRecord, normalizeAudioSource, normalizePianoQuality, patchStudio, setProgress, studioStore } from '../lib/store'
 import {
   checkWebGpuSupport, computePcmPeaks, isMidiFile, isVideoFile, sliceMonoAudio, type MonoAudio,
@@ -219,7 +219,7 @@ export function PianoBellApp({ routeMode }: { routeMode?: AppMode }) {
     const skipDuet = options.skipDuet
     const initialClipStart = kind === 'midi' ? 0 : Math.max(0, options.start)
     const initialClipEnd = kind === 'midi' ? null : options.end
-    const cleanupOptions = { ...DEFAULT_CLEANUP_OPTIONS }
+    const cleanupOptions = normalizeCleanupOptions()
     let audioPrep: AudioPrepHandle | null = null
     if (kind !== 'midi') {
       audioPrep = ensureAudioPrepTask(file)
@@ -430,7 +430,7 @@ export function PianoBellApp({ routeMode }: { routeMode?: AppMode }) {
     if (oldUrl) URL.revokeObjectURL(oldUrl)
     const perf = createDemoPerformance()
     const id = newProjectId()
-    const cleanupOptions = { ...DEFAULT_CLEANUP_OPTIONS }
+    const cleanupOptions = normalizeCleanupOptions()
     const { playback, cleaned } = updatePlaybackFromCleanup(cleanupOptions, perf)
     patchStudio({
       projectId: id, projectName: 'Piano Bell 示例演奏', sourceFile: null, sourceBlob: null, sourceUrl: null, sourceKind: 'midi', audioSource: 'synth', pianoQuality: 'fast',
@@ -503,7 +503,7 @@ export function PianoBellApp({ routeMode }: { routeMode?: AppMode }) {
     patchStudio({
       projectId: null, projectName: '', sourceFile: null, sourceBlob: null, sourceUrl: null, sourceKind: null, audioSource: 'synth', pianoQuality: 'fast',
       sourceName: '', clipStart: 0, clipEnd: null, skipDuet: false, waveform: [], performanceMidi: null, transkunResult: null, cleanedResult: null, playbackMidi: null,
-      duetArtifacts: null, cleanupOptions: { ...DEFAULT_CLEANUP_OPTIONS }, engravingConfig: { ...DEFAULT_ENGRAVING_CONFIG },
+      duetArtifacts: null, cleanupOptions: normalizeCleanupOptions(), engravingConfig: { ...DEFAULT_ENGRAVING_CONFIG },
       visualSettings: cloneSettings(DEFAULT_VISUAL_SETTINGS), error: null, busy: false, mode: 'input',
       progress: { stage: '', progress: 0, message: '' },
     })
@@ -682,7 +682,7 @@ export function PianoBellApp({ routeMode }: { routeMode?: AppMode }) {
       <Modal opened={helpOpen} onClose={() => setHelpOpen(false)} size="lg" title="Piano Bell 使用说明" centered>
         <Stack gap={0} className="help-copy">
           <div className="help-topic"><h3>输入 → 转写 → 整理 → 乐谱 → 演奏</h3><InfoTip label="查看工作流程说明" width={380}>音频/视频先由 MediaBunny + WebCodecs 在端侧提取 44.1 kHz 单声道 PCM，再由 Transkun 2.0.1 转成原始演奏 MIDI。MIDI 输入直接进入这条流水线。</InfoTip></div>
-          <div className="help-topic"><h3>清理边界</h3><InfoTip label="查看清理边界说明" width={400}>DuET 永远读取 Transkun / 导入的原始 MIDI。左右手分手默认开启（左手通道 3 / 右手通道 1），“轻量演奏清理”默认关闭；两者只生成用于瀑布流、Web MIDI 与“保存当前演奏 MIDI”的播放版本，不会改变 DuET 的输入或 MusicXML。</InfoTip></div>
+          <div className="help-topic"><h3>清理边界</h3><InfoTip label="查看清理边界说明" width={400}>DuET 永远读取 Transkun / 导入的原始 MIDI。左右手分手默认开启（左手通道 3 / 右手通道 1），“轻量演奏清理”默认关闭；两者只生成用于瀑布流、Web MIDI 与“保存当前演奏 MIDI”的播放版本，不会改变 DuET 的输入或 MusicXML。卡片下方可调整全部算法参数并一键恢复上游默认值，配置随项目保存。</InfoTip></div>
           <div className="help-topic"><h3>原始 FP32 精度</h3><InfoTip label="查看 DuET FP32 说明" width={400}>DuET 的编码器与单步预测器由官方 epoch83 权重导出为 ONNX，保持 FP32；编码器处理 8 秒历史 + 32 秒窗口，预测器逐音约束预测，再把原始记录交给 Pyodide 中运行的 DuET 1.3.2 原版 Python 可读化引擎。</InfoTip></div>
           <div className="help-topic"><h3>钢琴音源与踏板</h3><InfoTip label="查看钢琴音源说明" width={420}>MIDI 合成默认使用 Salamander Grand Piano V3（Yamaha C5，Alexander Holm，CC BY 3.0），可在「快速 · 4 层」与「高质量 · 8 层」间切换（按项目保存），支持 CC64 延音踏板、离键、踏板与 harmS 共鸣；首次按需加载并显示进度，之后复用 Cache Storage，失败时自动回退内置合成。乐谱与瀑布流可切换「MIDI 合成 / 原音频」，纯 MIDI 项目没有原音频。</InfoTip></div>
           <div className="help-topic"><h3>舞台、效果与导出</h3><InfoTip label="查看舞台与导出说明" width={400}>舞台按 Trifle 的参数体系提供音符、键盘、接触线、发光、粒子、背景、曲谱同步、音频偏移、Web MIDI 与逐帧视频导出。视频导出使用同一个渲染器与 WebCodecs；H.265/4K/60 实际可用性由设备编码器决定，不支持时会明确报错。</InfoTip></div>

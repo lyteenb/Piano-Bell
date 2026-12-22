@@ -394,6 +394,7 @@ const midiHands = await page.evaluate(async () => {
 })
 console.log('pure MIDI skip-DuET hand split:', midiHands)
 if (!midiHands || midiHands.cleanupOptions?.splitHands !== true || midiHands.cleanupOptions?.enabled !== false) throw new Error(`Pure MIDI options were not defaulted: ${JSON.stringify(midiHands?.cleanupOptions)}`)
+if (midiHands.cleanupOptions?.handSplit?.beamWidth !== 32 || midiHands.cleanupOptions?.handSplit?.maxFingers !== 5 || midiHands.cleanupOptions?.handSplit?.hardSpan !== 14) throw new Error(`Pure MIDI project lost default algorithm options: ${JSON.stringify(midiHands.cleanupOptions?.handSplit)}`)
 if (midiHands.rawCount !== 3144 || JSON.stringify(midiHands.rawChannels) !== '[0]') throw new Error(`Pure MIDI raw performance was mutated: ${JSON.stringify(midiHands)}`)
 if (midiHands.playbackCount !== 3144 || midiHands.removed !== 0) throw new Error('Default split-only playback should not remove pure MIDI notes')
 if (midiHands.playbackChannels.length !== 2 || !midiHands.playbackChannels.includes(0) || !midiHands.playbackChannels.includes(2)) throw new Error(`Pure MIDI waterfall is missing hand channels: ${JSON.stringify(midiHands.playbackChannels)}`)
