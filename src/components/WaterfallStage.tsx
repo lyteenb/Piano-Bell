@@ -6,7 +6,7 @@ import {
 import { notifications } from '@mantine/notifications'
 import {
   IconPlayerPause, IconPlayerPlay, IconPlayerStop, IconRotateClockwise, IconMaximize,
-  IconEyeOff, IconEye, IconDownload, IconPhoto, IconVideo, IconDeviceFloppy, IconAdjustmentsHorizontal, IconX,
+  IconEyeOff, IconEye, IconDownload, IconPhoto, IconVideo, IconDeviceFloppy, IconAdjustmentsHorizontal, IconX, IconChevronUp,
 } from '@tabler/icons-react'
 import type { AudioSourceMode, ParsedMidi, PianoQuality, SyncMap } from '../lib/types'
 import { canUseOriginalAudio, normalizeAudioSource } from '../lib/store'
@@ -83,6 +83,7 @@ export function WaterfallStage({
   const stageSizeRef = useRef({ width: 0, height: 0, dpr: 1 })
   const timeLabelRef = useRef<HTMLSpanElement>(null)
   const timeRangeRef = useRef<HTMLInputElement>(null)
+  const transportDockRef = useRef<HTMLDivElement>(null)
   const dirtyCanvasRef = useRef(true)
   const lastScoreSyncRef = useRef(0)
   const lastClockSyncRef = useRef(0)
@@ -259,6 +260,8 @@ export function WaterfallStage({
             const value = String(Math.min(song.duration, t))
             if (range.value !== value) range.value = value
             range.setAttribute('aria-valuetext', formatTime(t))
+            const progress = song.duration > 0 ? Math.max(0, Math.min(100, (t / song.duration) * 100)) : 0
+            range.style.setProperty('--range-progress', `${progress.toFixed(2)}%`)
           }
         }
       }
@@ -292,6 +295,7 @@ export function WaterfallStage({
     dirtyCanvasRef.current = true
     lastScoreSyncRef.current = 0
     lastClockSyncRef.current = 0
+    timeRangeRef.current?.style.setProperty('--range-progress', '0%')
     webMidiRef.current.reset(song, 0)
   }
   const seek = (value: number) => {
@@ -300,6 +304,8 @@ export function WaterfallStage({
     dirtyCanvasRef.current = true
     lastScoreSyncRef.current = 0
     lastClockSyncRef.current = 0
+    const progress = song.duration > 0 ? Math.max(0, Math.min(100, (value / song.duration) * 100)) : 0
+    timeRangeRef.current?.style.setProperty('--range-progress', `${progress.toFixed(2)}%`)
     scoreRef.current?.setTime(value)
     webMidiRef.current.reset(song, value)
   }
@@ -415,6 +421,8 @@ export function WaterfallStage({
 
   const channelColorEntries = useMemo(() => Array.from({ length: 16 }, (_, i) => [i, settings.channelColors[i] ?? TRIFLE_CHANNEL_COLORS[i]] as const), [settings.channelColors])
   const hasScoreSync = !!musicxml && !!sync
+  const tempoBpm = Math.round(song.tempos?.[0]?.bpm ?? 120)
+  const focusTransportControls = () => transportDockRef.current?.querySelector<HTMLButtonElement>('.waterfall-transport button')?.focus()
 
   return (
     <div className={`waterfall-layout ${hiddenUi ? 'ui-hidden' : ''}`}>
@@ -425,13 +433,30 @@ export function WaterfallStage({
           {sourceKind === 'audio' && sourceUrl && <audio ref={mediaRef as any} src={sourceUrl} preload="auto" className="media-proxy" />}
           {(bgImageUrl || bgVideoUrl) && <div className="bg-assets-proxy" aria-hidden>{bgImageUrl && <img ref={bgImageRef} src={bgImageUrl} alt="" />}{bgVideoUrl && <video ref={bgVideoRef} src={bgVideoUrl} muted loop playsInline onLoadedData={() => { dirtyCanvasRef.current = true }} />}</div>}
           {settings.score.enabled && musicxml && (
-            <div className={`waterfall-score ${settings.score.removeBackground ? 'transparent' : ''}`} style={{ left: `${((1 - settings.score.width) / 2) * 100}%`, width: `${settings.score.width * 100}%`, top: `${settings.score.y * 100}%`, opacity: Math.max(0.15, Math.min(1, settings.score.brightness)), ['--score-main-color' as any]: cssColor(settings.score.mainColor), ['--score-cursor-color' as any]: cssColor(settings.score.cursorColor) }}>
+            <div className={`waterfall-score ${settings.score.removeBackground ? 'transparent' : ''}`} style={{ left: `${((1 - settings.score.width) / 2) * 100}%`, width: `${settings.score.width * 100}%`, top: `max(108px, ${settings.score.y * 100}%)`, opacity: Math.max(0.15, Math.min(1, settings.score.brightness)), ['--score-main-color' as any]: cssColor(settings.score.mainColor), ['--score-cursor-color' as any]: cssColor(settings.score.cursorColor) }}>
               <ScoreView ref={scoreRef} musicxml={musicxml} sync={sync} scoreSettings={settings.score} compact />
             </div>
           )}
           {hiddenUi && <Tooltip label="显示界面"><ActionIcon className="show-ui-fab" variant="filled" color="dark" aria-label="显示界面" onClick={() => setHiddenUi(false)}><IconEye size={18} /></ActionIcon></Tooltip>}
-          {!hiddenUi && <div className="stage-top-actions"><Badge variant="light" color="teal" size="sm">{playing ? 'PLAYING' : 'READY'} · {sourceKind === 'midi' ? '内置钢琴' : sourceName}</Badge><Group gap={4}>{!inspectorOpen && <Tooltip label="画面设置"><ActionIcon variant="subtle" color="gray" aria-label="打开画面设置" onClick={() => setInspectorOpen(true)}><IconAdjustmentsHorizontal size={17} /></ActionIcon></Tooltip>}<Tooltip label="隐藏界面"><ActionIcon variant="subtle" color="gray" aria-label="隐藏界面" onClick={() => { setInspectorOpen(false); setHiddenUi(true) }}><IconEyeOff size={17} /></ActionIcon></Tooltip><Tooltip label="全屏"><ActionIcon variant="subtle" color="gray" aria-label="全屏" onClick={() => stageRef.current?.requestFullscreen?.()}><IconMaximize size={17} /></ActionIcon></Tooltip></Group></div>}
-          {!hiddenUi && <div className="waterfall-transport"><Group gap={6} wrap="nowrap"><ActionIcon size="lg" radius="xl" color="felt" variant="filled" onClick={togglePlay} aria-label={playing ? '暂停' : '播放'}>{playing ? <IconPlayerPause size={20} /> : <IconPlayerPlay size={20} />}</ActionIcon><ActionIcon size="lg" radius="xl" color="dark" variant="light" onClick={stop} aria-label="停止"><IconPlayerStop size={18} /></ActionIcon><ActionIcon size="lg" radius="xl" color="dark" variant="subtle" onClick={() => seek(0)} aria-label="回到开头"><IconRotateClockwise size={17} /></ActionIcon></Group><span ref={timeLabelRef} className="mono time-label">{formatTime(time)}</span><input ref={timeRangeRef} className="time-range" type="range" min={0} max={Math.max(0.01, song.duration)} step={0.01} value={Math.min(song.duration, time)} onChange={(e) => seek(Number(e.currentTarget.value))} aria-label="播放时间" /><span className="mono time-label">{formatTime(song.duration)}</span><Badge variant="outline" color="gray" size="sm">120 BPM</Badge></div>}
+          {!hiddenUi && <div className="stage-top-actions"><Badge variant="light" color="teal" size="sm">{playing ? '播放中' : '已就绪'} · {sourceKind === 'midi' ? '内置钢琴' : sourceName}</Badge><Group gap={4}>{!inspectorOpen && <Tooltip label="画面设置"><ActionIcon variant="subtle" color="gray" aria-label="打开画面设置" onClick={() => setInspectorOpen(true)}><IconAdjustmentsHorizontal size={17} /></ActionIcon></Tooltip>}<Tooltip label="隐藏界面"><ActionIcon variant="subtle" color="gray" aria-label="隐藏界面" onClick={() => { setInspectorOpen(false); setHiddenUi(true) }}><IconEyeOff size={17} /></ActionIcon></Tooltip><Tooltip label="全屏"><ActionIcon variant="subtle" color="gray" aria-label="全屏" onClick={() => stageRef.current?.requestFullscreen?.()}><IconMaximize size={17} /></ActionIcon></Tooltip></Group></div>}
+          {!hiddenUi && (
+            <div ref={transportDockRef} className="waterfall-transport-dock" data-testid="waterfall-transport-dock">
+              <div className="waterfall-transport" role="region" aria-label="播放控制">
+                <Group gap={6} wrap="nowrap" className="waterfall-transport-actions">
+                  <ActionIcon size="lg" radius="xl" color="felt" variant="filled" onClick={togglePlay} aria-label={playing ? '暂停' : '播放'}>{playing ? <IconPlayerPause size={20} /> : <IconPlayerPlay size={20} />}</ActionIcon>
+                  <ActionIcon size="lg" radius="xl" color="gray" variant="subtle" className="transport-secondary" onClick={stop} aria-label="停止"><IconPlayerStop size={18} /></ActionIcon>
+                  <ActionIcon size="lg" radius="xl" color="gray" variant="subtle" className="transport-secondary" onClick={() => seek(0)} aria-label="回到开头"><IconRotateClockwise size={17} /></ActionIcon>
+                </Group>
+                <span ref={timeLabelRef} className="mono time-label time-current">{formatTime(time)}</span>
+                <input ref={timeRangeRef} className="time-range waterfall-time-range" type="range" min={0} max={Math.max(0.01, song.duration)} step={0.01} value={Math.min(song.duration, time)} onChange={(e) => seek(Number(e.currentTarget.value))} aria-label="播放时间" />
+                <span className="mono time-label time-duration">{formatTime(song.duration)}</span>
+                <Badge variant="outline" color="gray" size="sm" className="waterfall-transport-bpm">{tempoBpm} BPM</Badge>
+              </div>
+              <button type="button" className="waterfall-transport-handle" aria-label="展开播放控制" onClick={focusTransportControls}>
+                <IconChevronUp size={13} stroke={2.2} />
+              </button>
+            </div>
+          )}
           {!hiddenUi && (
             <aside className={`waterfall-inspector ${inspectorOpen ? 'is-open' : ''}`} aria-label="画面设置" aria-hidden={!inspectorOpen} inert={!inspectorOpen}>
               <div className="inspector-title-row">
@@ -464,9 +489,7 @@ export function WaterfallStage({
                 {resetButton('keyboard', '键盘与灯光')}
                 <Stack gap="sm">
                   <Group grow gap="xs"><NumberInput size="xs" label="最低音" min={0} max={127} value={settings.firstPitch} onChange={(v) => update((d) => { d.firstPitch = Number(v) })} /><NumberInput size="xs" label="最高音" min={0} max={127} value={settings.lastPitch} onChange={(v) => update((d) => { d.lastPitch = Number(v) })} /></Group>
-                  <SliderSetting label="键盘横向位置" value={settings.keyboard.x} min={0} max={0.9} step={0.005} onChange={(v) => update((d) => { d.keyboard.x = v })} />
                   <SliderSetting label="键盘纵向位置" value={settings.keyboard.y} min={0.4} max={0.98} step={0.005} onChange={(v) => update((d) => { d.keyboard.y = v })} />
-                  <SliderSetting label="键盘宽度" value={settings.keyboard.width} min={0.3} max={1} step={0.005} onChange={(v) => update((d) => { d.keyboard.width = v })} />
                   <SliderSetting label="键盘高度" value={settings.keyboard.height} min={0.06} max={0.35} step={0.005} onChange={(v) => update((d) => { d.keyboard.height = v })} />
                   <Group grow><ColorInput size="xs" label="白键" value={toHexInput(settings.keyboard.whiteColor)} onChange={(v) => update((d) => { d.keyboard.whiteColor = fromHexInput(v) })} /><ColorInput size="xs" label="黑键" value={toHexInput(settings.keyboard.blackColor)} onChange={(v) => update((d) => { d.keyboard.blackColor = fromHexInput(v) })} /></Group>
                   <SwitchSetting label="启用琴键灯光" checked={settings.keyboardLights.keyboardEnabled} onChange={(v) => update((d) => { d.keyboardLights.keyboardEnabled = v })} />

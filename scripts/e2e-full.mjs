@@ -55,6 +55,12 @@ function assertHandSplitSnapshot(snapshot, label, expectedEnabled = false) {
   if (!expectedEnabled && snapshot.removedTotal !== 0) throw new Error(`${label}: lightweight cleanup removed notes while disabled`)
 }
 
+async function revealWaterfallTransport(page) {
+  const dock = page.locator('.waterfall-transport-dock')
+  await dock.waitFor({ state: 'visible', timeout: 5000 })
+  await dock.hover()
+  await page.locator('.waterfall-transport').waitFor({ state: 'visible', timeout: 5000 })
+}
 function assertDefaultHandSplitOptions(options, label) {
   for (const [key, value] of Object.entries(DEFAULT_HAND_SPLIT_OPTIONS)) {
     if (options?.[key] !== value) throw new Error(`${label}: ${key} expected ${value}, got ${options?.[key]}`)
@@ -134,6 +140,34 @@ const closedLayout = await page.evaluate(() => {
 console.log('waterfall full-window closed:', closedLayout)
 if (!closedLayout.canvas || Math.abs(closedLayout.canvas.w - closedLayout.viewport.w) > 1 || Math.abs(closedLayout.canvas.h - closedLayout.viewport.h) > 1) throw new Error(`Waterfall canvas should fill the whole window: ${JSON.stringify(closedLayout)}`)
 if (closedLayout.drawerOpen || closedLayout.drawerVisibility !== 'hidden') throw new Error('Inspector drawer should start closed')
+const edgeKeyboard = await page.evaluate(() => {
+  const canvas = document.querySelector('.waterfall-canvas')
+  const ctx = canvas?.getContext('2d')
+  if (!canvas || !ctx) return null
+  const rect = canvas.getBoundingClientRect()
+  const y = Math.round((rect.height * 0.87) * (canvas.height / rect.height))
+  const pixel = (x) => Array.from(ctx.getImageData(x, y, 1, 1).data)
+  return { left: pixel(1), right: pixel(canvas.width - 2) }
+})
+const luma = (pixel) => pixel ? pixel[0] * 0.2126 + pixel[1] * 0.7152 + pixel[2] * 0.0722 : 0
+console.log('keyboard edge pixels:', edgeKeyboard)
+if (!edgeKeyboard || luma(edgeKeyboard.left) < 110 || luma(edgeKeyboard.right) < 110) throw new Error(`Keyboard should touch both viewport edges with no side gutters: ${JSON.stringify(edgeKeyboard)}`)
+const savedKeyboard = await page.evaluate(async () => {
+  const db = await new Promise((resolve, reject) => { const request = indexedDB.open('piano-bell-local', 1); request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error) })
+  const all = await new Promise((resolve, reject) => { const request = db.transaction('projects', 'readonly').objectStore('projects').getAll(); request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error) })
+  db.close()
+  const latest = all.sort((a, b) => b.updatedAt - a.updatedAt)[0]
+  return latest?.visualSettings?.keyboard ? { x: latest.visualSettings.keyboard.x, width: latest.visualSettings.keyboard.width } : null
+})
+console.log('saved keyboard layout:', savedKeyboard)
+if (!savedKeyboard || savedKeyboard.x !== 0 || savedKeyboard.width !== 1) throw new Error(`Saved keyboard should be full width: ${JSON.stringify(savedKeyboard)}`)
+const initialTransport = await page.evaluate(() => {
+  const transport = document.querySelector('.waterfall-transport')
+  const style = transport ? getComputedStyle(transport) : null
+  return style ? { visibility: style.visibility, opacity: Number(style.opacity) } : null
+})
+console.log('waterfall transport idle:', initialTransport)
+if (!initialTransport || initialTransport.visibility !== 'hidden' || initialTransport.opacity > 0.05) throw new Error(`Transport should stay hidden until hover: ${JSON.stringify(initialTransport)}`)
 await page.getByRole('button', { name: '打开画面设置' }).click()
 await page.locator('.waterfall-inspector.is-open').waitFor({ state: 'visible', timeout: 5000 })
 await page.waitForTimeout(320)
@@ -213,8 +247,28 @@ console.log('accordions', await page.locator('.inspector-accordion .mantine-Acco
 const stageShot = path.join(os.tmpdir(), 'piano-bell-e2e-waterfall.png')
 await page.screenshot({ path: stageShot, fullPage: false })
 console.log('screenshot:', stageShot)
+await revealWaterfallTransport(page)
+await page.waitForTimeout(340)
+const revealedTransport = await page.evaluate(() => {
+  const transport = document.querySelector('.waterfall-transport')
+  const style = transport ? getComputedStyle(transport) : null
+  const rect = transport?.getBoundingClientRect()
+  return style && rect ? { visibility: style.visibility, opacity: Number(style.opacity), bottom: Math.round(rect.bottom), viewportH: window.innerHeight } : null
+})
+console.log('waterfall transport revealed:', revealedTransport)
+if (!revealedTransport || revealedTransport.visibility !== 'visible' || revealedTransport.opacity < 0.95 || revealedTransport.bottom > revealedTransport.viewportH + 1) throw new Error(`Transport did not slide in on hover: ${JSON.stringify(revealedTransport)}`)
+await page.mouse.move(750, 500)
+await page.waitForTimeout(360)
+const hiddenAfterHover = await page.evaluate(() => { const style = getComputedStyle(document.querySelector('.waterfall-transport')); return { visibility: style.visibility, opacity: Number(style.opacity) } })
+if (hiddenAfterHover.visibility !== 'hidden' || hiddenAfterHover.opacity > 0.05) throw new Error(`Transport should collapse after hover leaves: ${JSON.stringify(hiddenAfterHover)}`)
+await revealWaterfallTransport(page)
+await page.waitForTimeout(340)
 await page.locator('.waterfall-transport button').first().click()
-await page.waitForTimeout(2200)
+await page.mouse.move(750, 500)
+await page.waitForTimeout(380)
+const hiddenWhilePlaying = await page.evaluate(() => { const style = getComputedStyle(document.querySelector('.waterfall-transport')); return { visibility: style.visibility, opacity: Number(style.opacity) } })
+if (hiddenWhilePlaying.visibility !== 'hidden' || hiddenWhilePlaying.opacity > 0.05) throw new Error(`Transport should not stay pinned by mouse focus: ${JSON.stringify(hiddenWhilePlaying)}`)
+await page.waitForTimeout(1850)
 const timeText = await page.locator('.waterfall-transport .time-label').first().textContent()
 console.log('playback time:', timeText)
 if (!timeText || Number(timeText.split(':')[1]) < 1) throw new Error('Playback clock did not advance')

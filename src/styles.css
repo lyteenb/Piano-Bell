@@ -201,7 +201,7 @@ p { color: var(--muted); line-height: 1.7; }
 .score-osmd-host svg { display: block; min-width: 100%; }
 .score-empty, .score-error { padding: 30px; text-align: center; color: var(--muted); font-size: 13px; }
 .score-error { color: var(--felt); }
-.score-transport, .waterfall-transport { display: flex; align-items: center; gap: 12px; padding: 10px 12px; border-top: 1px solid var(--line); background: #f5f7f5; }
+.score-transport { display: flex; align-items: center; gap: 12px; padding: 10px 12px; border-top: 1px solid var(--line); background: #f5f7f5; }
 .time-range { flex: 1; min-width: 80px; accent-color: var(--felt); }
 .time-label { min-width: 64px; color: var(--muted); font-size: 11px; text-align: center; }
 .score-stage .score-sheet { overflow: hidden; }
@@ -246,7 +246,124 @@ p { color: var(--muted); line-height: 1.7; }
 .stage-top-actions .mantine-Badge-root { background: rgba(10, 22, 30, 0.86); color: #d9f2f4; border: 1px solid rgba(255, 255, 255, 0.12); }
 .show-ui-fab { position: absolute; z-index: 9; top: 64px; right: 16px; opacity: 0.55; }
 .show-ui-fab:hover { opacity: 1; }
-.waterfall-transport { position: absolute; z-index: 8; left: 50%; bottom: 14px; transform: translateX(-50%); width: min(780px, calc(100% - 28px)); padding: 8px 12px; border: 1px solid rgba(255, 255, 255, 0.14); border-radius: 14px; background: rgba(8, 18, 26, 0.94); box-shadow: 0 10px 32px rgba(0, 0, 0, 0.28); }
+.waterfall-transport-dock {
+  --dock-gap: 12px;
+  position: absolute;
+  z-index: 12;
+  left: 50%;
+  bottom: 0;
+  width: min(860px, calc(100% - 28px));
+  height: 18px;
+  transform: translateX(-50%);
+}
+.waterfall-transport-dock::before {
+  content: "";
+  position: absolute;
+  left: -24px;
+  right: -24px;
+  bottom: 0;
+  height: 26px;
+}
+.waterfall-transport {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: var(--dock-gap);
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 12px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 16px;
+  background: linear-gradient(180deg, rgba(15, 29, 39, 0.98), rgba(7, 16, 23, 0.98));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.09), 0 22px 54px rgba(0, 0, 0, 0.44), 0 4px 14px rgba(0, 0, 0, 0.28);
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transform: translateY(calc(100% + var(--dock-gap) + 28px));
+  transition: transform 0.28s cubic-bezier(0.22, 0.8, 0.25, 1), opacity 0.2s ease, visibility 0s linear 0.28s;
+  will-change: transform, opacity;
+}
+.waterfall-transport-dock:hover .waterfall-transport,
+.waterfall-transport-dock:has(:focus-visible) .waterfall-transport {
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+  transform: translateY(0);
+  transition: transform 0.28s cubic-bezier(0.22, 0.8, 0.25, 1), opacity 0.18s ease, visibility 0s;
+}
+.waterfall-transport-handle {
+  position: absolute;
+  z-index: 2;
+  left: 50%;
+  bottom: 0;
+  width: 44px;
+  height: 18px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 1px solid rgba(255, 255, 255, 0.13);
+  border-bottom: 0;
+  border-radius: 12px 12px 0 0;
+  background: rgba(8, 18, 26, 0.78);
+  color: rgba(225, 238, 241, 0.58);
+  box-shadow: 0 -4px 14px rgba(0, 0, 0, 0.18);
+  transform: translateX(-50%);
+  cursor: pointer;
+  transition: height 0.18s ease, color 0.16s ease, background 0.16s ease;
+}
+.waterfall-transport-dock:hover .waterfall-transport-handle,
+.waterfall-transport-handle:hover,
+.waterfall-transport-handle:focus-visible {
+  height: 20px;
+  background: rgba(13, 29, 39, 0.96);
+  color: #f1f7f8;
+}
+.waterfall-transport-actions { flex: 0 0 auto; }
+.waterfall-transport .mantine-ActionIcon-root.transport-secondary { color: rgba(223, 237, 240, 0.72); }
+.waterfall-transport .mantine-ActionIcon-root.transport-secondary:hover { background: rgba(255, 255, 255, 0.1); color: #fff; }
+.waterfall-transport .time-label { min-width: 68px; color: rgba(230, 241, 243, 0.72); font-size: 11px; letter-spacing: -0.01em; }
+.waterfall-transport .time-current { color: #f2f8f8; font-weight: 600; }
+.waterfall-transport .time-duration { color: rgba(210, 226, 230, 0.48); }
+.waterfall-time-range {
+  --range-progress: 0%;
+  flex: 1;
+  min-width: 100px;
+  height: 22px;
+  margin: 0;
+  appearance: none;
+  -webkit-appearance: none;
+  background: transparent;
+  cursor: pointer;
+}
+.waterfall-time-range:focus-visible { border-radius: 999px; outline-offset: 5px; }
+.waterfall-time-range::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #d26a76 0 var(--range-progress), rgba(255, 255, 255, 0.16) var(--range-progress) 100%);
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.36);
+}
+.waterfall-time-range::-webkit-slider-thumb {
+  width: 12px;
+  height: 12px;
+  margin-top: -4px;
+  appearance: none;
+  -webkit-appearance: none;
+  border: 2px solid #b94755;
+  border-radius: 50%;
+  background: #f4f7f6;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.44);
+  transition: transform 0.12s ease;
+}
+.waterfall-time-range:hover::-webkit-slider-thumb { transform: scale(1.14); }
+.waterfall-transport .waterfall-transport-bpm {
+  flex: 0 0 auto;
+  border-color: rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.05);
+  color: rgba(228, 240, 242, 0.74);
+  font: 10px "IBM Plex Mono", monospace;
+  letter-spacing: 0.02em;
+}
 .waterfall-layout.ui-hidden .waterfall-stage { height: 100vh; }
 .waterfall-inspector { position: absolute; z-index: 30; top: 66px; right: 12px; bottom: 12px; width: min(356px, calc(100vw - 24px)); height: auto; overflow-y: auto; overscroll-behavior: contain; padding: 16px 14px 64px; border: 1px solid rgba(206, 216, 218, 0.85); border-radius: 16px; background: #f7f8f5; color: var(--ink); box-shadow: -18px 0 44px rgba(0, 0, 0, 0.34), 0 18px 44px rgba(0, 0, 0, 0.25); transform: translateX(calc(100% + 28px)); opacity: 0; visibility: hidden; pointer-events: none; transition: transform 0.24s cubic-bezier(0.2, 0.75, 0.25, 1), opacity 0.18s ease, visibility 0s linear 0.24s; will-change: transform; }
 .waterfall-inspector.is-open { transform: translateX(0); opacity: 1; visibility: visible; pointer-events: auto; transition: transform 0.24s cubic-bezier(0.2, 0.75, 0.25, 1), opacity 0.18s ease; }
@@ -351,7 +468,7 @@ p { color: var(--muted); line-height: 1.7; }
   .hero-copy { padding-bottom: 0; }
   .drop-panel { min-height: 330px; }
   .waterfall-inspector { top: 58px; right: 8px; bottom: 8px; width: min(340px, calc(100vw - 16px)); }
-  .waterfall-transport { bottom: 8px; }
+  .waterfall-transport-dock { --dock-gap: 9px; width: calc(100% - 16px); }
 }
 @media (max-width: 680px) {
   .floating-mode-nav { top: 10px; padding: 3px; }
@@ -366,6 +483,7 @@ p { color: var(--muted); line-height: 1.7; }
   .waveform-bars { height: 130px; }
   .waterfall-inspector { top: 54px; }
   .waterfall-score { max-height: 40%; padding: 4px 6px; }
+  .waterfall-transport-dock { width: calc(100% - 10px); }
   .waterfall-transport { gap: 6px; padding: 6px 8px; }
   .waterfall-transport .mantine-Badge-root { display: none; }
   .time-label { min-width: 52px; font-size: 10px; }

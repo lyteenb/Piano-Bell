@@ -167,9 +167,9 @@ export const DEFAULT_VISUAL_SETTINGS: VisualSettings = {
   channelColors: Object.fromEntries(TRIFLE_CHANNEL_COLORS.map((c, i) => [i, c])),
   trackColors: {},
   keyboard: {
-    x: 64 / 1920,
+    x: 0,
     y: 900 / 1080,
-    width: 1792 / 1920,
+    width: 1,
     height: 180 / 1080,
     whiteColor: 'e8e9e6ff',
     blackColor: '202329ff',
@@ -227,6 +227,28 @@ export const DEFAULT_EXPORT_SETTINGS: ExportSettings = {
 
 export function cloneSettings<T>(value: T): T {
   return JSON.parse(JSON.stringify(value)) as T
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return !!value && typeof value === 'object' && !Array.isArray(value)
+}
+
+function mergeSettings(target: Record<string, unknown>, source: Record<string, unknown>): void {
+  for (const [key, value] of Object.entries(source)) {
+    const current = target[key]
+    if (isRecord(value) && isRecord(current)) mergeSettings(current, value)
+    else if (value !== undefined) target[key] = value
+  }
+}
+
+/** Restore a saved visual profile while enforcing the current full-bleed keyboard layout. */
+export function normalizeVisualSettings(saved?: Record<string, unknown> | Partial<VisualSettings> | null): VisualSettings {
+  const visual = cloneSettings(DEFAULT_VISUAL_SETTINGS)
+  if (isRecord(saved)) mergeSettings(visual as unknown as Record<string, unknown>, saved as Record<string, unknown>)
+  visual.effectControlsVersion = 2
+  visual.keyboard.x = 0
+  visual.keyboard.width = 1
+  return visual
 }
 
 export function parseHexColor(hex: string): { r: number; g: number; b: number; a: number } {

@@ -31,7 +31,7 @@ import {
 import { clearWorkerCaches, transcribePcm } from '../lib/workers'
 import { createDemoPerformance } from '../lib/demo'
 import { getDefaultModelSources, getModelSources, setModelSources, type ModelSources } from '../lib/modelSource'
-import { cloneSettings, DEFAULT_VISUAL_SETTINGS, type VisualSettings } from '../lib/visualizer/settings'
+import { cloneSettings, DEFAULT_VISUAL_SETTINGS, normalizeVisualSettings, type VisualSettings } from '../lib/visualizer/settings'
 import { pianoSampleBank } from '../lib/visualizer/pianoSamples'
 import { InputStage, ReviewStage, ScoreStage, TranscribeStage } from './Stages'
 import { InfoTip } from './InfoTip'
@@ -182,13 +182,7 @@ export function PianoBellApp({ routeMode }: { routeMode?: AppMode }) {
       const pianoQuality = normalizePianoQuality(saved.pianoQuality)
       const cleanup = normalizeCleanupOptions(saved.cleanupOptions)
       const { playback, cleaned } = updatePlaybackFromCleanup(cleanup, saved.performanceMidi)
-      const visual = cloneSettings(DEFAULT_VISUAL_SETTINGS)
-      const savedVisual = (saved.visualSettings ?? {}) as Partial<VisualSettings>
-      for (const key of Object.keys(savedVisual) as Array<keyof VisualSettings>) {
-        const value = savedVisual[key]
-        if (value && typeof value === 'object' && !Array.isArray(value) && visual[key] && typeof visual[key] === 'object') (visual as any)[key] = { ...(visual as any)[key], ...(value as any) }
-        else if (value !== undefined) (visual as any)[key] = value
-      }
+      const visual = normalizeVisualSettings(saved.visualSettings)
       visual.audio.enabled = audioSource === 'original'
       const clipStart = typeof saved.clipStart === 'number' && Number.isFinite(saved.clipStart) ? Math.max(0, saved.clipStart) : 0
       const clipEnd = typeof saved.clipEnd === 'number' && Number.isFinite(saved.clipEnd) ? saved.clipEnd : null
@@ -452,16 +446,7 @@ export function PianoBellApp({ routeMode }: { routeMode?: AppMode }) {
     const perf = record.performanceMidi ?? null
     const cleanup = normalizeCleanupOptions(record.cleanupOptions)
     const { playback, cleaned } = updatePlaybackFromCleanup(cleanup, perf)
-    const savedVisual = (record.visualSettings ?? {}) as Partial<VisualSettings>
-    const visual = cloneSettings(DEFAULT_VISUAL_SETTINGS)
-    for (const key of Object.keys(savedVisual) as Array<keyof VisualSettings>) {
-      const value = savedVisual[key]
-      if (value && typeof value === 'object' && !Array.isArray(value) && visual[key] && typeof visual[key] === 'object') {
-        ;(visual as any)[key] = { ...(visual as any)[key], ...(value as any) }
-      } else if (value !== undefined) {
-        ;(visual as any)[key] = value
-      }
-    }
+    const visual = normalizeVisualSettings(record.visualSettings)
     visual.audio.enabled = audioSource === 'original'
     const duet = record.duet ? duetFromProjectRecord(record.duet) : null
     const clipStart = typeof record.clipStart === 'number' && Number.isFinite(record.clipStart) ? Math.max(0, record.clipStart) : 0

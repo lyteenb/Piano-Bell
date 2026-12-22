@@ -79,6 +79,13 @@ async function audioPrepStats(page) {
 async function setAudioPrepHold(page, ms) {
   await page.evaluate((value) => { window.__pianoBellAudioPrepHoldMs = value }, ms)
 }
+
+async function revealWaterfallTransport(page) {
+  const dock = page.locator('.waterfall-transport-dock')
+  await dock.waitFor({ state: 'visible', timeout: 5000 })
+  await dock.hover()
+  await page.locator('.waterfall-transport').waitFor({ state: 'visible', timeout: 5000 })
+}
 const wav = process.env.PIANO_BELL_E2E_WAV || path.join(os.tmpdir(), 'piano-bell-test.wav')
 if (!fs.existsSync(wav)) makeTestWav(wav)
 const profile = process.env.PIANO_BELL_E2E_PROFILE || path.join(os.tmpdir(), 'piano-bell-e2e-profile')
@@ -339,6 +346,7 @@ const waterfallInputs = await waterfallSource.locator('input').evaluateAll((els)
 if (!waterfallInputs.find((item) => item.value === 'original')?.checked) throw new Error('Audio source selection was not shared with 演奏')
 if (await audioPanel.locator('.inspector-slider', { hasText: '音频偏移' }).count() !== 1) throw new Error('音频偏移 should be visible in 原音频 mode')
 if (await audioItem.locator('[role="radiogroup"][aria-label="钢琴音质"]').count() !== 0) throw new Error('钢琴音质 control should be hidden in 原音频 mode')
+await revealWaterfallTransport(page)
 await page.locator('.waterfall-transport button').first().click()
 await page.waitForTimeout(600)
 const waterfallOriginal = await page.evaluate(() => {
@@ -368,6 +376,7 @@ if (!(parseClock(waterfallSynth.clock) >= beforeSynthSwitchClock)) throw new Err
 if (!(waterfallSynth.stat.bufferSources > 0)) throw new Error('Switching to MIDI 合成 did not start sampled piano playback')
 if (!(waterfallSynth.measure.peak > 0.002)) throw new Error(`Switching to MIDI 合成 produced no audio signal: ${JSON.stringify(waterfallSynth.measure)}`)
 if (await audioPanel.locator('.inspector-slider', { hasText: '音频偏移' }).count() !== 0) throw new Error('音频偏移 should be hidden in MIDI 合成 mode')
+await revealWaterfallTransport(page)
 await page.locator('.waterfall-transport button').first().click()
 
 // The project-level choice must be persisted and mirrored to legacy audio.enabled.

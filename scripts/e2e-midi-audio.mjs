@@ -157,6 +157,13 @@ function installAudioProbe() {
   }
 }
 
+async function revealWaterfallTransport(page) {
+  const dock = page.locator('.waterfall-transport-dock')
+  await dock.waitFor({ state: 'visible', timeout: 5000 })
+  await dock.hover()
+  await page.locator('.waterfall-transport').waitFor({ state: 'visible', timeout: 5000 })
+}
+
 async function sampleAudio(page, durationMs = 1200, stepMs = 100) {
   let maxRms = 0
   let maxPeak = 0
@@ -401,6 +408,7 @@ if (midiHands.playbackChannels.length !== 2 || !midiHands.playbackChannels.inclu
 if (!midiHands.handSplit || midiHands.handSplit.left + midiHands.handSplit.right !== 3144) throw new Error(`Pure MIDI hand split stats mismatch: ${JSON.stringify(midiHands.handSplit)}`)
 await page.evaluate(() => window.__pianoBellAudio.reset())
 await page.waitForTimeout(200)
+await revealWaterfallTransport(page)
 await page.locator('.waterfall-transport button').first().click()
 const waterfall = await sampleAudio(page, 1300, 100)
 const waterfallStats = await audioStats(page)
@@ -419,6 +427,7 @@ const particlesSwitch = page.getByRole('switch', { name: '启用粒子 / 流线'
 if (!(await particlesSwitch.isChecked())) await particlesSwitch.check({ force: true })
 await page.getByRole('button', { name: '关闭画面设置' }).click()
 await page.locator('.waterfall-inspector.is-open').waitFor({ state: 'hidden', timeout: 5000 })
+await revealWaterfallTransport(page)
 await page.locator('.waterfall-transport button[aria-label="回到开头"]').click()
 await page.waitForTimeout(350)
 const waterfallPerf = await page.evaluate(async () => {
@@ -460,6 +469,7 @@ if (!(waterfallSeekTime > 119)) throw new Error(`Waterfall live seek did not mov
 if (!(waterfallSeek.maxPeak > 0.004)) throw new Error('Waterfall is silent after seeking while playing')
 if (afterSeekStats.bufferSources - beforeSeekStats.bufferSources > 800) throw new Error('Waterfall live seek scheduled too many sample voices')
 
+await revealWaterfallTransport(page)
 await page.locator('.waterfall-transport button').first().click()
 await page.waitForTimeout(300)
 const waterfallPaused = await sampleAudio(page, 300, 100)

@@ -87,6 +87,21 @@ function rgbCss(color: Rgb): string {
   return `rgb(${color.r}, ${color.g}, ${color.b})`
 }
 
+function mixRgb(a: Rgb, b: Rgb, t: number): Rgb {
+  const k = Math.max(0, Math.min(1, t))
+  return {
+    r: Math.round(a.r + (b.r - a.r) * k),
+    g: Math.round(a.g + (b.g - a.g) * k),
+    b: Math.round(a.b + (b.b - a.b) * k),
+    a: a.a + (b.a - a.a) * k,
+  }
+}
+
+const TRIFLE_CHANNEL_RGB = TRIFLE_CHANNEL_COLORS.map((color) => parseHexColor(color))
+const TRIFLE_CHANNEL_CSS = TRIFLE_CHANNEL_RGB.map((color) => rgbCss(color))
+const WHITE_RGB: Rgb = { r: 255, g: 255, b: 255, a: 1 }
+const BLACK_RGB: Rgb = { r: 0, g: 0, b: 0, a: 1 }
+
 export class TrifleRenderer {
   private layout: KeyGeometry[] = []
   private layoutFirstPitch = Number.NaN
@@ -95,19 +110,32 @@ export class TrifleRenderer {
 
   private styleSettings: VisualSettings | null = null
   private channelRgb: Rgb[] = []
+  private channelCss: string[] = []
   private trackRgb = new Map<number, Rgb>()
+  private trackCss = new Map<number, string>()
   private whiteKeyRgb: Rgb = { r: 232, g: 233, b: 230, a: 1 }
   private blackKeyRgb: Rgb = { r: 32, g: 35, b: 41, a: 1 }
+  private colorRevision = 0
 
   private whiteKeyCache: HTMLCanvasElement | null = null
   private blackKeyCache: HTMLCanvasElement | null = null
-  private keyboardCacheKey = ''
+  private keyboardCacheW = -1
+  private keyboardCacheH = -1
+  private keyboardCacheScale = -1
+  private keyboardCachePixelRatio = -1
+  private keyboardCacheRevision = -1
+  private keyboardCacheFirstPitch = Number.NaN
+  private keyboardCacheLastPitch = Number.NaN
 
   private songSource: ParsedMidi | null = null
   private sortedNotes: MidiNoteEvent[] = []
   private maxNoteDuration = 0
   private particleSeedCache = new Map<string, Float32Array>()
   private particleSeedCount = -1
+  private frameActive: MidiNoteEvent[] = []
+  private frameRecent: MidiNoteEvent[] = []
+  private frameUpcoming: MidiNoteEvent[] = []
+  private frameVisible: MidiNoteEvent[] = []
 
   private getLayout(settings: VisualSettings): KeyGeometry[] {
     if (this.layout.length === 0 || this.layoutFirstPitch !== settings.firstPitch || this.layoutLastPitch !== settings.lastPitch) {
@@ -122,27 +150,60 @@ export class TrifleRenderer {
   private ensureColorCache(settings: VisualSettings): void {
     if (this.styleSettings === settings) return
     this.styleSettings = settings
-    this.channelRgb = Array.from({ length: 16 }, (_, index) => parseHexColor(settings.channelColors[index] ?? TRIFLE_CHANNEL_COLORS[index]))
+    const defaultChannelColors = settings.channelColors ?? {}
+    this.channelRgb = Array.from({ length: 16 }, (_, index) => parseHexColor(defaultChannelColors[index] ?? TRIFLE_CHANNEL_COLORS[index]))
+    this.channelCss = this.channelRgb.map(rgbCss)
     this.trackRgb.clear()
-    for (const [key, value] of Object.entries(settings.trackColors ?? {})) this.trackRgb.set(Number(key), parseHexColor(value))
-    this.whiteKeyRgb = parseHexColor(settings.keyboard.whiteColor)
-    this.blackKeyRgb = parseHexColor(settings.keyboard.blackColor)
+    this.trackCss.clear()
+    for (const [key, value] of Object.entries(settings.trackColors ?? {})) {
+      const rgb = parseHexColor(value)
+      this.trackRgb.set(Number(key), rgb)
+      this.trackCss.set(Number(key), rgbCss(rgb))
+    }
+    const nextWhite = parseHexColor(settings.keyboard.whiteColor)
+    const nextBlack = parseHexColor(settings.keyboard.blackColor)
+    if (
+      nextWhite.r !== this.whiteKeyRgb.r || nextWhite.g !== this.whiteKeyRgb.g || nextWhite.b !== this.whiteKeyRgb.b || nextWhite.a !== this.whiteKeyRgb.a
+      || nextBlack.r !== this.blackKeyRgb.r || nextBlack.g !== this.blackKeyRgb.g || nextBlack.b !== this.blackKeyRgb.b || nextBlack.a !== this.blackKeyRgb.a
+    ) this.colorRevision += 1
+    this.whiteKeyRgb = nextWhite
+    this.blackKeyRgb = nextBlack
   }
 
   private noteRgb(note: MidiNoteEvent, settings: VisualSettings): Rgb {
     this.ensureColorCache(settings)
+    const length = TRIFLE_CHANNEL_RGB.length
     if (settings.colorMode === 'track') {
       const cached = this.trackRgb.get(note.track)
       if (cached) return cached
-      const length = TRIFLE_CHANNEL_COLORS.length
       const index = ((note.track % length) + length) % length
-      return parseHexColor(TRIFLE_CHANNEL_COLORS[index])
+      return TRIFLE_CHANNEL_RGB[index]
     }
     const cached = this.channelRgb[note.channel]
     if (cached) return cached
-    const length = TRIFLE_CHANNEL_COLORS.length
     const index = ((note.channel % length) + length) % length
-    return parseHexColor(TRIFLE_CHANNEL_COLORS[index])
+    return TRIFLE_CHANNEL_RGB[index]
+  }
+
+  private noteCss(note: MidiNoteEvent, settings: VisualSettings): string {
+    this.ensureColorCache(settings)
+    const length = TRIFLE_CHANNEL_CSS.length
+    if (settings.colorMode === 'track') {
+      const cached = this.trackCss.get(note.track)
+      if (cached) return cached
+      const index = ((note.track % length) + length) % length
+      return TRIFLE_CHANNEL_CSS[index]
+    }
+    const cached = this.channelCss[note.channel]
+    if (cached) return cached
+    const index = ((note.channel % length) + length) % length
+    return TRIFLE_CHANNEL_CSS[index]
+  }
+
+  private noteColorSlot(note: MidiNoteEvent, settings: VisualSettings): number {
+    if (settings.colorMode === 'track') return 1024 + (((note.track % 100000) + 100000) % 100000)
+    const length = TRIFLE_CHANNEL_RGB.length
+    return ((note.channel % length) + length) % length
   }
 
   noteColor(note: MidiNoteEvent, settings: VisualSettings, alpha = 1): string {
@@ -191,9 +252,10 @@ export class TrifleRenderer {
   }
 
   private keyboardRect(appearance: KeyboardAppearance, width: number, height: number) {
+    // The performance stage uses an edge-to-edge keyboard; x/width stay in the saved schema for compatibility.
     return {
-      x: appearance.x * width, y: appearance.y * height,
-      w: appearance.width * width, h: appearance.height * height,
+      x: 0, y: appearance.y * height,
+      w: width, h: appearance.height * height,
     }
   }
 
@@ -251,10 +313,14 @@ export class TrifleRenderer {
     const notes = this.ensureSongIndex(song)
     const lookback = Math.max(this.maxNoteDuration, particleLife)
     const horizon = time + look
-    const active: MidiNoteEvent[] = []
-    const recent: MidiNoteEvent[] = []
-    const upcoming: MidiNoteEvent[] = []
-    const visible: MidiNoteEvent[] = []
+    const active = this.frameActive
+    const recent = this.frameRecent
+    const upcoming = this.frameUpcoming
+    const visible = this.frameVisible
+    active.length = 0
+    recent.length = 0
+    upcoming.length = 0
+    visible.length = 0
     const first = lowerBoundStart(notes, time - lookback - 1e-6)
     for (let index = first; index < notes.length; index += 1) {
       const note = notes[index]
@@ -287,7 +353,7 @@ export class TrifleRenderer {
   ): void {
     if (!notes.length) return
     interface NoteGroup { color: Rgb; active: boolean; brightness: number; rects: number[] }
-    const groups = new Map<string, NoteGroup>()
+    const groups = new Map<number, NoteGroup>()
     const invLook = 1 / look
     for (const note of notes) {
       const key = this.keyByPitch.get(note.pitch)
@@ -303,7 +369,7 @@ export class TrifleRenderer {
       const nw = Math.max(1, keyW - pad * 2)
       const activeNow = note.start <= time && note.end > time
       const color = this.noteRgb(note, settings)
-      const groupKey = `${color.r},${color.g},${color.b},${color.a}|${activeNow ? 1 : 0}`
+      const groupKey = (this.noteColorSlot(note, settings) << 1) | (activeNow ? 1 : 0)
       let group = groups.get(groupKey)
       if (!group) {
         group = { color, active: activeNow, brightness: settings.note.brightness * (activeNow ? 1.35 : 1), rects: [] }
@@ -431,7 +497,7 @@ export class TrifleRenderer {
       if (!key) continue
       const age = Math.max(0, Math.min(p.lifetime, time - note.start))
       const baseX = kb.x + (key.left + key.width * 0.5) * kb.w
-      const color = rgbCss(this.noteRgb(note, settings))
+      const color = this.noteCss(note, settings)
       const seed = note.sourceId ?? (parseInt(note.id.replace(/\D/g, ''), 10) || noteIndex)
       const seeds = this.getParticleSeeds(seed, countPerNote)
       for (let index = 0, offset = 0; index < countPerNote; index += 1, offset += 3) {
@@ -493,17 +559,27 @@ export class TrifleRenderer {
     ctx.save()
     ctx.globalCompositeOperation = 'lighter'
     if (line.haloEnabled) {
-      const baseHalo = cssColor(line.haloColor, 1)
-      const halo = line.haloFollowsLine && line.tintWithNotes && noteColor ? noteColor : baseHalo
-      const haloTop = contactY - line.lineWidth * scale * 1.7
-      const haloHeight = line.lineWidth * scale * 2.4
-      const grad = ctx.createLinearGradient(0, haloTop, 0, haloTop + haloHeight)
-      grad.addColorStop(0, 'rgba(0,0,0,0)')
-      grad.addColorStop(0.28, halo)
-      grad.addColorStop(0.55, halo)
-      grad.addColorStop(0.78, halo)
-      grad.addColorStop(1, 'rgba(0,0,0,0)')
-      ctx.globalAlpha = Math.min(1, (line.haloEmission + boost * 0.35))
+      const haloRgb = line.haloFollowsLine && line.tintWithNotes && activeCount
+        ? this.noteRgb(active[0], settings)
+        : parseHexColor(line.haloColor)
+      const haloHeight = Math.max(48 * scale, line.lineWidth * scale * 5.2)
+      const haloBottom = contactY + haloHeight * 0.12
+      const haloTop = haloBottom - haloHeight
+      const contactStop = Math.max(0.55, Math.min(0.94, (contactY - haloTop) / haloHeight))
+      const grad = ctx.createLinearGradient(0, haloTop, 0, haloBottom)
+      const addFade = (position: number, alpha: number) => {
+        grad.addColorStop(Math.max(0, Math.min(1, position)), rgbaCss(haloRgb, alpha))
+      }
+      addFade(0, 0)
+      addFade(contactStop * 0.26, 0.015)
+      addFade(contactStop * 0.48, 0.045)
+      addFade(contactStop * 0.68, 0.11)
+      addFade(contactStop * 0.84, 0.25)
+      addFade(contactStop * 0.94, 0.52)
+      addFade(contactStop, 0.88)
+      addFade(Math.min(1, contactStop + 0.035), 1)
+      addFade(1, 0.5)
+      ctx.globalAlpha = Math.min(1, line.haloEmission + boost * 0.35)
       ctx.fillStyle = grad
       ctx.fillRect(x0, haloTop, x1 - x0, haloHeight)
     }
@@ -527,8 +603,15 @@ export class TrifleRenderer {
 
   private ensureKeyboardCaches(keys: KeyGeometry[], kb: { x: number; y: number; w: number; h: number }, scale: number, pixelRatio: number): void {
     if (typeof document === 'undefined') return
-    const cacheKey = `${kb.w.toFixed(2)}|${kb.h.toFixed(2)}|${scale.toFixed(4)}|${pixelRatio.toFixed(3)}|${this.layoutFirstPitch}|${this.layoutLastPitch}|${this.whiteKeyRgb.r},${this.whiteKeyRgb.g},${this.whiteKeyRgb.b},${this.whiteKeyRgb.a}|${this.blackKeyRgb.r},${this.blackKeyRgb.g},${this.blackKeyRgb.b},${this.blackKeyRgb.a}`
-    if (this.keyboardCacheKey === cacheKey && this.whiteKeyCache && this.blackKeyCache) return
+    if (
+      this.whiteKeyCache && this.blackKeyCache
+      && this.keyboardCacheW === kb.w && this.keyboardCacheH === kb.h
+      && this.keyboardCacheScale === scale && this.keyboardCachePixelRatio === pixelRatio
+      && this.keyboardCacheRevision === this.colorRevision
+      && this.keyboardCacheFirstPitch === this.layoutFirstPitch
+      && this.keyboardCacheLastPitch === this.layoutLastPitch
+    ) return
+
     const makeLayer = (black: boolean) => {
       const canvas = document.createElement('canvas')
       canvas.width = Math.max(1, Math.ceil(kb.w * pixelRatio))
@@ -536,25 +619,61 @@ export class TrifleRenderer {
       const layer = canvas.getContext('2d')
       if (!layer) return null
       layer.setTransform(pixelRatio, 0, 0, pixelRatio, 0, 0)
+
+      const keyHeight = black ? kb.h * 0.62 : kb.h
+      const base = black ? this.blackKeyRgb : this.whiteKeyRgb
+      const keyFill = layer.createLinearGradient(0, 0, 0, keyHeight)
+      keyFill.addColorStop(0, rgbCss(mixRgb(base, WHITE_RGB, black ? 0.14 : 0.09)))
+      keyFill.addColorStop(0.18, rgbCss(mixRgb(base, WHITE_RGB, black ? 0.03 : 0.02)))
+      keyFill.addColorStop(1, rgbCss(mixRgb(base, BLACK_RGB, black ? 0.28 : 0.11)))
+      const outline = black ? 'rgba(0,0,0,0.72)' : 'rgba(18,28,38,0.46)'
+      layer.lineWidth = Math.max(0.7, 1.1 * scale)
+
       for (const key of keys) {
         if (key.black !== black) continue
         const x = key.left * kb.w
         const kw = Math.max(1, key.width * kb.w)
-        const kh = black ? kb.h * 0.62 : kb.h
-        const base = black ? this.blackKeyRgb : this.whiteKeyRgb
-        layer.fillStyle = rgbCss(base)
-        layer.strokeStyle = black ? 'rgba(0,0,0,0.65)' : 'rgba(20,30,40,0.45)'
-        layer.lineWidth = Math.max(0.7, 1.1 * scale)
+        const radius = black
+          ? Math.min(scale * 2.4, kw * 0.18, keyHeight * 0.22)
+          : Math.min(scale * 2, kw * 0.1, keyHeight * 0.08)
+        const onLeftEdge = key.left <= 1e-4
+        const onRightEdge = key.left + key.width >= 1 - 1e-4
+
         layer.beginPath()
-        layer.roundRect(x, 0, kw, kh, black ? Math.min(3 * scale, kw * 0.18) : Math.min(2 * scale, kw * 0.1))
+        if (black) layer.roundRect(x, 0, kw, keyHeight, radius)
+        else layer.roundRect(x, 0, kw, keyHeight, [onLeftEdge ? 0 : radius, onRightEdge ? 0 : radius, 0, 0])
+        layer.fillStyle = keyFill
         layer.fill()
+        layer.strokeStyle = outline
         layer.stroke()
+
+        if (black) {
+          const inset = Math.min(kw * 0.22, radius * 1.15)
+          layer.strokeStyle = 'rgba(255,255,255,0.14)'
+          layer.lineWidth = Math.max(0.55, 0.8 * scale)
+          layer.beginPath()
+          layer.moveTo(x + inset, Math.max(1, 1.5 * scale))
+          layer.lineTo(x + kw - inset, Math.max(1, 1.5 * scale))
+          layer.stroke()
+        } else {
+          const inset = onLeftEdge ? 0 : Math.max(1, 1.4 * scale)
+          const rightInset = onRightEdge ? 0 : Math.max(1, 1.4 * scale)
+          layer.fillStyle = 'rgba(255,255,255,0.24)'
+          layer.fillRect(x + inset, Math.max(1, 1.2 * scale), Math.max(0, kw - inset - rightInset), Math.max(0.8, scale))
+        }
       }
       return canvas
     }
+
     this.whiteKeyCache = makeLayer(false)
     this.blackKeyCache = makeLayer(true)
-    this.keyboardCacheKey = cacheKey
+    this.keyboardCacheW = kb.w
+    this.keyboardCacheH = kb.h
+    this.keyboardCacheScale = scale
+    this.keyboardCachePixelRatio = pixelRatio
+    this.keyboardCacheRevision = this.colorRevision
+    this.keyboardCacheFirstPitch = this.layoutFirstPitch
+    this.keyboardCacheLastPitch = this.layoutLastPitch
   }
 
   private drawKeyboard(

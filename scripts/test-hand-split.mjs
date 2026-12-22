@@ -10,7 +10,7 @@ import { buildPlaybackMidi, cleanPerformanceMidi } from '../src/lib/cleanup.ts'
 import { DEFAULT_CLEANUP_OPTIONS, DEFAULT_HAND_SPLIT_OPTIONS, normalizeCleanupOptions, normalizeHandSplitOptions } from '../src/lib/types.ts'
 import { WebMidiOut } from '../src/lib/visualizer/webMidi.ts'
 import { TrifleRenderer } from '../src/lib/visualizer/renderer.ts'
-import { DEFAULT_VISUAL_SETTINGS } from '../src/lib/visualizer/settings.ts'
+import { DEFAULT_VISUAL_SETTINGS, normalizeVisualSettings } from '../src/lib/visualizer/settings.ts'
 import {
   BEAM_WIDTH,
   BLOB_CLEAR_GAP,
@@ -629,6 +629,20 @@ assert.deepEqual(bestPreviousLines([0, 0, 0]), [0, 1, 2])
   assert.equal(leftColor, 'rgba(255, 199, 107, 1)')
   assert.equal(rightColor, 'rgba(105, 210, 255, 1)')
 }
+// 10b) Keyboard defaults and migrated profiles are edge-to-edge with no horizontal gutters.
+{
+  assert.equal(DEFAULT_VISUAL_SETTINGS.keyboard.x, 0)
+  assert.equal(DEFAULT_VISUAL_SETTINGS.keyboard.width, 1)
+  const migrated = normalizeVisualSettings({
+    keyboard: { x: 0.5, width: 0.5, y: 0.82, height: 0.21, whiteColor: 'ffffffff', blackColor: '101010ff' },
+  })
+  assert.equal(migrated.keyboard.x, 0, 'legacy keyboard x should be normalized to the left edge')
+  assert.equal(migrated.keyboard.width, 1, 'legacy keyboard width should be normalized to full bleed')
+  assert.equal(migrated.keyboard.y, 0.82, 'unrelated saved keyboard fields should be preserved')
+  assert.equal(migrated.keyboard.height, 0.21, 'unrelated saved keyboard fields should be preserved')
+  assert.equal(migrated.keyboard.whiteColor, 'ffffffff', 'unrelated saved keyboard colors should be preserved')
+}
+
 // 8) 3144-note performance benchmark (must stay in the millisecond range on this desktop target).
 {
   const notes = []
