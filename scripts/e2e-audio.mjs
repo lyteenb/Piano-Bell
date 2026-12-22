@@ -222,7 +222,6 @@ for (let i = 0; i < 180; i++) {
       busy: document.querySelector('.global-busy')?.textContent || '',
       score: !!document.querySelector('.score-sheet'),
       alert: document.querySelector('.global-alert')?.textContent || document.querySelector('.mantine-Notification-root')?.textContent || '',
-      h1: document.querySelector('h1')?.textContent || '',
       pipeline: {
         count: stepEls.length,
         activeIdx,
@@ -238,7 +237,7 @@ for (let i = 0; i < 180; i++) {
       if (expectedIdx !== info.pipeline.activeIdx) syncMismatches.push(`${info.pipeline.percent}% -> ${info.pipeline.activeTitle} (expected index ${expectedIdx})`)
     }
   }
-  const text = info.busy || info.h1
+  const text = info.busy || info.pipeline.activeTitle || (Number.isFinite(info.pipeline.percent) ? `${info.pipeline.percent}%` : '')
   if (text !== last) { console.log(`[${Math.round((Date.now() - started) / 1000)}s]`, text); last = text }
   if (info.score) { console.log('AUDIO_PIPELINE_READY', Math.round((Date.now() - started) / 1000), 's'); break }
   if (info.alert.includes('失败') || info.alert.includes('没有完成')) throw new Error(`Audio pipeline failed: ${info.alert}`)

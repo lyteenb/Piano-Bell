@@ -422,9 +422,16 @@ if (!(waterfallTime > 0.6)) throw new Error(`Waterfall clock did not advance: ${
 await page.getByRole('button', { name: '打开画面设置' }).click()
 await page.locator('.waterfall-inspector.is-open').waitFor({ state: 'visible', timeout: 5000 })
 const glowControl = page.locator('.waterfall-inspector .mantine-Accordion-control', { hasText: 'HDR 发光与粒子' })
-if ((await glowControl.getAttribute('aria-expanded')) !== 'true') await glowControl.click()
+if ((await glowControl.getAttribute('aria-expanded')) !== 'true') {
+  await glowControl.click()
+  await page.waitForTimeout(250)
+}
 const particlesSwitch = page.getByRole('switch', { name: '启用粒子 / 流线' })
-if (!(await particlesSwitch.isChecked())) await particlesSwitch.check({ force: true })
+if (!(await particlesSwitch.isChecked())) {
+  await page.locator('.waterfall-inspector label', { hasText: '启用粒子 / 流线' }).click()
+  for (let attempt = 0; attempt < 20 && !(await particlesSwitch.isChecked()); attempt += 1) await page.waitForTimeout(50)
+}
+if (!(await particlesSwitch.isChecked())) throw new Error('Particle switch did not enable before the performance run')
 await page.getByRole('button', { name: '关闭画面设置' }).click()
 await page.locator('.waterfall-inspector.is-open').waitFor({ state: 'hidden', timeout: 5000 })
 await revealWaterfallTransport(page)

@@ -121,7 +121,6 @@ export function TranscribeStage({ busy, progress, waveform, performance, hasTran
   const progressColor = hasDuet || skippedComplete ? 'teal' : busy ? 'felt' : hasTranskun ? 'brass' : 'gray'
   return (
     <div className="stage-scroll"><div className="stage-container transcribe-stage">
-      <section className="stage-header"><div><h1>{busy ? '正在把声音变成可编辑的音符' : hasTranskun ? '演奏已进入工作台' : '准备处理输入'}</h1></div>{busy && <Badge color="felt" variant="light" size="lg">端侧运行中</Badge>}</section>
       {error && <Alert color="red" icon={<IconAlertCircle size={18} />} title="处理失败"><Text size="sm">{error}</Text></Alert>}
       <div className="transcribe-grid">
         <Paper className="wave-panel" radius="md" p="lg">
@@ -330,7 +329,6 @@ export function ReviewStage({ raw, playback, cleaned, cleanup, engraving, duet, 
     : null
   return (
     <div className="stage-scroll"><div className="stage-container review-stage">
-      <section className="stage-header"><div><h1>整理与校对</h1></div><Group>{duet ? <Badge color="teal" variant="light" size="lg">乐谱已生成</Badge> : <Button color="felt" loading={busy} onClick={onRunDuet} leftSection={<IconSparkles size={16} />}>运行 DuET FP32</Button>}</Group></section>
       <div className="review-grid">
         <div className="review-main">
           <Paper className="roll-paper" radius="md" p="md">
@@ -428,7 +426,10 @@ export function ReviewStage({ raw, playback, cleaned, cleanup, engraving, duet, 
             {duet && duet.review.length > 0 && <ScrollArea.Autosize mah={430} type="auto" mt="md"><Stack gap="xs">{(duet.review as any[]).map((item, i) => <div className="review-item" key={item.id ?? i}><Group gap={5}><Badge size="xs" variant="light" color="brass">{String(item.kind ?? item.type ?? item.category ?? 'review')}</Badge>{item.bars && <Badge size="xs" variant="outline" color="gray">小节 {String(item.bars)}</Badge>}{item.priority && <Badge size="xs" variant="dot" color="gray">{String(item.priority)}</Badge>}</Group><strong>{String(item.question ?? item.title ?? item.message ?? item.reason ?? `第 ${i + 1} 项`)}</strong>{item.evidence && <small>{String(item.evidence)}{Array.isArray(item.options) ? ` · ${item.options.length} 个可选处理` : ''}</small>}</div>)}</Stack></ScrollArea.Autosize>}
           </Paper>
           <Paper radius="md" p="lg" className="review-side-card">
-            <h3>结构化结果</h3>
+            <Group justify="space-between" className="panel-title-row">
+              <h3>结构化结果</h3>
+              {duet ? <Badge color="teal" variant="light" size="sm">乐谱已生成</Badge> : <Button size="xs" color="felt" loading={busy} onClick={onRunDuet} leftSection={<IconSparkles size={14} />}>运行 DuET FP32</Button>}
+            </Group>
             <div className="stat-list"><div><span>输入音符</span><strong className="mono">{raw?.notes.length ?? 0}</strong></div><div><span>预测记录</span><strong className="mono">{duet?.records.length ?? 0}</strong></div><div><span>拍点帧</span><strong className="mono">{duet?.frames.length ?? 0}</strong></div><div><span>review 项</span><strong className="mono">{duet?.review.length ?? 0}</strong></div></div>
             {duet && <Button fullWidth mt="lg" color="felt" rightSection={<IconArrowRight size={16} />} onClick={onOpenScore}>打开乐谱与瀑布流</Button>}
           </Paper>
@@ -437,7 +438,7 @@ export function ReviewStage({ raw, playback, cleaned, cleanup, engraving, duet, 
     </div></div>
   )
 }
-export function ScoreStage({ duet, song, sourceUrl, sourceKind, audioSource, onAudioSourceChange, pianoQuality, onPianoQualityChange, clipStart = 0, clipEnd = null, projectName, scoreSettings, onScoreSettingsChange, onExportMusicXML, onExportScoreMidi, onExportReview, onExportProject, onOpenPerform, onSaveProject }: {
+export function ScoreStage({ duet, song, sourceUrl, sourceKind, audioSource, onAudioSourceChange, pianoQuality, onPianoQualityChange, clipStart = 0, clipEnd = null, scoreSettings, onScoreSettingsChange, onExportMusicXML, onExportScoreMidi, onExportReview, onExportProject, onOpenPerform, onSaveProject }: {
   duet: DuetArtifacts | null
   song: ParsedMidi | null
   sourceUrl: string | null
@@ -448,7 +449,6 @@ export function ScoreStage({ duet, song, sourceUrl, sourceKind, audioSource, onA
   onPianoQualityChange: (quality: PianoQuality) => void
   clipStart?: number
   clipEnd?: number | null
-  projectName: string
   scoreSettings: ScoreSettings
   onScoreSettingsChange: (next: ScoreSettings) => void
   onExportMusicXML: () => void
@@ -535,7 +535,7 @@ export function ScoreStage({ duet, song, sourceUrl, sourceKind, audioSource, onA
   }
   return (
     <div className="stage-scroll"><div className="stage-container score-stage">
-      <section className="stage-header"><div><h1>{projectName || '未命名乐谱'}</h1></div><Group><Button variant="light" color="dark" onClick={() => window.print()} leftSection={<IconDeviceFloppy size={15} />}>打印 / 另存 PDF</Button><Button color="felt" rightSection={<IconArrowRight size={16} />} onClick={onOpenPerform}>进入演奏瀑布流</Button></Group></section>
+      <div className="score-toolbar"><Group gap="sm"><Button variant="light" color="dark" onClick={() => window.print()} leftSection={<IconDeviceFloppy size={15} />}>打印 / 另存 PDF</Button><Button color="felt" rightSection={<IconArrowRight size={16} />} onClick={onOpenPerform}>进入演奏瀑布流</Button></Group></div>
       {sourceUrl && sourceKind === 'audio' && <audio ref={mediaRef as any} src={sourceUrl} preload="auto" className="media-proxy" />}
       {sourceUrl && sourceKind === 'video' && <video ref={mediaRef as any} src={sourceUrl} preload="auto" playsInline className="media-proxy" />}
       <div className="score-workbench">

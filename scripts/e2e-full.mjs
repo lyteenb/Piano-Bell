@@ -79,11 +79,15 @@ for (let i = 0; i < 180; i++) {
     busy: document.querySelector('.global-busy')?.textContent || '',
     score: !!document.querySelector('.score-sheet'),
     alert: document.querySelector('.global-alert')?.textContent || document.querySelector('.mantine-Notification-root')?.textContent || '',
-    h1: document.querySelector('h1')?.textContent || '',
+    status: document.querySelector('.pipeline-progress')?.textContent?.trim() || '',
   }))
-  const text = info.busy || info.h1
+  const text = info.busy || info.status || (info.score ? '乐谱已就绪' : '')
   if (text !== last) { console.log(`[${Math.round((Date.now() - started) / 1000)}s]`, text); last = text }
-  if (info.score) { console.log('SCORE_READY', Math.round((Date.now() - started) / 1000), 's'); break }
+  if (info.score) {
+    const headingCount = await page.evaluate(() => document.querySelectorAll('h1, .stage-header').length)
+    if (headingCount) throw new Error(`Score page should not render a page-level title, found ${headingCount}`)
+    console.log('SCORE_READY', Math.round((Date.now() - started) / 1000), 's'); break
+  }
   if (info.alert.includes('失败') || info.alert.includes('没有完成')) throw new Error(`Pipeline failed: ${info.alert}`)
   if (i === 179) throw new Error('Timed out waiting for DuET score')
 }
@@ -274,6 +278,8 @@ console.log('playback time:', timeText)
 if (!timeText || Number(timeText.split(':')[1]) < 1) throw new Error('Playback clock did not advance')
 await page.locator('.floating-mode-tabs button').filter({ hasText: '整理' }).click()
 await page.waitForSelector('.cleanup-paper')
+const reviewHeadingCount = await page.evaluate(() => document.querySelectorAll('h1, .stage-header').length)
+if (reviewHeadingCount) throw new Error(`Review page should not render a page-level title, found ${reviewHeadingCount}`)
 const handsSwitch = page.getByRole('switch', { name: '左右手分手' })
 const cleanupSwitch = page.getByRole('switch', { name: '启用轻量演奏清理' })
 const algorithmPanel = page.locator('.algorithm-panel')
