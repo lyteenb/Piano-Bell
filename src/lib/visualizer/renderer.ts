@@ -2,7 +2,7 @@ import type { MidiNoteEvent, ParsedMidi } from '../types'
 import {
   cssColor, parseHexColor, TRIFLE_CHANNEL_COLORS,
   type BackgroundSettings, type KeyboardAppearance, type VisualSettings,
-} from './settings'
+} from './settings.ts'
 
 export interface StageAssets {
   backgroundImage?: HTMLImageElement | null

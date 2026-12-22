@@ -114,6 +114,7 @@ export function buildProjectBundle(input: BundleInput): Uint8Array {
       pedal: input.cleaned.pedal,
       ppq: 480,
       tempoMicroseconds: 500000,
+      pedalChannels: input.cleaned.handSplit ? [0, 2] : [0],
     })
     files['cleanup.report.json'] = strToU8(JSON.stringify(input.cleaned.report, null, 2))
   }
@@ -146,7 +147,7 @@ export async function buildProjectBundleWithSource(input: BundleInput): Promise<
     files['performance.mid'] = writeMidi(input.performance.notes, { pedal: input.performance.pedal, ppq: 480, tempoMicroseconds: 500000 })
   }
   if (input.cleaned) {
-    files['performance.cleaned.mid'] = writeMidi(input.cleaned.notes, { pedal: input.cleaned.pedal, ppq: 480, tempoMicroseconds: 500000 })
+    files['performance.cleaned.mid'] = writeMidi(input.cleaned.notes, { pedal: input.cleaned.pedal, ppq: 480, tempoMicroseconds: 500000, pedalChannels: input.cleaned.handSplit ? [0, 2] : [0] })
     files['cleanup.report.json'] = strToU8(JSON.stringify(input.cleaned.report, null, 2))
   }
   if (input.duet) {

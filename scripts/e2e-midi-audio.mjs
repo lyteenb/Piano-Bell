@@ -254,6 +254,7 @@ await page.route('**/local-models/piano/**', async (route) => {
 
 await page.goto(url, { waitUntil: 'networkidle', timeout: 60000 })
 await openMidiPreview(page, midiFile)
+await page.locator('[aria-label="钢琴采样加载状态"]').waitFor({ state: 'visible', timeout: 5000 }).catch(() => {})
 const loadingVisible = await page.locator('[aria-label="钢琴采样加载状态"]').count()
 if (!loadingVisible) throw new Error('Salamander sample loading progress was not shown before playback')
 const loadingText = await page.locator('[aria-label="钢琴采样加载状态"]').first().innerText()
@@ -374,6 +375,29 @@ await page.locator('.waterfall-stage').waitFor({ state: 'visible', timeout: 3000
 await page.waitForTimeout(400)
 const afterModal = await audioStats(page)
 if (afterModal.closedContexts < 1) throw new Error('MIDI preview AudioContext was not closed after leaving the modal')
+// Pure-MIDI skip-DuET path must also produce split playback MIDI while keeping the raw input single-channel.
+const midiHands = await page.evaluate(async () => {
+  const db = await new Promise((resolve, reject) => { const r = indexedDB.open('piano-bell-local', 1); r.onsuccess = () => resolve(r.result); r.onerror = () => reject(r.error) })
+  const all = await new Promise((resolve, reject) => { const r = db.transaction('projects', 'readonly').objectStore('projects').getAll(); r.onsuccess = () => resolve(r.result); r.onerror = () => reject(r.error) })
+  db.close()
+  const latest = all.sort((a, b) => b.updatedAt - a.updatedAt)[0]
+  const channels = (notes) => [...new Set((notes ?? []).map((note) => note.channel))].sort((a, b) => a - b)
+  return latest ? {
+    cleanupOptions: latest.cleanupOptions,
+    rawChannels: channels(latest.performanceMidi?.notes),
+    rawCount: latest.performanceMidi?.notes?.length ?? 0,
+    playbackChannels: channels(latest.cleaned?.notes),
+    playbackCount: latest.cleaned?.notes?.length ?? 0,
+    removed: latest.cleaned ? latest.cleaned.report.inputNotes - latest.cleaned.report.outputNotes : null,
+    handSplit: latest.cleaned?.handSplit ?? null,
+  } : null
+})
+console.log('pure MIDI skip-DuET hand split:', midiHands)
+if (!midiHands || midiHands.cleanupOptions?.splitHands !== true || midiHands.cleanupOptions?.enabled !== false) throw new Error(`Pure MIDI options were not defaulted: ${JSON.stringify(midiHands?.cleanupOptions)}`)
+if (midiHands.rawCount !== 3144 || JSON.stringify(midiHands.rawChannels) !== '[0]') throw new Error(`Pure MIDI raw performance was mutated: ${JSON.stringify(midiHands)}`)
+if (midiHands.playbackCount !== 3144 || midiHands.removed !== 0) throw new Error('Default split-only playback should not remove pure MIDI notes')
+if (midiHands.playbackChannels.length !== 2 || !midiHands.playbackChannels.includes(0) || !midiHands.playbackChannels.includes(2)) throw new Error(`Pure MIDI waterfall is missing hand channels: ${JSON.stringify(midiHands.playbackChannels)}`)
+if (!midiHands.handSplit || midiHands.handSplit.left + midiHands.handSplit.right !== 3144) throw new Error(`Pure MIDI hand split stats mismatch: ${JSON.stringify(midiHands.handSplit)}`)
 await page.evaluate(() => window.__pianoBellAudio.reset())
 await page.waitForTimeout(200)
 await page.locator('.waterfall-transport button').first().click()

@@ -90,7 +90,9 @@ function scorePedalEvents(pedal: ParsedMidi['pedal'], sync: SyncMap, scoreDurati
 
 function buildScoreMidi(scoreNotes: number[][], pedal: ParsedMidi['pedal'] = []): Uint8Array {
   const notes: MidiNoteEvent[] = scoreNotes.filter((row) => row[2] > 0).map((row, index) => ({
-    id: `score-${index}`, track: row[3] >= 1 ? 1 : 0, channel: row[3] >= 1 ? 1 : 0,
+    id: `score-${index}`, track: row[3] >= 1 ? 1 : 0,
+    // The score MIDI has always been exported on channel 0; performance hand channels must not alter it.
+    channel: 0,
     pitch: row[0], velocity: 80, start: row[1] * 0.5, end: (row[1] + row[2]) * 0.5, staff: row[3],
   }))
   return writeMidi(notes, { pedal, ppq: 480, tempoMicroseconds: 500000 })

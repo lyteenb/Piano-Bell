@@ -1,6 +1,6 @@
 # Piano Bell
 
-**端侧钢琴工具箱 All-in-One。** 上传音频、视频或 MIDI，在浏览器内完成 Transkun 转写、DuET FP32 乐谱规范化、MusicXML 排版、可选的演奏 MIDI 清理、Salamander 采样钢琴 / 原音频播放、Trifle 风格瀑布流播放与逐帧视频导出。Cloudflare 只托管应用壳，不接收用户文件，也不托管模型权重或钢琴采样。
+**端侧钢琴工具箱 All-in-One。** 上传音频、视频或 MIDI，在浏览器内完成 Transkun 转写、DuET FP32 乐谱规范化、MusicXML 排版、默认开启的播放 MIDI 左右手分手、可选的演奏 MIDI 清理、Salamander 采样钢琴 / 原音频播放、Trifle 风格瀑布流播放与逐帧视频导出。Cloudflare 只托管应用壳，不接收用户文件，也不托管模型权重或钢琴采样。
 
 > 工作名：Piano Bell / 谱台。仓库：[lyteenb/Piano-Bell](https://github.com/lyteenb/Piano-Bell)
 
@@ -11,7 +11,8 @@
 - **DuET epoch83 FP32 端侧推理**：官方 1.07 亿参数权重导出为两个 ONNX 图（encoder / constrained decoder step），动态长度 + 8 层 KV cache；不存在量化精度损失。
 - **DuET 1.3.2 原版可读化**：`readable/`、`codec.py`、`assembly.py` 原样在 Pyodide 中运行，输出 `score.musicxml`、`review.json`、结构统计与可读化 summary。
 - **乐谱**：OSMD 横向单行排版，光标线 / 打字机同步，打印另存 PDF，MusicXML / 试听 MIDI / review.json / 项目包导出。
-- **可选 MIDI 清理（默认关闭）**：采用 piano-midi-cleanup 的保守策略；**DuET 永远读取 Transkun / 导入的原始 MIDI**，清理只生成用于瀑布流和“保存当前演奏 MIDI”的第二份文件。
+- **左右手分手（默认开启）**：一比一移植 `hibikiwtnb/piano-midi-cleanup` v1.5.19 的 2 手路径（onset 分组、Viterbi 分界线、beam search 成本与切分分配）；左手 → MIDI 通道 2（DAW 通道 3），右手 → MIDI 通道 0（DAW 通道 1）。只修改播放副本中的 `channel`，不改音高、起止时间、力度、数量、顺序或踏板；作用于瀑布流、乐谱 / MIDI 预览播放、Web MIDI 和“保存当前演奏 MIDI”，**DuET 永远读取原始 MIDI**。导出演奏 MIDI 时把 CC64 同步复制到通道 0 与 2。
+- **可选 MIDI 清理（默认关闭）**：采用 piano-midi-cleanup 的保守策略，与左右手分手独立；**DuET 永远读取 Transkun / 导入的原始 MIDI**，清理与分手只生成用于瀑布流、Web MIDI 和“保存当前演奏 MIDI”的播放版本。
 - **共享音频预处理任务**：弹窗与转写页共用同一内存任务（按源文件指纹复用），处理中即可提交；提交后进度在转写页持续显示「处理频谱图中 · xx%」，Transkun 等待同一 Promise 后再切片并转写。完成/重开/重试复用 PCM 缓存，取消未提交任务会中止并释放，PCM 不写入 IndexedDB。
 - **完整 Trifle 舞台参数体系**：音符、通道路由、键盘布局与灯光、接触线/光带、HDR 式发光、粒子/流线、纯色/渐变/图片/视频背景、曲谱宽度/位置/颜色、Salamander 采样钢琴（快速 4 层 / 高质量 8 层、离键/踏板/harmS 共鸣、CC64 延音踏板、0.75s 增量调度、64 声部上限；加载中/失败自动回退振荡器合成）、音频偏移、项目恢复、Web MIDI 输出、逐帧视频导出（1080p/1440p/4K · 24/30/60 FPS · H.264/H.265/VP9/AV1 按浏览器编码能力）。
 - **音源与音质切换**：乐谱页、瀑布流与 MIDI 预览共享「MIDI 合成 / 原音频」及「快速 · 4 层 / 高质量 · 8 层」选项；默认 MIDI 合成 + 快速，按项目保存；纯 MIDI 项目禁用原音频并提示。
@@ -116,9 +117,10 @@ pnpm build
 
 # 本机端侧冒烟（需先启动 dev server）
 pnpm test:smoke
-pnpm test:e2e      # 示例 MIDI → DuET → OSMD → 瀑布流 → 纯 MIDI 音源禁用 → 清理开关
-pnpm test:audio    # 7 秒 WAV → 处理中提前提交/共享任务缓存/取消清理 → Transkun → DuET → 音源切换与 skip-DuET
-pnpm test:midi     # 3144 音符长 MIDI + 快速/高质量采样切换/加载回退/CC64/瀑布流性能
+pnpm test:e2e      # 示例 MIDI → DuET → OSMD → 瀑布流 → 纯 MIDI 音源禁用 → 分手默认值/开关/保存 MIDI/重开/项目包
+pnpm test:hands    # 2 手算法、上游 Python 对照（可选）、通道导出、Web MIDI、瀑布流着色与 3144 音符性能
+pnpm test:audio    # 7 秒 WAV → 共享任务缓存 → Transkun → DuET → 音源切换 → skip-DuET 分手
+pnpm test:midi     # 3144 音符长 MIDI + 纯 MIDI skip-DuET 分手 + 采样切换/回退/CC64/性能
 ```
 
 E2E 使用持久浏览器 profile 与 Cache Storage，不要把测试脚本改回一次性 `chromium.launch()` + `newContext()`：否则每次都会清空缓存并重新下载模型。持久 profile 默认位于 `%TEMP%\piano-bell-e2e-profile`。
@@ -129,7 +131,7 @@ E2E 使用持久浏览器 profile 与 Cache Storage，不要把测试脚本改�
 - 合成 7 秒钢琴 WAV：Transkun 识别 14 个音符，随后 DuET 生成 MusicXML 与 1 个 review 项，总计约 45 秒。
 - 音频预处理任务：处理中可提交；提交后弹窗关闭而转写页继续显示「处理频谱图中 · xx%」且步骤同步；同一任务只运行一次 `extractMonoAudio`；重开/重试与 skip-DuET 复用缓存，取消未提交任务会中止并清理。
 - 瀑布流：画布 956×940 视口内渲染，共享播放头、OSMD 白字曲谱、键盘灯光、接触线、播放时钟推进正常。
-- 清理开关：默认关闭；开启后只更新播放版本与清理报告，不修改 DuET 输入。
+- 左右手分手：默认开启，独立于“轻量演奏清理”（默认关闭）；DuET 输入保持原始单通道，瀑布流与保存的演奏 MIDI 使用通道 0/2，导出的 CC64 在双手通道完全一致。关闭分手会恢复原通道；旧项目 / 项目包缺字段时自动按开启处理。
 - Salamander 采样钢琴：本地 v2 采样包 418 个文件 / 49.10 MB（快速 4 层 + 高质量 8 层）；3144 音符长 MIDI 在快速档按需只加载匹配层文件，加载中振荡器回退立即出声并在就绪后无缝切到采样；快速/高质量播放中切换、弹窗/瀑布流信号、CC64 踏板动作与旧缓存清单自动刷新验证通过。
 - 音源与音质切换：乐谱与瀑布流默认 MIDI 合成 + 快速 4 层，MIDI 预览默认快速 4 层；原音频/合成（乐谱与瀑布流）、快速/高质量（乐谱、瀑布流与 MIDI 预览）均可在播放中切换并保持播放位置/状态，选择写入项目；纯 MIDI 项目禁用原音频。
 
@@ -155,7 +157,8 @@ src/
     transkun/           TranskunWeb 核心 TS 端侧移植
     duet/               DuET 性能特征、vocabulary
     visualizer/         Trifle 参数体系、渲染器、播放、采样钢琴（pianoSamples / sampledPiano / pianoTimeline）、导出、Web MIDI
-    cleanup.ts          可选演奏 MIDI 清理
+    handSplit.ts        piano-midi-cleanup 2 手分手移植（通道 2 / 0）
+    cleanup.ts          可选演奏 MIDI 清理与播放副本构建
     pipeline.ts         DuET → Pyodide 可读化 → MusicXML / 同步映射
     midi.ts             MIDI 解析、FIFO note 配对、输入清理、写出
     media.ts            MediaBunny / WebCodecs 音轨提取
@@ -191,7 +194,7 @@ scripts/
 - DuET FP32 计算量较大：4 分钟 / 2000 音符约 2.1 TFLOPs 量级，实际耗时取决于 GPU；当前演示曲（160 音符）已验证，长曲仍应在目标硬件上测量。
 - 视频导出 H.265 / 4K / 60 FPS 依赖设备 WebCodecs 硬件编码支持，不支持时会明确报错；导出当前在内存中封装 MP4/WebM，较长 4K 视频建议先按区间导出。
 - 外部 `.mscz` 乐谱导入未移植；本工具的曲谱来源为 DuET 生成的 MusicXML。Trifle 的视觉、交互、参数、播放、导出与项目能力已按浏览器能力重写。
-- 清理阈值沿用 Transkun / Pianotrans 调参经验，默认关闭；高音幻觉规则未移植，半音双音删除默认关闭。
+- 左右手分手默认开启，仅实现 2 手路径；不包含 3/4 手路径、和弦同按对齐、最短音长延长或最短踏板延长。轻量清理阈值沿用 Transkun / Pianotrans 调参经验，默认关闭；高音幻觉规则未移植，半音双音删除默认关闭。
 - Salamander 采样包需由部署者上传到 Hugging Face；当前仓库不包含采样二进制，若 HF 仓库不可用会自动回退振荡器合成。
 - 采样钢琴只解码当前 MIDI 用到的力度层/根音；截断到 32 kHz 后，快速 4 层在宽音域全力度下约占用 50–240 MB 解码 PCM，高质量 8 层最多约翻倍（约 100–480 MB），具体取决于当前 MIDI 的音域与力度分布。
 - 旧版导出的 `_score.mid` 不包含 CC64 踏板事件，需要从更新后的项目重新导出才能带踏板。

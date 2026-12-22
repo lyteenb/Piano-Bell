@@ -243,11 +243,26 @@ console.log('score badges:', await page.locator('.score-sheet-meta .mantine-Badg
 const savedClip = await page.evaluate(async () => {
   const db = await new Promise((resolve, reject) => { const r = indexedDB.open('piano-bell-local', 1); r.onsuccess = () => resolve(r.result); r.onerror = () => reject(r.error) })
   const all = await new Promise((resolve, reject) => { const r = db.transaction('projects', 'readonly').objectStore('projects').getAll(); r.onsuccess = () => resolve(r.result); r.onerror = () => reject(r.error) })
+  db.close()
   const latest = all.sort((a, b) => b.updatedAt - a.updatedAt)[0]
-  return latest ? { clipStart: latest.clipStart, clipEnd: latest.clipEnd, skipDuet: latest.skipDuet, duration: latest.duration, autoGliss: latest.duet?.engravingConfig?.auto_gliss } : null
+  const channels = (notes) => [...new Set((notes ?? []).map((note) => note.channel))].sort((a, b) => a - b)
+  return latest ? {
+    clipStart: latest.clipStart, clipEnd: latest.clipEnd, skipDuet: latest.skipDuet, duration: latest.duration,
+    autoGliss: latest.duet?.engravingConfig?.auto_gliss,
+    cleanupOptions: latest.cleanupOptions,
+    rawChannels: channels(latest.performanceMidi?.notes),
+    rawCount: latest.performanceMidi?.notes?.length ?? 0,
+    playbackChannels: channels(latest.cleaned?.notes),
+    playbackCount: latest.cleaned?.notes?.length ?? 0,
+    handSplit: latest.cleaned?.handSplit ?? null,
+  } : null
 })
 if (!savedClip || Math.abs((savedClip.clipStart ?? 0) - 0.5) > 0.05 || Math.abs((savedClip.clipEnd ?? 0) - 5.5) > 0.05) throw new Error(`Trimmed clip was not persisted: ${JSON.stringify(savedClip)}`)
 if (savedClip.autoGliss !== false) throw new Error('DuET modality option selected in the modal was not applied')
+if (savedClip.cleanupOptions?.splitHands !== true || savedClip.cleanupOptions?.enabled !== false) throw new Error(`Transkun project should default to splitHands=true and cleanup=false: ${JSON.stringify(savedClip.cleanupOptions)}`)
+if (JSON.stringify(savedClip.rawChannels) !== '[0]') throw new Error(`DuET consumed split hand channels instead of raw Transkun MIDI: ${JSON.stringify(savedClip.rawChannels)}`)
+if (savedClip.playbackChannels.length !== 2 || !savedClip.playbackChannels.includes(0) || !savedClip.playbackChannels.includes(2)) throw new Error(`Transkun playback MIDI is missing hand channels: ${JSON.stringify(savedClip.playbackChannels)}`)
+if (!savedClip.handSplit || savedClip.handSplit.left + savedClip.handSplit.right !== savedClip.rawCount || savedClip.rawCount !== savedClip.playbackCount) throw new Error(`Transkun hand split stats mismatch: ${JSON.stringify(savedClip.handSplit)}`)
 console.log('saved clip:', savedClip)
 const shot = path.join(os.tmpdir(), 'piano-bell-e2e-audio.png'); await page.screenshot({ path: shot, fullPage: true }); console.log('screenshot:', shot)
 
@@ -434,6 +449,29 @@ const skipShot = path.join(os.tmpdir(), 'piano-bell-e2e-skip.png'); await page.s
 await page.locator('.floating-mode-tabs button', { hasText: '整理' }).click()
 await page.waitForSelector('.cleanup-paper', { timeout: 10000 })
 if (await page.locator('.engrave-paper').count() !== 0) throw new Error('DuET readable options must be hidden when DuET was skipped')
+// Skip-DuET Transkun playback still hands off from raw channel-0 MIDI to split playback MIDI.
+const skipHands = await page.evaluate(async () => {
+  const db = await new Promise((resolve, reject) => { const r = indexedDB.open('piano-bell-local', 1); r.onsuccess = () => resolve(r.result); r.onerror = () => reject(r.error) })
+  const all = await new Promise((resolve, reject) => { const r = db.transaction('projects', 'readonly').objectStore('projects').getAll(); r.onsuccess = () => resolve(r.result); r.onerror = () => reject(r.error) })
+  db.close()
+  const latest = all.sort((a, b) => b.updatedAt - a.updatedAt)[0]
+  const channels = (notes) => [...new Set((notes ?? []).map((note) => note.channel))].sort((a, b) => a - b)
+  return latest ? {
+    cleanupOptions: latest.cleanupOptions,
+    rawChannels: channels(latest.performanceMidi?.notes),
+    rawCount: latest.performanceMidi?.notes?.length ?? 0,
+    playbackChannels: channels(latest.cleaned?.notes),
+    playbackCount: latest.cleaned?.notes?.length ?? 0,
+    handSplit: latest.cleaned?.handSplit ?? null,
+  } : null
+})
+console.log('skip-DuET hand split:', skipHands)
+if (!skipHands || skipHands.cleanupOptions?.splitHands !== true || skipHands.cleanupOptions?.enabled !== false) throw new Error(`Skip-DuET project options were not defaulted: ${JSON.stringify(skipHands?.cleanupOptions)}`)
+if (JSON.stringify(skipHands.rawChannels) !== '[0]') throw new Error(`Skip-DuET raw performance MIDI was mutated: ${JSON.stringify(skipHands.rawChannels)}`)
+if (skipHands.playbackChannels.length !== 2 || !skipHands.playbackChannels.includes(0) || !skipHands.playbackChannels.includes(2)) throw new Error(`Skip-DuET waterfall MIDI is missing hand channels: ${JSON.stringify(skipHands.playbackChannels)}`)
+if (!skipHands.handSplit || skipHands.handSplit.left + skipHands.handSplit.right !== skipHands.rawCount || skipHands.rawCount !== skipHands.playbackCount) throw new Error(`Skip-DuET hand split stats mismatch: ${JSON.stringify(skipHands.handSplit)}`)
+if (!(await page.getByRole('switch', { name: '左右手分手' }).isChecked())) throw new Error('Skip-DuET Review should show hand split enabled')
+if (await page.getByRole('switch', { name: '启用轻量演奏清理' }).isChecked()) throw new Error('Skip-DuET Review should keep lightweight cleanup off')
 await page.locator('.floating-mode-tabs button', { hasText: '转写' }).click()
 await page.waitForSelector('.pipeline-panel', { timeout: 10000 })
 const skippedSteps = await page.locator('.pipe-step.skipped').count()

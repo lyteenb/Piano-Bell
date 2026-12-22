@@ -10,7 +10,7 @@ import {
 import { notifications } from '@mantine/notifications'
 import { IconAlertCircle, IconHelpCircle, IconSettings } from '@tabler/icons-react'
 import type { AppMode, AudioSourceMode, CleanupOptions, EngravingConfig, ParsedMidi, PianoQuality, ProjectRecord } from '../lib/types'
-import { DEFAULT_CLEANUP_OPTIONS, DEFAULT_ENGRAVING_CONFIG } from '../lib/types'
+import { DEFAULT_CLEANUP_OPTIONS, DEFAULT_ENGRAVING_CONFIG, normalizeCleanupOptions } from '../lib/types'
 import { buildProjectRecord, normalizeAudioSource, normalizePianoQuality, patchStudio, setProgress, studioStore } from '../lib/store'
 import {
   checkWebGpuSupport, computePcmPeaks, isMidiFile, isVideoFile, sliceMonoAudio, type MonoAudio,
@@ -20,7 +20,7 @@ import {
   type AudioPrepHandle,
 } from '../lib/audioPrep'
 import { parseMidiFile, writeMidi } from '../lib/midi'
-import { cleanPerformanceMidi } from '../lib/cleanup'
+import { buildPlaybackMidi } from '../lib/cleanup'
 import { performanceFromTranskun, reengraveWithConfig, runDuetPipeline } from '../lib/pipeline'
 import type { PipelineStepId } from '../lib/pipelineSteps'
 import {
@@ -138,15 +138,7 @@ export function PianoBellApp({ routeMode }: { routeMode?: AppMode }) {
     if (studioStore.state.projectId) void navigate({ to: '/studio', search: { mode } as any })
   }
 
-  const updatePlaybackFromCleanup = (options: CleanupOptions, performance: ParsedMidi | null): { playback: ParsedMidi | null; cleaned: ReturnType<typeof cleanPerformanceMidi> | null } => {
-    if (!performance) return { playback: null, cleaned: null }
-    if (!options.enabled) return { playback: performance, cleaned: null }
-    const cleaned = cleanPerformanceMidi(performance.notes, options)
-    return {
-      playback: { ...performance, notes: cleaned.notes, pedal: performance.pedal, duration: Math.max(performance.duration, ...cleaned.notes.map((n) => n.end)) },
-      cleaned: { ...cleaned, pedal: performance.pedal },
-    }
-  }
+  const updatePlaybackFromCleanup = (options: CleanupOptions, performance: ParsedMidi | null) => buildPlaybackMidi(performance, options)
 
   const runDuet = async (performance?: ParsedMidi, baseProgress = 0) => {
     const current = studioStore.state
@@ -188,7 +180,7 @@ export function PianoBellApp({ routeMode }: { routeMode?: AppMode }) {
       const id = newProjectId()
       const audioSource = normalizeAudioSource(saved.audioSource, saved.sourceKind, url)
       const pianoQuality = normalizePianoQuality(saved.pianoQuality)
-      const cleanup = { ...DEFAULT_CLEANUP_OPTIONS, ...(saved.cleanupOptions ?? {}) }
+      const cleanup = normalizeCleanupOptions(saved.cleanupOptions)
       const { playback, cleaned } = updatePlaybackFromCleanup(cleanup, saved.performanceMidi)
       const visual = cloneSettings(DEFAULT_VISUAL_SETTINGS)
       const savedVisual = (saved.visualSettings ?? {}) as Partial<VisualSettings>
@@ -227,6 +219,7 @@ export function PianoBellApp({ routeMode }: { routeMode?: AppMode }) {
     const skipDuet = options.skipDuet
     const initialClipStart = kind === 'midi' ? 0 : Math.max(0, options.start)
     const initialClipEnd = kind === 'midi' ? null : options.end
+    const cleanupOptions = { ...DEFAULT_CLEANUP_OPTIONS }
     let audioPrep: AudioPrepHandle | null = null
     if (kind !== 'midi') {
       audioPrep = ensureAudioPrepTask(file)
@@ -244,7 +237,7 @@ export function PianoBellApp({ routeMode }: { routeMode?: AppMode }) {
       projectId: id, projectName: name, sourceFile: file, sourceBlob: file, sourceUrl: url, sourceKind: kind, audioSource: 'synth',
       pianoQuality: options.pianoQuality ?? 'fast', sourceName: file.name, clipStart: initialClipStart, clipEnd: initialClipEnd, skipDuet,
       waveform: [], performanceMidi: null, transkunResult: null, cleanedResult: null,
-      playbackMidi: null, duetArtifacts: null, cleanupOptions: { ...DEFAULT_CLEANUP_OPTIONS }, engravingConfig: { ...options.engravingConfig },
+      playbackMidi: null, duetArtifacts: null, cleanupOptions, engravingConfig: { ...options.engravingConfig },
       visualSettings: cloneSettings(DEFAULT_VISUAL_SETTINGS), error: null, busy: true, mode: kind === 'midi' ? 'review' : 'transcribe',
       progress: initialProgress,
     })
@@ -252,6 +245,7 @@ export function PianoBellApp({ routeMode }: { routeMode?: AppMode }) {
       if (kind === 'midi') {
         setProgress('midi', 0.15, '解析 Standard MIDI File')
         const parsed = options.parsed ?? parseMidiFile(await file.arrayBuffer(), file.name)
+        const { playback, cleaned } = updatePlaybackFromCleanup(cleanupOptions, parsed)
         const peaks = new Array(160).fill(0)
         for (const note of parsed.notes) {
           const idx = Math.min(peaks.length - 1, Math.max(0, Math.floor((note.start / Math.max(0.1, parsed.duration)) * peaks.length)))
@@ -259,7 +253,7 @@ export function PianoBellApp({ routeMode }: { routeMode?: AppMode }) {
         }
         if (skipDuet) {
           patchStudio({
-            performanceMidi: parsed, playbackMidi: parsed, waveform: peaks,
+            performanceMidi: parsed, playbackMidi: playback, waveform: peaks, cleanedResult: cleaned,
             busy: false, error: null, mode: 'perform', skipDuet: true,
             progress: { stage: 'done', progress: 1, message: `已跳过 DuET · ${parsed.notes.length} 个音符`, step: 'complete' },
           })
@@ -267,7 +261,7 @@ export function PianoBellApp({ routeMode }: { routeMode?: AppMode }) {
           notifications.show({ color: 'teal', title: '演奏 MIDI 已就绪', message: '已跳过 DuET，直接进入瀑布流。' })
           return
         }
-        patchStudio({ performanceMidi: parsed, playbackMidi: parsed, waveform: peaks, engravingConfig: { ...options.engravingConfig }, progress: { stage: 'midi', progress: 0.4, message: `已解析 ${parsed.notes.length} 个音符` } })
+        patchStudio({ performanceMidi: parsed, playbackMidi: playback, waveform: peaks, cleanedResult: cleaned, engravingConfig: { ...options.engravingConfig }, progress: { stage: 'midi', progress: 0.4, message: `已解析 ${parsed.notes.length} 个音符` } })
         await saveNow(true)
         await runDuet(parsed, 0.4)
         return
@@ -289,9 +283,10 @@ export function PianoBellApp({ routeMode }: { routeMode?: AppMode }) {
         setProgress(p.stage, 0.18 + local * 0.3, p.message ?? `${p.stage}`, step)
       })
       const perf = performanceFromTranskun(result, file.name)
+      const { playback, cleaned } = updatePlaybackFromCleanup(cleanupOptions, perf)
       if (skipDuet) {
         patchStudio({
-          transkunResult: result, performanceMidi: perf, playbackMidi: perf, cleanedResult: null,
+          transkunResult: result, performanceMidi: perf, playbackMidi: playback, cleanedResult: cleaned,
           busy: false, error: null, mode: 'perform', skipDuet: true,
           progress: { stage: 'done', progress: 1, message: `已跳过 DuET · ${perf.notes.length} 个音符`, step: 'complete' },
         })
@@ -299,7 +294,7 @@ export function PianoBellApp({ routeMode }: { routeMode?: AppMode }) {
         notifications.show({ color: 'teal', title: '演奏 MIDI 已就绪', message: '已跳过 DuET，直接进入瀑布流。' })
         return
       }
-      patchStudio({ transkunResult: result, performanceMidi: perf, playbackMidi: perf, progress: { stage: 'duet', progress: 0.5, message: `Transkun 完成 · ${perf.notes.length} 个音符`, step: 'hygiene' } })
+      patchStudio({ transkunResult: result, performanceMidi: perf, playbackMidi: playback, cleanedResult: cleaned, progress: { stage: 'duet', progress: 0.5, message: `Transkun 完成 · ${perf.notes.length} 个音符`, step: 'hygiene' } })
       await saveNow(true)
       await runDuet(perf, 0.5)
     } catch (error) {
@@ -435,10 +430,12 @@ export function PianoBellApp({ routeMode }: { routeMode?: AppMode }) {
     if (oldUrl) URL.revokeObjectURL(oldUrl)
     const perf = createDemoPerformance()
     const id = newProjectId()
+    const cleanupOptions = { ...DEFAULT_CLEANUP_OPTIONS }
+    const { playback, cleaned } = updatePlaybackFromCleanup(cleanupOptions, perf)
     patchStudio({
       projectId: id, projectName: 'Piano Bell 示例演奏', sourceFile: null, sourceBlob: null, sourceUrl: null, sourceKind: 'midi', audioSource: 'synth', pianoQuality: 'fast',
-      sourceName: 'piano-bell-demo.mid', clipStart: 0, clipEnd: null, skipDuet: false, performanceMidi: perf, playbackMidi: perf, transkunResult: null, cleanedResult: null,
-      duetArtifacts: null, cleanupOptions: { ...DEFAULT_CLEANUP_OPTIONS }, engravingConfig: { ...DEFAULT_ENGRAVING_CONFIG },
+      sourceName: 'piano-bell-demo.mid', clipStart: 0, clipEnd: null, skipDuet: false, performanceMidi: perf, playbackMidi: playback, transkunResult: null, cleanedResult: cleaned,
+      duetArtifacts: null, cleanupOptions, engravingConfig: { ...DEFAULT_ENGRAVING_CONFIG },
       visualSettings: cloneSettings(DEFAULT_VISUAL_SETTINGS), waveform: Array.from({ length: 160 }, (_, i) => 0.25 + (Math.sin(i * 0.33) + 1) * 0.18),
       error: null, busy: true, mode: 'review', progress: { stage: 'duet', progress: 0.05, message: '准备示例演奏' },
     })
@@ -453,7 +450,7 @@ export function PianoBellApp({ routeMode }: { routeMode?: AppMode }) {
     const audioSource = normalizeAudioSource(record.audioSource, record.sourceKind, url)
     const pianoQuality = normalizePianoQuality(record.pianoQuality)
     const perf = record.performanceMidi ?? null
-    const cleanup = { ...DEFAULT_CLEANUP_OPTIONS, ...(record.cleanupOptions ?? {}) }
+    const cleanup = normalizeCleanupOptions(record.cleanupOptions)
     const { playback, cleaned } = updatePlaybackFromCleanup(cleanup, perf)
     const savedVisual = (record.visualSettings ?? {}) as Partial<VisualSettings>
     const visual = cloneSettings(DEFAULT_VISUAL_SETTINGS)
@@ -540,12 +537,24 @@ export function PianoBellApp({ routeMode }: { routeMode?: AppMode }) {
     }
   }
   const saveCurrentMidi = () => {
-    const song = studioStore.state.playbackMidi
+    const current = studioStore.state
+    const song = current.playbackMidi
     if (!song) return
-    const bytes = writeMidi(song.notes, { pedal: song.pedal, ppq: 480, tempoMicroseconds: 500000 })
-    const suffix = studioStore.state.cleanupOptions.enabled ? '_cleaned' : ''
-    downloadBlob(new Blob([bytes as BlobPart], { type: 'audio/midi' }), `${safeDownloadBase(studioStore.state.projectName)}${suffix}.mid`)
-    notifications.show({ color: 'teal', title: 'MIDI 已保存', message: studioStore.state.cleanupOptions.enabled ? '这是可选的清理后版本；DuET 未受它影响。' : '这是原始演奏 MIDI。' })
+    const splitHands = current.cleanupOptions.splitHands !== false
+    const bytes = writeMidi(song.notes, {
+      pedal: song.pedal,
+      ppq: 480,
+      tempoMicroseconds: 500000,
+      pedalChannels: splitHands ? [0, 2] : [0],
+    })
+    const suffix = current.cleanupOptions.enabled ? '_cleaned' : splitHands ? '_hands' : ''
+    downloadBlob(new Blob([bytes as BlobPart], { type: 'audio/midi' }), `${safeDownloadBase(current.projectName)}${suffix}.mid`)
+    const message = current.cleanupOptions.enabled
+      ? `这是可选的清理后版本${splitHands ? '，并已写入左右手 MIDI 通道' : ''}；DuET 未受它影响。`
+      : splitHands
+        ? '已写入左右手 MIDI 通道（左手 3 / 右手 1）；DuET 未受它影响。'
+        : '这是原始演奏 MIDI。'
+    notifications.show({ color: 'teal', title: 'MIDI 已保存', message })
   }
 
   const applyModelSources = () => {
@@ -673,7 +682,7 @@ export function PianoBellApp({ routeMode }: { routeMode?: AppMode }) {
       <Modal opened={helpOpen} onClose={() => setHelpOpen(false)} size="lg" title="Piano Bell 使用说明" centered>
         <Stack gap={0} className="help-copy">
           <div className="help-topic"><h3>输入 → 转写 → 整理 → 乐谱 → 演奏</h3><InfoTip label="查看工作流程说明" width={380}>音频/视频先由 MediaBunny + WebCodecs 在端侧提取 44.1 kHz 单声道 PCM，再由 Transkun 2.0.1 转成原始演奏 MIDI。MIDI 输入直接进入这条流水线。</InfoTip></div>
-          <div className="help-topic"><h3>清理边界</h3><InfoTip label="查看清理边界说明" width={400}>DuET 永远读取 Transkun / 导入的原始 MIDI。piano-midi-cleanup 风格清理默认关闭，开启后只生成用于瀑布流和“保存当前演奏 MIDI”的第二份文件，不会改变 DuET 的输入或 MusicXML。</InfoTip></div>
+          <div className="help-topic"><h3>清理边界</h3><InfoTip label="查看清理边界说明" width={400}>DuET 永远读取 Transkun / 导入的原始 MIDI。左右手分手默认开启（左手通道 3 / 右手通道 1），“轻量演奏清理”默认关闭；两者只生成用于瀑布流、Web MIDI 与“保存当前演奏 MIDI”的播放版本，不会改变 DuET 的输入或 MusicXML。</InfoTip></div>
           <div className="help-topic"><h3>原始 FP32 精度</h3><InfoTip label="查看 DuET FP32 说明" width={400}>DuET 的编码器与单步预测器由官方 epoch83 权重导出为 ONNX，保持 FP32；编码器处理 8 秒历史 + 32 秒窗口，预测器逐音约束预测，再把原始记录交给 Pyodide 中运行的 DuET 1.3.2 原版 Python 可读化引擎。</InfoTip></div>
           <div className="help-topic"><h3>钢琴音源与踏板</h3><InfoTip label="查看钢琴音源说明" width={420}>MIDI 合成默认使用 Salamander Grand Piano V3（Yamaha C5，Alexander Holm，CC BY 3.0），可在「快速 · 4 层」与「高质量 · 8 层」间切换（按项目保存），支持 CC64 延音踏板、离键、踏板与 harmS 共鸣；首次按需加载并显示进度，之后复用 Cache Storage，失败时自动回退内置合成。乐谱与瀑布流可切换「MIDI 合成 / 原音频」，纯 MIDI 项目没有原音频。</InfoTip></div>
           <div className="help-topic"><h3>舞台、效果与导出</h3><InfoTip label="查看舞台与导出说明" width={400}>舞台按 Trifle 的参数体系提供音符、键盘、接触线、发光、粒子、背景、曲谱同步、音频偏移、Web MIDI 与逐帧视频导出。视频导出使用同一个渲染器与 WebCodecs；H.265/4K/60 实际可用性由设备编码器决定，不支持时会明确报错。</InfoTip></div>

@@ -75,9 +75,9 @@ export function parseMidiFile(buffer: ArrayBuffer, name = 'performance.mid'): Pa
 
     if (e.type === 'setTempo') {
       tempo = Math.max(1, Number(e.microsecondsPerBeat ?? 500000))
-      if (!tempos.length || Math.abs(tempos[tempos.length - 1].time - seconds) > 1e-9) {
-        tempos.push({ time: seconds, microsecondsPerBeat: tempo, bpm: 60_000_000 / tempo })
-      }
+      const tempoEvent = { time: seconds, microsecondsPerBeat: tempo, bpm: 60_000_000 / tempo }
+      if (!tempos.length || Math.abs(tempos[tempos.length - 1].time - seconds) > 1e-9) tempos.push(tempoEvent)
+      else tempos[tempos.length - 1] = tempoEvent
     } else if (e.type === 'timeSignature') {
       timeSignatures.push({
         tick,
@@ -227,7 +227,14 @@ export interface MidiWriteOptions {
   ppq?: number
   tempoMicroseconds?: number
   pedal?: Array<{ time: number; value: number }>
+  /** CC64 destination channels. Defaults to [0]; hand-split playback MIDI passes [0, 2]. */
+  pedalChannels?: number[]
   name?: string
+}
+
+function midiChannel(value: unknown): number {
+  const channel = Number(value)
+  return Number.isFinite(channel) ? Math.max(0, Math.min(15, Math.round(channel))) : 0
 }
 
 /** Write a format-0, single-track MIDI with real performance seconds re-expressed at a fixed display tempo. */
@@ -240,13 +247,19 @@ export function writeMidi(notes: MidiNoteEvent[], options: MidiWriteOptions = {}
   const events: Ev[] = []
   let order = 0
   for (const note of notes) {
+    const channel = midiChannel(note.channel)
     const on = toTick(note.start)
     const off = Math.max(on + 1, toTick(note.end))
-    events.push({ tick: off, order: order++, bytes: [0x80, note.pitch & 0x7f, 0] })
-    events.push({ tick: on, order: order++, bytes: [0x90, note.pitch & 0x7f, Math.max(1, Math.min(127, Math.round(note.velocity)))] })
+    events.push({ tick: off, order: order++, bytes: [0x80 | channel, note.pitch & 0x7f, 0] })
+    events.push({ tick: on, order: order++, bytes: [0x90 | channel, note.pitch & 0x7f, Math.max(1, Math.min(127, Math.round(note.velocity)))] })
   }
+  const pedalChannels = [...new Set((options.pedalChannels ?? [0]).map(midiChannel))]
   for (const p of options.pedal ?? []) {
-    events.push({ tick: toTick(p.time), order: order++, bytes: [0xb0, 64, Math.max(0, Math.min(127, Math.round(p.value)))] })
+    const tick = toTick(p.time)
+    const value = Math.max(0, Math.min(127, Math.round(p.value)))
+    for (const channel of pedalChannels) {
+      events.push({ tick, order: order++, bytes: [0xb0 | channel, 64, value] })
+    }
   }
   events.sort((a, b) => a.tick - b.tick || a.order - b.order)
   const track: number[] = []

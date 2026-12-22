@@ -156,6 +156,9 @@ p { color: var(--muted); line-height: 1.7; }
 .pianoroll-host canvas { display: block; }
 .toggle-panel-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 18px; }
 .cleanup-options { margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--line); }
+.cleanup-detail { margin-top: 16px; }
+.hand-split-counts { display: flex; flex-wrap: wrap; gap: 14px; margin-top: 10px; color: var(--muted); font-size: 11px; }
+.hand-split-counts strong { color: var(--ink); font-weight: 600; }
 .option-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
 .cleanup-report { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 14px; padding: 10px; border-radius: 8px; background: #f3ede2; color: #6e5a38; font-size: 11px; }
 .engraving-switches { display: flex; flex-wrap: wrap; gap: 18px; margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--line); }

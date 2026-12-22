@@ -58,6 +58,7 @@ export interface TranskunResult {
 
 export interface CleanupOptions {
   enabled: boolean
+  splitHands: boolean
   minDurationMs: number
   minVelocity: number
   softVelocity: number
@@ -83,10 +84,19 @@ export interface CleanupReport {
   changed: boolean
 }
 
+export interface HandSplitStats {
+  left: number
+  right: number
+  onsetGroups: number
+  wideSpanGroups: number
+  fastRunChords: number
+}
+
 export interface CleanedResult {
   notes: MidiNoteEvent[]
   pedal: Array<{ time: number; value: number }>
   report: CleanupReport
+  handSplit?: HandSplitStats
 }
 
 export interface DuetRecord {
@@ -192,6 +202,7 @@ export interface ModelSourceConfig {
 
 export const DEFAULT_CLEANUP_OPTIONS: CleanupOptions = {
   enabled: false,
+  splitHands: true,
   minDurationMs: 30,
   minVelocity: 35,
   softVelocity: 50,
@@ -202,6 +213,26 @@ export const DEFAULT_CLEANUP_OPTIONS: CleanupOptions = {
   maxNotesPerHand: 5,
   maxSpan: 14,
   trimOverlaps: false,
+}
+
+/** Fill cleanup options from older local projects / `.pianobell.zip` packages. Missing splitHands defaults on. */
+export function normalizeCleanupOptions(saved?: Partial<CleanupOptions> | null): CleanupOptions {
+  const source = saved ?? {}
+  const numberOr = (value: unknown, fallback: number) => (typeof value === 'number' && Number.isFinite(value) ? value : fallback)
+  return {
+    enabled: source.enabled === true,
+    splitHands: source.splitHands !== false,
+    minDurationMs: numberOr(source.minDurationMs, DEFAULT_CLEANUP_OPTIONS.minDurationMs),
+    minVelocity: numberOr(source.minVelocity, DEFAULT_CLEANUP_OPTIONS.minVelocity),
+    softVelocity: numberOr(source.softVelocity, DEFAULT_CLEANUP_OPTIONS.softVelocity),
+    softShortMs: numberOr(source.softShortMs, DEFAULT_CLEANUP_OPTIONS.softShortMs),
+    removeSemitonePairs: source.removeSemitonePairs === true,
+    semitoneWindowMs: numberOr(source.semitoneWindowMs, DEFAULT_CLEANUP_OPTIONS.semitoneWindowMs),
+    playableReduction: source.playableReduction === true,
+    maxNotesPerHand: numberOr(source.maxNotesPerHand, DEFAULT_CLEANUP_OPTIONS.maxNotesPerHand),
+    maxSpan: numberOr(source.maxSpan, DEFAULT_CLEANUP_OPTIONS.maxSpan),
+    trimOverlaps: source.trimOverlaps === true,
+  }
 }
 
 export const DEFAULT_ENGRAVING_CONFIG: EngravingConfig = {

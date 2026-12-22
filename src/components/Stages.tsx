@@ -218,6 +218,12 @@ export function ReviewStage({ raw, playback, cleaned, cleanup, engraving, duet, 
 }) {
   const setCleanup = (patch: Partial<CleanupOptions>) => onCleanupChange({ ...cleanup, ...patch })
   const setEngraving = (patch: Partial<EngravingConfig>) => onEngravingChange({ ...engraving, ...patch })
+  const handSplit = cleanup.splitHands
+    ? cleaned?.handSplit ?? {
+        left: playback?.notes.filter((note) => note.channel === 2).length ?? 0,
+        right: playback?.notes.filter((note) => note.channel === 0).length ?? 0,
+      }
+    : null
   return (
     <div className="stage-scroll"><div className="stage-container review-stage">
       <section className="stage-header"><div><h1>整理与校对</h1></div><Group>{duet ? <Badge color="teal" variant="light" size="lg">乐谱已生成</Badge> : <Button color="felt" loading={busy} onClick={onRunDuet} leftSection={<IconSparkles size={16} />}>运行 DuET FP32</Button>}</Group></section>
@@ -230,21 +236,46 @@ export function ReviewStage({ raw, playback, cleaned, cleanup, engraving, duet, 
           </Paper>
 
           <Paper className="cleanup-paper" radius="md" p="lg">
-            <div className="toggle-panel-head"><div><div className="title-with-help"><h3>轻量演奏清理 <Badge size="xs" variant="light" color="gray" ml={6}>可选 · 默认关闭</Badge> <Badge size="xs" variant="light" color="brass">piano-midi-cleanup 策略</Badge></h3><InfoTip label="查看轻量演奏清理说明" width={400}><Stack gap={8}><Text size="xs">只用于瀑布流与“保存 MIDI”。高音幻觉规则不移植，半音双音删除默认关闭，所有删除/截断都给出计数。</Text><Text size="xs">这些阈值主要来自 Pianotrans / Transkun 的真实曲目调参。开启前请对照上方卷帘预览；关闭开关会立即恢复原始演奏 MIDI，不影响 DuET 结果。</Text></Stack></InfoTip></div></div><Switch size="lg" color="felt" checked={cleanup.enabled} onChange={(e) => setCleanup({ enabled: e.currentTarget.checked })} aria-label="启用轻量演奏清理" /></div>
-            {cleanup.enabled && (
-              <div className="cleanup-options">
-                <div className="option-grid">
-                  <NumberInput size="xs" label="极短音阈值 (ms)" min={0} max={500} value={cleanup.minDurationMs} onChange={(v) => setCleanup({ minDurationMs: Number(v) || 0 })} />
-                  <NumberInput size="xs" label="最低力度" min={0} max={127} value={cleanup.minVelocity} onChange={(v) => setCleanup({ minVelocity: Number(v) || 0 })} />
-                  <NumberInput size="xs" label="轻音力度上限" min={0} max={127} value={cleanup.softVelocity} onChange={(v) => setCleanup({ softVelocity: Number(v) || 0 })} />
-                  <NumberInput size="xs" label="轻而短阈值 (ms)" min={0} max={2000} value={cleanup.softShortMs} onChange={(v) => setCleanup({ softShortMs: Number(v) || 0 })} />
-                  <NumberInput size="xs" label="每手最多音符" min={1} max={10} value={cleanup.maxNotesPerHand} onChange={(v) => setCleanup({ maxNotesPerHand: Number(v) || 5 })} />
-                  <NumberInput size="xs" label="单手最大跨度" min={5} max={24} value={cleanup.maxSpan} onChange={(v) => setCleanup({ maxSpan: Number(v) || 14 })} />
+            <div className="toggle-panel-head">
+              <div>
+                <div className="title-with-help">
+                  <h3>左右手分手（MIDI 通道） <Badge size="xs" variant="light" color="teal" ml={6}>默认开启</Badge></h3>
                 </div>
-                <Group mt="md" gap="lg"><Switch size="xs" color="felt" label="删除半音双音中较弱的一颗" checked={cleanup.removeSemitonePairs} onChange={(e) => setCleanup({ removeSemitonePairs: e.currentTarget.checked })} /><Switch size="xs" color="felt" label="可演奏性减音" checked={cleanup.playableReduction} onChange={(e) => setCleanup({ playableReduction: e.currentTarget.checked })} /><Switch size="xs" color="felt" label="截断同音重叠" checked={cleanup.trimOverlaps} onChange={(e) => setCleanup({ trimOverlaps: e.currentTarget.checked })} /></Group>
-                {cleaned && <div className="cleanup-report"><Badge variant="light" color="brass">共移除 {cleaned.report.inputNotes - cleaned.report.outputNotes} 个音符</Badge><span>过短 {cleaned.report.removedTooShort}</span><span>过轻 {cleaned.report.removedTooQuiet}</span><span>轻而短 {cleaned.report.removedSoftShort}</span><span>半音双音 {cleaned.report.removedSemitonePairs}</span><span>可演奏性 {cleaned.report.removedUnplayable}</span><span>截断 {cleaned.report.trimmedOverlaps}</span></div>}
+                <Text size="xs" c="dimmed" mt={4}>左手 → 通道 3 · 右手 → 通道 1 · DuET 仍读取原始 MIDI</Text>
+              </div>
+              <Switch size="lg" color="felt" checked={cleanup.splitHands} onChange={(e) => setCleanup({ splitHands: e.currentTarget.checked })} aria-label="左右手分手" />
+            </div>
+            {cleanup.splitHands && handSplit && (
+              <div className="hand-split-counts" aria-label="左右手音符数">
+                <span>左手 <strong className="mono">{handSplit.left}</strong> 音</span>
+                <span>右手 <strong className="mono">{handSplit.right}</strong> 音</span>
               </div>
             )}
+            <div className="cleanup-options">
+              <div className="toggle-panel-head">
+                <div>
+                  <div className="title-with-help">
+                    <h3>轻量演奏清理 <Badge size="xs" variant="light" color="gray" ml={6}>可选 · 默认关闭</Badge> <Badge size="xs" variant="light" color="brass">piano-midi-cleanup 策略</Badge></h3>
+                    <InfoTip label="查看轻量演奏清理说明" width={400}><Stack gap={8}><Text size="xs">只用于瀑布流与“保存 MIDI”。高音幻觉规则不移植，半音双音删除默认关闭，所有删除/截断都给出计数。</Text><Text size="xs">这些阈值主要来自 Pianotrans / Transkun 的真实曲目调参，开启前请对照上方卷帘预览；关闭轻量清理仍会保留左右手分手，DuET 始终读取原始 MIDI。</Text></Stack></InfoTip>
+                  </div>
+                </div>
+                <Switch size="lg" color="felt" checked={cleanup.enabled} onChange={(e) => setCleanup({ enabled: e.currentTarget.checked })} aria-label="启用轻量演奏清理" />
+              </div>
+              {cleanup.enabled && (
+                <div className="cleanup-detail">
+                  <div className="option-grid">
+                    <NumberInput size="xs" label="极短音阈值 (ms)" min={0} max={500} value={cleanup.minDurationMs} onChange={(v) => setCleanup({ minDurationMs: Number(v) || 0 })} />
+                    <NumberInput size="xs" label="最低力度" min={0} max={127} value={cleanup.minVelocity} onChange={(v) => setCleanup({ minVelocity: Number(v) || 0 })} />
+                    <NumberInput size="xs" label="轻音力度上限" min={0} max={127} value={cleanup.softVelocity} onChange={(v) => setCleanup({ softVelocity: Number(v) || 0 })} />
+                    <NumberInput size="xs" label="轻而短阈值 (ms)" min={0} max={2000} value={cleanup.softShortMs} onChange={(v) => setCleanup({ softShortMs: Number(v) || 0 })} />
+                    <NumberInput size="xs" label="每手最多音符" min={1} max={10} value={cleanup.maxNotesPerHand} onChange={(v) => setCleanup({ maxNotesPerHand: Number(v) || 5 })} />
+                    <NumberInput size="xs" label="单手最大跨度" min={5} max={24} value={cleanup.maxSpan} onChange={(v) => setCleanup({ maxSpan: Number(v) || 14 })} />
+                  </div>
+                  <Group mt="md" gap="lg"><Switch size="xs" color="felt" label="删除半音双音中较弱的一颗" checked={cleanup.removeSemitonePairs} onChange={(e) => setCleanup({ removeSemitonePairs: e.currentTarget.checked })} /><Switch size="xs" color="felt" label="可演奏性减音" checked={cleanup.playableReduction} onChange={(e) => setCleanup({ playableReduction: e.currentTarget.checked })} /><Switch size="xs" color="felt" label="截断同音重叠" checked={cleanup.trimOverlaps} onChange={(e) => setCleanup({ trimOverlaps: e.currentTarget.checked })} /></Group>
+                  {cleaned && <div className="cleanup-report"><Badge variant="light" color="brass">共移除 {cleaned.report.inputNotes - cleaned.report.outputNotes} 个音符</Badge><span>过短 {cleaned.report.removedTooShort}</span><span>过轻 {cleaned.report.removedTooQuiet}</span><span>轻而短 {cleaned.report.removedSoftShort}</span><span>半音双音 {cleaned.report.removedSemitonePairs}</span><span>可演奏性 {cleaned.report.removedUnplayable}</span><span>截断 {cleaned.report.trimmedOverlaps}</span></div>}
+                </div>
+              )}
+            </div>
           </Paper>
 
           {!skipDuet && (

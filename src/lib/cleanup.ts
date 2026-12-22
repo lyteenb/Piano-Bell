@@ -1,4 +1,5 @@
-import type { CleanupOptions, CleanupReport, CleanedResult, MidiNoteEvent } from './types'
+import { splitHandsTwoWay } from './handSplit.ts'
+import type { CleanupOptions, CleanupReport, CleanedResult, MidiNoteEvent, ParsedMidi } from './types'
 
 function cloneNotes(notes: MidiNoteEvent[]): MidiNoteEvent[] {
   return notes.map((n) => ({ ...n }))
@@ -132,4 +133,58 @@ export function cleanPerformanceMidi(
     report.removedTooShort + report.removedTooQuiet + report.removedSoftShort + report.removedOutOfRange +
     report.removedSemitonePairs + report.removedUnplayable + report.trimmedOverlaps > 0
   return { notes, pedal: [], report }
+}
+export interface PlaybackMidiResult {
+  playback: ParsedMidi | null
+  cleaned: CleanedResult | null
+}
+
+function emptyCleanupReport(inputNotes: number, outputNotes: number): CleanupReport {
+  return {
+    inputNotes,
+    outputNotes,
+    removedTooShort: 0,
+    removedTooQuiet: 0,
+    removedSoftShort: 0,
+    removedOutOfRange: 0,
+    removedSemitonePairs: 0,
+    removedUnplayable: 0,
+    trimmedOverlaps: 0,
+    changed: false,
+  }
+}
+
+/**
+ * Build the playback/export performance MIDI from the raw performance.
+ * DuET always receives the raw `performance` itself; only the returned playback copy is cleaned
+ * and/or hand-split. Hand split is independent of the cleanup master switch and defaults to on.
+ */
+export function buildPlaybackMidi(performance: ParsedMidi | null, options: CleanupOptions): PlaybackMidiResult {
+  if (!performance) return { playback: null, cleaned: null }
+  const splitHands = options.splitHands !== false
+  if (!options.enabled && !splitHands) return { playback: performance, cleaned: null }
+
+  const cleanedBase = options.enabled ? cleanPerformanceMidi(performance.notes, options) : null
+  const baseNotes = cleanedBase?.notes ?? cloneNotes(performance.notes)
+  const split = splitHands ? splitHandsTwoWay(performance, baseNotes) : null
+  const playbackNotes = split?.notes ?? baseNotes
+  let duration = performance.duration
+  for (const note of playbackNotes) if (note.end > duration) duration = note.end
+  const playback: ParsedMidi = {
+    ...performance,
+    notes: playbackNotes,
+    pedal: performance.pedal,
+    duration,
+  }
+  if (!cleanedBase && !split) return { playback, cleaned: null }
+  const report = cleanedBase?.report ?? emptyCleanupReport(performance.notes.length, playbackNotes.length)
+  return {
+    playback,
+    cleaned: {
+      notes: playbackNotes,
+      pedal: performance.pedal,
+      report,
+      ...(split ? { handSplit: split.stats } : {}),
+    },
+  }
 }

@@ -19,7 +19,8 @@
     "test:smoke": "node scripts/smoke.mjs",
     "test:e2e": "node scripts/e2e-full.mjs",
     "test:audio": "node scripts/e2e-audio.mjs",
-    "test:midi": "node scripts/e2e-midi-audio.mjs"
+    "test:midi": "node scripts/e2e-midi-audio.mjs",
+    "test:hands": "node scripts/test-hand-split.mjs"
   },
   "dependencies": {
     "@mantine/core": "^9.9.1",
