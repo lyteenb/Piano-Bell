@@ -16,9 +16,9 @@ Piano Bell is a non-commercial open-source project. Original application code in
 
 ### Salamander Grand Piano V3 (piano sample instrument)
 - Instrument: Salamander Grand Piano V3 (Yamaha C5), recorded by **Alexander Holm**, licensed under **CC BY 3.0** (https://creativecommons.org/licenses/by/3.0/). Source: https://archive.org/details/SalamanderGrandPianoV3.
-- OGG packaging: `@audio-samples/piano-velocity1`, `piano-velocity5`, `piano-velocity10`, `piano-velocity15`, `piano-release`, `piano-pedals`, and `piano-harmonics` v1.0.5 (NPM wrappers, MIT).
-- Piano Bell selects 4 velocity layers (`v1 / v5 / v10 / v15`), 30 minor-third roots (A0–C8 / MIDI 21–108), 88 release samples, 4 pedal samples, and the 23-note `harmS` resonance subset.
-- Modifications by Piano Bell: files are renamed with URL-safe note names (`#` → `s`) and indexed by `manifest.json`; at runtime the browser decodes samples to 32 kHz and truncates long piano tones with a smooth fade for memory efficiency. The OGG files themselves are copied unmodified. Hosted pack (not committed to this repository): `ioprlef/Piano-Bell-Salamander-Piano` on Hugging Face; local development uses gitignored `local-models/piano/` prepared by `scripts/models/prepare_salamander_piano.mjs`.
+- OGG packaging: `@audio-samples/piano-velocity1`, `piano-velocity3`, `piano-velocity5`, `piano-velocity7`, `piano-velocity9`, `piano-velocity10`, `piano-velocity11`, `piano-velocity13`, `piano-velocity15`, `piano-velocity16`, `piano-release`, `piano-pedals`, and `piano-harmonics` v1.0.5 (NPM wrappers, MIT).
+- Piano Bell selects 30 minor-third roots (A0–C8 / MIDI 21–108), 88 release samples, 4 pedal samples, and the 23-note `harmS` resonance subset. Fast quality uses 4 velocity layers (`v1 / v5 / v10 / v15`); high quality uses 8 velocity layers (`v1 / v3 / v5 / v7 / v9 / v11 / v13 / v16`); the sample pack stores their 10-layer union.
+- Modifications by Piano Bell: files are renamed with URL-safe note names (`#` → `s`) and indexed by `manifest.json` (v2); at runtime the browser decodes samples to 32 kHz and truncates long piano tones with a smooth fade for memory efficiency. The OGG files themselves are copied unmodified. Hosted pack (not committed to this repository): `ioprlef/Piano-Bell-Salamander-Piano` on Hugging Face; local development uses gitignored `local-models/piano/` prepared by `scripts/models/prepare_salamander_piano.mjs`.
 
 ## Visualizer, score and optional cleanup references
 

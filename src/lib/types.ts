@@ -1,5 +1,7 @@
 export type AppMode = 'input' | 'transcribe' | 'review' | 'score' | 'perform'
 export type AudioSourceMode = 'synth' | 'original'
+export type PianoQuality = 'fast' | 'high'
+export const DEFAULT_PIANO_QUALITY: PianoQuality = 'fast'
 
 export interface MidiNoteEvent {
   id: string
@@ -157,6 +159,7 @@ export interface ProjectRecord {
   updatedAt: number
   sourceKind: 'audio' | 'video' | 'midi'
   audioSource?: AudioSourceMode
+  pianoQuality?: PianoQuality
   sourceName: string
   duration: number
   hasAudio: boolean

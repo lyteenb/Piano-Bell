@@ -1,3 +1,4 @@
+import type { PianoQuality } from '../types'
 import { pianoSampleBank } from './pianoSamples'
 import {
   buildPianoSpans,
@@ -68,6 +69,7 @@ export class SampledPiano {
   private pedalTransitions: PedalTransition[] = []
   private pedalNextIndex = 0
   private volume = 0.8
+  private quality: PianoQuality = 'fast'
   private random = () => Math.random()
 
   constructor(private readonly getContext: () => AudioContext) {}
@@ -189,7 +191,7 @@ export class SampledPiano {
   ): void {
     const pitch = clampPianoPitch(Number(span.note.pitch))
     const root = nearestPianoRoot(pitch)
-    const choice = chooseVelocityLayer(Number(span.note.velocity))
+    const choice = chooseVelocityLayer(Number(span.note.velocity), this.quality)
     const buffer = pianoSampleBank.getSample(pianoVelocitySampleKey(choice.layer, root))
     if (!buffer) return
 
@@ -251,10 +253,11 @@ export class SampledPiano {
     }
   }
 
-  start(song: Parameters<typeof buildPianoSpans>[0], fromTime = 0, volume = 0.8): void {
+  start(song: Parameters<typeof buildPianoSpans>[0], fromTime = 0, volume = 0.8, quality: PianoQuality = 'fast'): void {
     this.stopAll()
     const { ctx, output } = this.ensureOutput()
     this.volume = volume
+    this.quality = quality
     const spans = buildPianoSpans(song)
     this.spans = spans
     this.pedalTransitions = normalizePedal(song)
@@ -272,7 +275,7 @@ export class SampledPiano {
       if (span.end > time) {
         const pitch = clampPianoPitch(Number(span.note.pitch))
         const root = nearestPianoRoot(pitch)
-        const choice = chooseVelocityLayer(Number(span.note.velocity))
+        const choice = chooseVelocityLayer(Number(span.note.velocity), quality)
         const buffer = pianoSampleBank.getSample(pianoVelocitySampleKey(choice.layer, root))
         const rate = 2 ** ((pitch - root) / 12)
         const elapsed = Math.max(0, time - span.start)

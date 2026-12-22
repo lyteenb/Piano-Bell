@@ -12,18 +12,19 @@
 - **DuET 1.3.2 原版可读化**：`readable/`、`codec.py`、`assembly.py` 原样在 Pyodide 中运行，输出 `score.musicxml`、`review.json`、结构统计与可读化 summary。
 - **乐谱**：OSMD 横向单行排版，光标线 / 打字机同步，打印另存 PDF，MusicXML / 试听 MIDI / review.json / 项目包导出。
 - **可选 MIDI 清理（默认关闭）**：采用 piano-midi-cleanup 的保守策略；**DuET 永远读取 Transkun / 导入的原始 MIDI**，清理只生成用于瀑布流和“保存当前演奏 MIDI”的第二份文件。
-- **完整 Trifle 舞台参数体系**：音符、通道路由、键盘布局与灯光、接触线/光带、HDR 式发光、粒子/流线、纯色/渐变/图片/视频背景、曲谱宽度/位置/颜色、Salamander 采样钢琴（4 力度层、离键/踏板/harmS 共鸣、CC64 延音踏板、0.75s 增量调度、64 声部上限；加载中/失败自动回退振荡器合成）、音频偏移、项目恢复、Web MIDI 输出、逐帧视频导出（1080p/1440p/4K · 24/30/60 FPS · H.264/H.265/VP9/AV1 按浏览器编码能力）。
-- **音源切换**：乐谱页与瀑布流共享「MIDI 合成 / 原音频」切换，默认 MIDI 合成，按项目保存；纯 MIDI 项目禁用原音频并提示。
+- **完整 Trifle 舞台参数体系**：音符、通道路由、键盘布局与灯光、接触线/光带、HDR 式发光、粒子/流线、纯色/渐变/图片/视频背景、曲谱宽度/位置/颜色、Salamander 采样钢琴（快速 4 层 / 高质量 8 层、离键/踏板/harmS 共鸣、CC64 延音踏板、0.75s 增量调度、64 声部上限；加载中/失败自动回退振荡器合成）、音频偏移、项目恢复、Web MIDI 输出、逐帧视频导出（1080p/1440p/4K · 24/30/60 FPS · H.264/H.265/VP9/AV1 按浏览器编码能力）。
+- **音源与音质切换**：乐谱页、瀑布流与 MIDI 预览共享「MIDI 合成 / 原音频」及「快速 · 4 层 / 高质量 · 8 层」选项；默认 MIDI 合成 + 快速，按项目保存；纯 MIDI 项目禁用原音频并提示。
 - **本地项目库**：IndexedDB 保存项目与素材，Cache Storage 按 16 MiB HTTP Range 分片缓存模型；中断后只补下缺失分片。
 - **Cloudflare Workers**：TanStack Start + Cloudflare Vite plugin + `cf` 1.2；仅使用 Workers Static Assets / Worker SSR，不用 D1、R2、Queues、Workers AI 或 Containers 保存用户数据。
 
 ## 钢琴音源与音源切换
 
 - MIDI 播放默认使用 **Salamander Grand Piano V3**（Yamaha C5，Alexander Holm，CC BY 3.0）采样钢琴；原有 4 偏分振荡器合成保留为加载中/加载失败时的自动回退。
-- 采样配置：4 个力度层（`v1 / v5 / v10 / v15`，与 `@tonejs/piano` 的 `velocitiesMap[4]` 一致）、30 个根音（MIDI 21–108，小三度间隔）、88 个离键采样、4 个踏板噪声采样、23 个 `harmS` 共鸣采样；层内按 0.5–1.5 增益连续过渡，并带 64 声部上限与 CC64 延音踏板。
-- 按需加载与内存控制：播放前扫描当前 MIDI 用到的力度层、根音、离键与共鸣样本，只下载/解码必需文件；通过独立 `OfflineAudioContext` 重采样到 32 kHz，钢琴长音按音区截到 6–10 秒并在尾部余弦淡出；切换项目时释放不再使用的 `AudioBuffer`。
-- 首次加载在 MIDI 预览弹窗、乐谱和瀑布流显示进度；原始 OGG 响应缓存到 Cache Storage（`piano-bell-piano-samples-v1`），同一会话内复用解码后的 `AudioBuffer`。
-- 乐谱页右侧「声音」与瀑布流「音频同步与 MIDI 输出」面板都有「MIDI 合成 / 原音频」切换，默认 **MIDI 合成**，按项目保存、两页共享；切换时保持当前播放位置与播放/暂停状态。纯 MIDI 项目没有原始音频，原音频选项禁用并提示。
+- 音质档位：**快速**使用 4 个力度层（`v1 / v5 / v10 / v15`，`@tonejs/piano` `velocitiesMap[4]`），**高质量**使用 8 个力度层（`v1 / v3 / v5 / v7 / v9 / v11 / v13 / v16`，`velocitiesMap[8]`）；层内按 0.5–1.5 增益连续过渡，并带 64 声部上限与 CC64 延音踏板。
+- 采样配置：30 个根音（MIDI 21–108，小三度间隔）、88 个离键采样、4 个踏板噪声采样、23 个 `harmS` 共鸣采样；采样包包含两档共用/专用共 10 个力度层（300 个根音文件）。
+- 按需加载与内存控制：播放前扫描当前 MIDI 用到的力度档、根音、离键与共鸣样本，只下载/解码当前音质档所需文件；通过独立 `OfflineAudioContext` 重采样到 32 kHz，钢琴长音按音区截到 6–10 秒并在尾部余弦淡出；切换项目或音质时释放不再使用的 `AudioBuffer`。
+- 首次加载在 MIDI 预览弹窗、乐谱和瀑布流显示进度；原始 OGG 响应缓存到 Cache Storage（`piano-bell-piano-samples-v2`），同一会话内复用解码后的 `AudioBuffer`。
+- 乐谱页右侧「声音」与瀑布流「音频同步与 MIDI 输出」都有「MIDI 合成 / 原音频」和「快速 · 4 层 / 高质量 · 8 层」选项，MIDI 预览弹窗提供同样的「快速 · 4 层 / 高质量 · 8 层」音质选择；默认 **MIDI 合成 + 快速**，按项目保存、跨页共享。切换音源或音质时保持当前播放位置与播放/暂停状态（新音质采样未就绪时先保持当前声音，加载完成后在当前位置切换）。纯 MIDI 项目没有原始音频，原音频选项禁用并提示。
 
 ## 模型托管策略（重要）
 
@@ -34,7 +35,7 @@
 - 默认优先 **hf-mirror.com**，失败自动回退 Hugging Face 官方源：
   - Transkun：`TuesdayCrowd/transkun-onnx`
   - DuET FP32 ONNX 导出包：`ioprlef/Piano-Bell-DuET-ONNX`
-  - Salamander 钢琴采样包：`ioprlef/Piano-Bell-Salamander-Piano`（4 层力度 + release/pedal/harmS，约 20 MB OGG）
+  - Salamander 钢琴采样包：`ioprlef/Piano-Bell-Salamander-Piano`（快速 4 层 + 高质量 8 层共 10 个力度层 + release/pedal/harmS，约 49 MB OGG）
 - DuET 上游没有官方 ONNX；该仓库由 `Wayne42/DuET` 原始权重导出，保持 FP32，详情和验证误差见模型仓库 README / `validation.json`。
 - ORT WASM 运行时与 Pyodide 核心由 jsDelivr 提供；删除 Vite 自动生成的 28.7 MiB ORT WASM 资产，避免超过 Cloudflare 单文件 25 MiB 限制。
 
@@ -58,7 +59,7 @@ local-models/
     validation.json
   piano/
     manifest.json
-    velocity/v1, velocity/v5, velocity/v10, velocity/v15/
+    velocity/v1, v3, v5, v7, v9, v10, v11, v13, v15, v16/
     release/rel1.ogg … rel88.ogg
     pedals/pedalD1.ogg, pedalD2.ogg, pedalU1.ogg, pedalU2.ogg
     harmonics/harmSA0.ogg … (23 个 harmS 根音)
@@ -66,7 +67,7 @@ local-models/
 
 Vite 仅在 `dev` / `preview` 中通过本地中间件提供 `/local-models/*`（支持 HTTP Range 与 `.ogg`）；这些文件不会进入生产构建。若本地目录缺失，Worker / 采样加载器会自动回退 hf-mirror。采样包缺失时钢琴会回退振荡器合成。
 
-生成 Salamander 钢琴本地采样包（从 `@audio-samples` v1.0.5 下载并生成 `manifest.json`，约 20 MB，写入 gitignored 目录）：
+生成 Salamander 钢琴本地采样包（从 `@audio-samples` v1.0.5 下载并生成 v2 `manifest.json`，约 49 MB，写入 gitignored 目录）：
 
 ```powershell
 node scripts/models/prepare_salamander_piano.mjs
@@ -116,7 +117,7 @@ pnpm build
 pnpm test:smoke
 pnpm test:e2e      # 示例 MIDI → DuET → OSMD → 瀑布流 → 纯 MIDI 音源禁用 → 清理开关
 pnpm test:audio    # 自动生成 7 秒 WAV → Transkun → DuET → MIDI合成/原音频切换与原声播放一致性
-pnpm test:midi     # 3144 音符长 MIDI + Salamander 采样加载/回退/CC64/瀑布流性能与失败回退
+pnpm test:midi     # 3144 音符长 MIDI + 快速/高质量采样切换/加载回退/CC64/瀑布流性能
 ```
 
 E2E 使用持久浏览器 profile 与 Cache Storage，不要把测试脚本改回一次性 `chromium.launch()` + `newContext()`：否则每次都会清空缓存并重新下载模型。持久 profile 默认位于 `%TEMP%\piano-bell-e2e-profile`。
@@ -127,8 +128,8 @@ E2E 使用持久浏览器 profile 与 Cache Storage，不要把测试脚本改�
 - 合成 7 秒钢琴 WAV：Transkun 识别 14 个音符，随后 DuET 生成 MusicXML 与 1 个 review 项，总计约 45 秒。
 - 瀑布流：画布 956×940 视口内渲染，共享播放头、OSMD 白字曲谱、键盘灯光、接触线、播放时钟推进正常。
 - 清理开关：默认关闭；开启后只更新播放版本与清理报告，不修改 DuET 输入。
-- Salamander 采样钢琴：本地 4 层采样包 238 个文件 / 20.29 MB；3144 音符长 MIDI 按需只加载 24 个文件，加载中振荡器回退立即出声并在就绪后无缝切到采样；弹窗/瀑布流信号与 CC64 踏板动作验证通过。
-- 音源切换：乐谱与瀑布流默认 MIDI 合成，原音频与合成可在播放中切换且保持播放位置/状态，选择写入项目；纯 MIDI 项目禁用原音频。
+- Salamander 采样钢琴：本地 v2 采样包 418 个文件 / 49.10 MB（快速 4 层 + 高质量 8 层）；3144 音符长 MIDI 在快速档按需只加载匹配层文件，加载中振荡器回退立即出声并在就绪后无缝切到采样；快速/高质量播放中切换、弹窗/瀑布流信号与 CC64 踏板动作验证通过。
+- 音源与音质切换：乐谱与瀑布流默认 MIDI 合成 + 快速 4 层，MIDI 预览默认快速 4 层；原音频/合成（乐谱与瀑布流）、快速/高质量（乐谱、瀑布流与 MIDI 预览）均可在播放中切换并保持播放位置/状态，选择写入项目；纯 MIDI 项目禁用原音频。
 
 ## Cloudflare 部署
 
@@ -190,12 +191,12 @@ scripts/
 - 外部 `.mscz` 乐谱导入未移植；本工具的曲谱来源为 DuET 生成的 MusicXML。Trifle 的视觉、交互、参数、播放、导出与项目能力已按浏览器能力重写。
 - 清理阈值沿用 Transkun / Pianotrans 调参经验，默认关闭；高音幻觉规则未移植，半音双音删除默认关闭。
 - Salamander 采样包需由部署者上传到 Hugging Face；当前仓库不包含采样二进制，若 HF 仓库不可用会自动回退振荡器合成。
-- 采样钢琴只解码当前 MIDI 用到的力度层/根音，但使用全部 4 层与宽音域时，截断到 32 kHz 后仍可能占用约 50–250 MB 解码 PCM。
+- 采样钢琴只解码当前 MIDI 用到的力度层/根音；截断到 32 kHz 后，快速 4 层在宽音域全力度下约占用 50–240 MB 解码 PCM，高质量 8 层最多约翻倍（约 100–480 MB），具体取决于当前 MIDI 的音域与力度分布。
 - 旧版导出的 `_score.mid` 不包含 CC64 踏板事件，需要从更新后的项目重新导出才能带踏板。
 
 ## 授权
 
 - 本项目：AGPL-3.0-only（`LICENSE`）。
 - DuET 权重：CC BY-NC 4.0，仅非商业使用。
-- Salamander Grand Piano V3 采样：Alexander Holm，CC BY 3.0；运行时会重采样到 32 kHz 并截断长尾（OGG 文件本身未修改）。
+- Salamander Grand Piano V3 采样：Alexander Holm，CC BY 3.0；包含快速 4 层与高质量 8 层（共 10 个力度层），运行时会重采样到 32 kHz 并截断长尾（OGG 文件本身未修改）。
 - 详见 `THIRD_PARTY_NOTICES.md`。

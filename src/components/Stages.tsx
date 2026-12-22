@@ -8,7 +8,7 @@ import {
   IconFileUpload, IconHistory, IconInfoCircle, IconPlayerPause,
   IconPlayerPlay, IconPlayerStop, IconRefresh, IconSparkles, IconTrash, IconWaveSine,
 } from '@tabler/icons-react'
-import type { AudioSourceMode, CleanupOptions, DuetArtifacts, EngravingConfig, ParsedMidi, ProjectRecord } from '../lib/types'
+import type { AudioSourceMode, CleanupOptions, DuetArtifacts, EngravingConfig, ParsedMidi, PianoQuality, ProjectRecord } from '../lib/types'
 import type { CleanedResult } from '../lib/types'
 import { canUseOriginalAudio, normalizeAudioSource } from '../lib/store'
 import { AUDIO_PIPELINE_STEPS, resolvePipelineStepState } from '../lib/pipelineSteps'
@@ -271,13 +271,15 @@ export function ReviewStage({ raw, playback, cleaned, cleanup, engraving, duet, 
     </div></div>
   )
 }
-export function ScoreStage({ duet, song, sourceUrl, sourceKind, audioSource, onAudioSourceChange, clipStart = 0, clipEnd = null, projectName, scoreSettings, onScoreSettingsChange, onExportMusicXML, onExportScoreMidi, onExportReview, onExportProject, onOpenPerform, onSaveProject }: {
+export function ScoreStage({ duet, song, sourceUrl, sourceKind, audioSource, onAudioSourceChange, pianoQuality, onPianoQualityChange, clipStart = 0, clipEnd = null, projectName, scoreSettings, onScoreSettingsChange, onExportMusicXML, onExportScoreMidi, onExportReview, onExportProject, onOpenPerform, onSaveProject }: {
   duet: DuetArtifacts | null
   song: ParsedMidi | null
   sourceUrl: string | null
   sourceKind: 'audio' | 'video' | 'midi' | null
   audioSource: AudioSourceMode
   onAudioSourceChange: (next: AudioSourceMode) => void
+  pianoQuality: PianoQuality
+  onPianoQualityChange: (quality: PianoQuality) => void
   clipStart?: number
   clipEnd?: number | null
   projectName: string
@@ -297,6 +299,8 @@ export function ScoreStage({ duet, song, sourceUrl, sourceKind, audioSource, onA
   const playingRef = useRef(false)
   const audioSourceRef = useRef(audioSource)
   audioSourceRef.current = audioSource
+  const pianoQualityRef = useRef(pianoQuality)
+  pianoQualityRef.current = pianoQuality
   const appliedAudioSourceRef = useRef<AudioSourceMode>(audioSource)
   const [playing, setPlaying] = useState(false)
   const [time, setTime] = useState(0)
@@ -306,9 +310,14 @@ export function ScoreStage({ duet, song, sourceUrl, sourceKind, audioSource, onA
   const setPlayingState = (value: boolean) => { playingRef.current = value; setPlaying(value) }
 
   useEffect(() => {
-    const engine = new PlaybackEngine(); engineRef.current = engine
+    const engine = new PlaybackEngine()
+    engine.setPianoQuality(pianoQualityRef.current)
+    engineRef.current = engine
     return () => { cancelAnimationFrame(rafRef.current); engine.dispose(); engineRef.current = null }
   }, [])
+  useEffect(() => {
+    engineRef.current?.setPianoQuality(pianoQuality)
+  }, [pianoQuality])
   useEffect(() => {
     const engine = engineRef.current; if (!engine) return
     if (song) {
@@ -384,7 +393,21 @@ export function ScoreStage({ duet, song, sourceUrl, sourceKind, audioSource, onA
               />
               {!canUseOriginal && <Text size="xs" c="dimmed">纯 MIDI 项目没有原始音频，仅可使用 MIDI 合成。</Text>}
               {canUseOriginal && effectiveAudioSource === 'original' && <Text size="xs" c="dimmed">正在播放项目导入的音频/视频原声。</Text>}
-              {effectiveAudioSource === 'synth' && <PianoSampleStatusLine />}
+              {effectiveAudioSource === 'synth' && (
+                <>
+                  <div className="inspector-slider-head"><span>钢琴音质</span><span className="mono">{pianoQuality === 'high' ? '8 层' : '4 层'}</span></div>
+                  <SegmentedControl
+                    fullWidth size="xs" color="felt" aria-label="钢琴音质"
+                    value={pianoQuality}
+                    onChange={(value) => onPianoQualityChange(value as PianoQuality)}
+                    data={[
+                      { label: '快速 · 4 层', value: 'fast' },
+                      { label: '高质量 · 8 层', value: 'high' },
+                    ]}
+                  />
+                  <PianoSampleStatusLine />
+                </>
+              )}
             </Stack>
           </Paper>
           <Paper radius="md" p="lg" className="review-side-card">

@@ -1,4 +1,4 @@
-import type { MidiNoteEvent, ParsedMidi } from '../types'
+import { DEFAULT_PIANO_QUALITY, type MidiNoteEvent, type ParsedMidi, type PianoQuality } from '../types'
 import { pianoSampleBank } from './pianoSamples'
 import { SampledPiano } from './sampledPiano'
 import { buildPianoSpans, type PianoNoteSpan } from './pianoTimeline'
@@ -201,6 +201,7 @@ export class PlaybackEngine {
   private synth = new SynthPiano(() => this.ensureAudioContext())
   private sampler = new SampledPiano(() => this.ensureAudioContext())
   private activePiano: 'synth' | 'sample' | null = null
+  private pianoQuality: PianoQuality = DEFAULT_PIANO_QUALITY
   private lastDriftCheck = 0
   private playToken = 0
 
@@ -222,14 +223,15 @@ export class PlaybackEngine {
 
   private prepareSamplesForSong(): void {
     if (!this.song || this.usesOriginalAudio()) return
-    void pianoSampleBank.prepareSong(this.song)
+    void pianoSampleBank.prepareSong(this.song, this.pianoQuality)
   }
 
   private startPianoForToken(song: ParsedMidi, token: number): void {
     if (this.usesOriginalAudio()) return
-    if (pianoSampleBank.isReadyFor(song)) {
+    const quality = this.pianoQuality
+    if (pianoSampleBank.isReadyFor(song, quality)) {
       this.synth.stopAll()
-      this.sampler.start(song, this.getTime())
+      this.sampler.start(song, this.getTime(), 0.8, quality)
       this.activePiano = 'sample'
       return
     }
@@ -237,12 +239,46 @@ export class PlaybackEngine {
     this.synth.start(song, this.getTime())
     this.activePiano = 'synth'
     if (pianoSampleBank.getStatus().state === 'error') return
-    void pianoSampleBank.prepareSong(song).then((status) => {
+    void pianoSampleBank.prepareSong(song, quality).then((status) => {
       if (status.state !== 'ready') return
-      if (!this.playing || token !== this.playToken || this.usesOriginalAudio() || this.song !== song || this.activePiano === 'sample') return
+      if (!this.playing || token !== this.playToken || this.pianoQuality !== quality || this.usesOriginalAudio() || this.song !== song || this.activePiano === 'sample') return
       const time = this.getTime()
       this.synth.stopAll()
-      this.sampler.start(song, time)
+      this.sampler.start(song, time, 0.8, quality)
+      this.activePiano = 'sample'
+    })
+  }
+
+  setPianoQuality(quality: PianoQuality): void {
+    if (this.pianoQuality === quality) return
+    this.pianoQuality = quality
+    const song = this.song
+    if (!song) return
+    if (this.usesOriginalAudio()) {
+      pianoSampleBank.retainSong(song, quality)
+      return
+    }
+    if (!this.playing) {
+      void pianoSampleBank.prepareSong(song, quality)
+      return
+    }
+    const token = this.playToken
+    if (pianoSampleBank.isReadyFor(song, quality)) {
+      const time = this.getTime()
+      this.synth.stopAll()
+      this.sampler.stopAll()
+      this.sampler.start(song, time, 0.8, quality)
+      this.activePiano = 'sample'
+      return
+    }
+    // Keep the current piano/synth voice running while the new layer set loads, then switch at the same position.
+    void pianoSampleBank.prepareSong(song, quality).then((status) => {
+      if (status.state !== 'ready') return
+      if (!this.playing || token !== this.playToken || this.song !== song || this.pianoQuality !== quality || this.usesOriginalAudio()) return
+      const time = this.getTime()
+      this.synth.stopAll()
+      this.sampler.stopAll()
+      this.sampler.start(song, time, 0.8, quality)
       this.activePiano = 'sample'
     })
   }
@@ -252,7 +288,7 @@ export class PlaybackEngine {
     this.song = song
     this.duration = Math.max(0, song.duration)
     this.stop()
-    pianoSampleBank.retainSong(song)
+    pianoSampleBank.retainSong(song, this.pianoQuality)
   }
 
   setDuration(seconds: number): void {

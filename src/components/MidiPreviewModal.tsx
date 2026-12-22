@@ -1,10 +1,10 @@
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
-import { ActionIcon, Alert, Badge, Button, Group, Loader, Modal, Stack, Switch, Text } from '@mantine/core'
+import { ActionIcon, Alert, Badge, Button, Group, Loader, Modal, SegmentedControl, Stack, Switch, Text } from '@mantine/core'
 import {
   IconAlertCircle, IconFileMusic, IconPlayerPause, IconPlayerPlay, IconRotateClockwise,
 } from '@tabler/icons-react'
 import { parseMidiFile } from '../lib/midi'
-import { DEFAULT_ENGRAVING_CONFIG, type EngravingConfig, type ParsedMidi } from '../lib/types'
+import { DEFAULT_ENGRAVING_CONFIG, type EngravingConfig, type ParsedMidi, type PianoQuality } from '../lib/types'
 import { PlaybackEngine } from '../lib/visualizer/playback'
 import { DuetOptionsPanel } from './DuetOptionsPanel'
 import { PianoSampleStatusLine } from './PianoSampleStatusLine'
@@ -14,11 +14,14 @@ export interface MidiModalSelection {
   parsed: ParsedMidi
   skipDuet: boolean
   engravingConfig: EngravingConfig
+  pianoQuality: PianoQuality
 }
 
 interface MidiPreviewModalProps {
   opened: boolean
   file: File | null
+  pianoQuality: PianoQuality
+  onPianoQualityChange: (quality: PianoQuality) => void
   onCancel: () => void
   onConfirm: (selection: MidiModalSelection) => void
 }
@@ -41,8 +44,10 @@ function formatBytes(bytes: number): string {
   return `${bytes} B`
 }
 
-export function MidiPreviewModal({ opened, file, onCancel, onConfirm }: MidiPreviewModalProps) {
+export function MidiPreviewModal({ opened, file, pianoQuality, onPianoQualityChange, onCancel, onConfirm }: MidiPreviewModalProps) {
   const engineRef = useRef<PlaybackEngine | null>(null)
+  const pianoQualityRef = useRef(pianoQuality)
+  pianoQualityRef.current = pianoQuality
   const rollRef = useRef<HTMLDivElement>(null)
   const lastFileRef = useRef<File | null>(null)
   const [parsed, setParsed] = useState<ParsedMidi | null>(null)
@@ -74,6 +79,7 @@ export function MidiPreviewModal({ opened, file, onCancel, onConfirm }: MidiPrev
       const midi = parseMidiFile(buffer, file.name)
       if (cancelled) return
       const engine = new PlaybackEngine()
+      engine.setPianoQuality(pianoQualityRef.current)
       engine.setSong(midi)
       engine.setMedia(null, null, 0, false)
       engine.setDuration(midi.duration)
@@ -92,6 +98,11 @@ export function MidiPreviewModal({ opened, file, onCancel, onConfirm }: MidiPrev
       engineRef.current = null
     }
   }, [opened, file])
+
+  useEffect(() => {
+    if (!opened) return
+    engineRef.current?.setPianoQuality(pianoQuality)
+  }, [opened, pianoQuality])
 
   useEffect(() => {
     if (!playing || !opened) return
@@ -159,7 +170,7 @@ export function MidiPreviewModal({ opened, file, onCancel, onConfirm }: MidiPrev
     if (!canConfirm || !parsed) return
     engineRef.current?.pause()
     setPlaying(false)
-    onConfirm({ parsed, skipDuet, engravingConfig })
+    onConfirm({ parsed, skipDuet, engravingConfig, pianoQuality })
   }
 
   const currentPercent = parsed && parsed.duration > 0 ? clamp(currentTime / parsed.duration, 0, 1) * 100 : 0
@@ -219,6 +230,18 @@ export function MidiPreviewModal({ opened, file, onCancel, onConfirm }: MidiPrev
                   </ActionIcon>
                   <Text size="xs" className="mono clip-time-readout">{formatClock(currentTime, true)} / {formatClock(parsed.duration, true)}</Text>
                 </Group>
+              </Group>
+              <Group justify="space-between" align="center" gap="sm" wrap="nowrap">
+                <Text size="xs" c="dimmed">钢琴音质</Text>
+                <SegmentedControl
+                  size="xs" color="felt" aria-label="钢琴音质"
+                  value={pianoQuality}
+                  onChange={(value) => onPianoQualityChange(value as PianoQuality)}
+                  data={[
+                    { label: '快速 · 4 层', value: 'fast' },
+                    { label: '高质量 · 8 层', value: 'high' },
+                  ]}
+                />
               </Group>
               <PianoSampleStatusLine compact />
 

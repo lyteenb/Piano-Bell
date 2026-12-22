@@ -1,9 +1,12 @@
-import type { MidiNoteEvent, ParsedMidi } from '../types'
+import type { MidiNoteEvent, ParsedMidi, PianoQuality } from '../types'
 
 export const PIANO_ROOT_NOTES = Array.from({ length: 30 }, (_, index) => 21 + index * 3) // A0..C8 every minor third
 export const PIANO_HARMONIC_ROOTS = Array.from({ length: 23 }, (_, index) => 21 + index * 3) // A0..D#6 harmS roots
 export const PIANO_RELEASE_NOTES = Array.from({ length: 88 }, (_, index) => 21 + index) // A0..C8 chromatic
-export const PIANO_VELOCITY_LAYERS = [1, 5, 10, 15] as const
+export const PIANO_VELOCITY_LAYER_SETS: Record<PianoQuality, readonly number[]> = {
+  fast: [1, 5, 10, 15],
+  high: [1, 3, 5, 7, 9, 11, 13, 16],
+}
 export const pianoVelocitySampleKey = (layer: number, root: number): string => `v:${layer}:${root}`
 export const pianoReleaseSampleKey = (pitch: number): string => `r:${pitch}`
 export const pianoHarmonicSampleKey = (root: number): string => `h:${root}`
@@ -117,15 +120,17 @@ export function nearestHarmonicRoot(pitch: number): number | null {
 }
 
 /**
- * Same 4-layer velocity mapping used by @tonejs/piano (`velocitiesMap[4] = [1, 5, 10, 15]`):
- * maps MIDI velocity onto the nearest recorded layer with a smooth 0.5–1.5 within-layer gain.
+ * Same layer mapping used by @tonejs/piano:
+ * fast = velocitiesMap[4] = [1, 5, 10, 15], high = velocitiesMap[8] = [1, 3, 5, 7, 9, 11, 13, 16].
+ * MIDI velocity maps onto the nearest recorded layer with a smooth 0.5–1.5 within-layer gain.
  */
-export function chooseVelocityLayer(velocity: number): VelocityLayerChoice {
+export function chooseVelocityLayer(velocity: number, quality: PianoQuality = 'fast'): VelocityLayerChoice {
+  const layers = PIANO_VELOCITY_LAYER_SETS[quality] ?? PIANO_VELOCITY_LAYER_SETS.fast
   const normalized = Math.max(0, Math.min(1, Number.isFinite(velocity) ? velocity / 127 : 80 / 127))
-  const scaled = normalized * 3.99 - 0.5
-  const layerIndex = Math.max(0, Math.min(PIANO_VELOCITY_LAYERS.length - 1, Math.round(scaled)))
+  const scaled = normalized * (layers.length - 0.01) - 0.5
+  const layerIndex = Math.max(0, Math.min(layers.length - 1, Math.round(scaled)))
   const gain = Math.max(0.5, Math.min(1.5, 1 + scaled - layerIndex))
-  return { layerIndex, layer: PIANO_VELOCITY_LAYERS[layerIndex], gain }
+  return { layerIndex, layer: layers[layerIndex], gain }
 }
 
 export function nearestReleaseNote(pitch: number): number {

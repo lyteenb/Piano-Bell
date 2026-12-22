@@ -1,8 +1,8 @@
 import { Store } from '@tanstack/store'
 import {
   DEFAULT_CLEANUP_OPTIONS, DEFAULT_ENGRAVING_CONFIG,
-  type AppMode, type AudioSourceMode, type CleanupOptions, type DuetArtifacts, type EngravingConfig,
-  type ParsedMidi, type ProjectRecord, type TranskunResult,
+  DEFAULT_PIANO_QUALITY, type AppMode, type AudioSourceMode, type CleanupOptions, type DuetArtifacts,
+  type EngravingConfig, type ParsedMidi, type PianoQuality, type ProjectRecord, type TranskunResult,
 } from './types'
 import { cloneSettings, DEFAULT_VISUAL_SETTINGS, type VisualSettings } from './visualizer/settings'
 import type { CleanedResult } from './types'
@@ -26,6 +26,7 @@ export interface StudioState {
   sourceBlob: Blob | null
   sourceKind: 'audio' | 'video' | 'midi' | null
   audioSource: AudioSourceMode
+  pianoQuality: PianoQuality
   sourceName: string
   clipStart: number
   clipEnd: number | null
@@ -57,6 +58,7 @@ export const initialStudioState: StudioState = {
   sourceBlob: null,
   sourceKind: null,
   audioSource: 'synth',
+  pianoQuality: DEFAULT_PIANO_QUALITY,
   sourceName: '',
   clipStart: 0,
   clipEnd: null,
@@ -82,6 +84,10 @@ export function canUseOriginalAudio(sourceKind: StudioState['sourceKind'], sourc
 
 export function normalizeAudioSource(mode: AudioSourceMode | undefined, sourceKind: StudioState['sourceKind'], sourceUrl: string | null): AudioSourceMode {
   return mode === 'original' && canUseOriginalAudio(sourceKind, sourceUrl) ? 'original' : 'synth'
+}
+
+export function normalizePianoQuality(value: unknown): PianoQuality {
+  return value === 'high' ? 'high' : DEFAULT_PIANO_QUALITY
 }
 
 export const studioStore = new Store<StudioState>(initialStudioState)
@@ -115,6 +121,7 @@ export function buildProjectRecord(state: StudioState): ProjectRecord {
     updatedAt: Date.now(),
     sourceKind: state.sourceKind ?? 'midi',
     audioSource: state.audioSource,
+    pianoQuality: state.pianoQuality,
     sourceName: state.sourceName,
     duration: state.playbackMidi?.duration ?? state.performanceMidi?.duration ?? 0,
     hasAudio: !!state.sourceBlob,

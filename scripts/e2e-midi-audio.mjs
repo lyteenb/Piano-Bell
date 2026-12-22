@@ -44,7 +44,12 @@ function writeLongMidi(file) {
   const ticksPerSecond = ppq * 2
   const events = []
   let order = 0
-  const addNote = (pitch, start, duration, velocity = 80) => {
+  // Spread velocities across all 8 @tonejs/piano layers: fast uses 4, high quality uses 8.
+  const velocities = [10, 30, 43, 57, 71, 86, 102, 120]
+  let noteIndex = 0
+  const addNote = (pitch, start, duration) => {
+    const velocity = velocities[noteIndex % velocities.length]
+    noteIndex += 1
     const on = Math.max(0, Math.round(start * ticksPerSecond))
     const off = Math.max(on + 1, Math.round((start + duration) * ticksPerSecond))
     events.push({ tick: on, kind: 1, order: order++, bytes: [0x90, pitch, velocity] })
@@ -173,6 +178,17 @@ async function audioStats(page) {
   return page.evaluate(() => ({ ...window.__pianoBellAudio.stat }))
 }
 
+async function waitForAudioClock(page, timeoutMs = 4000) {
+  const started = Date.now()
+  let last = null
+  while (Date.now() - started < timeoutMs) {
+    last = await page.evaluate(() => window.__pianoBellAudio.measure())
+    if (last && last.state === 'running' && last.time > 0.02) return last
+    await page.waitForTimeout(50)
+  }
+  return last
+}
+
 async function waitForClock(page, selector, target, timeoutMs = 8000) {
   let value = 0
   const started = Date.now()
@@ -197,8 +213,19 @@ async function closeMidiPreview(page) {
   await page.waitForTimeout(150)
 }
 
-async function waitForSampleStatus(page, label, timeout = 15000) {
-  await page.locator(`[aria-label="${label}"]`).first().waitFor({ state: 'visible', timeout })
+async function waitForSampleStatus(page, label, timeout = 15000, text = '') {
+  const selector = `[aria-label="${label}"]`
+  const locator = text ? page.locator(selector, { hasText: text }).first() : page.locator(selector).first()
+  await locator.waitFor({ state: 'visible', timeout })
+}
+
+function requestedVelocityLayers(urls, startIndex = 0) {
+  const layers = new Set()
+  for (const url of urls.slice(startIndex)) {
+    const match = /\/velocity\/v(\d+)\//.exec(url)
+    if (match) layers.add(Number(match[1]))
+  }
+  return [...layers].sort((a, b) => a - b)
 }
 
 writeLongMidi(midiFile)
@@ -212,6 +239,7 @@ const browser = await chromium.launch({
 })
 const page = await browser.newPage({ viewport: { width: 1500, height: 1000 } })
 const errors = []
+const requestedSampleUrls = []
 page.on('pageerror', (error) => errors.push(`pageerror: ${error.message}`))
 page.on('console', (message) => {
   if (message.type() === 'error' && !message.text().includes('onnxruntime')) errors.push(`console: ${message.text()}`)
@@ -219,6 +247,7 @@ page.on('console', (message) => {
 await page.addInitScript(installAudioProbe)
 // Slow local sample delivery slightly so the loading/progress UI and oscillator fallback are observable.
 await page.route('**/local-models/piano/**', async (route) => {
+  requestedSampleUrls.push(route.request().url())
   await new Promise((resolve) => setTimeout(resolve, 180))
   await route.continue()
 })
@@ -229,16 +258,24 @@ const loadingVisible = await page.locator('[aria-label="钢琴采样加载状态
 if (!loadingVisible) throw new Error('Salamander sample loading progress was not shown before playback')
 const loadingText = await page.locator('[aria-label="钢琴采样加载状态"]').first().innerText()
 console.log('sample loading:', loadingText.replace(/\s+/g, ' '))
+if (!loadingText.includes('快速 · 4 层')) throw new Error(`Default quality loading text should mention fast 4 layers: ${loadingText}`)
 const beforePlay = await audioStats(page)
 if (beforePlay.contexts !== 0) throw new Error(`Audio should stay lazy before playback: ${JSON.stringify(beforePlay)}`)
 
 // 1) Playback starts immediately with oscillator fallback, then switches to sampled piano once ready.
 await page.getByRole('button', { name: '播放 MIDI 预览' }).click()
-const duringLoad = await sampleAudio(page, 400, 100)
+const clockStarted = await waitForAudioClock(page)
+if (!clockStarted || !(clockStarted.time > 0.02)) throw new Error(`AudioContext clock did not start: ${JSON.stringify(clockStarted)}`)
+const duringLoad = await sampleAudio(page, 500, 100)
 const duringLoadStats = await audioStats(page)
-console.log('fallback while loading:', { peak: +duringLoad.maxPeak.toFixed(4), oscillators: duringLoadStats.oscillators, samples: duringLoadStats.bufferSources })
+console.log('fallback while loading:', { peak: +duringLoad.maxPeak.toFixed(4), oscillators: duringLoadStats.oscillators, samples: duringLoadStats.bufferSources, state: duringLoad.last?.state, audioTime: duringLoad.last?.time, contexts: duringLoadStats.contexts })
 if (!(duringLoad.maxPeak > 0.001)) throw new Error('Oscillator fallback did not produce audio while samples were loading')
-await waitForSampleStatus(page, '钢琴采样已就绪', 15000)
+await waitForSampleStatus(page, '钢琴采样已就绪', 15000, '4 层')
+const readyText = await page.locator('[aria-label="钢琴采样已就绪"]').first().innerText()
+if (!readyText.includes('4 层')) throw new Error(`Default samples should report 4 layers: ${readyText}`)
+const fastLayers = requestedVelocityLayers(requestedSampleUrls)
+console.log('fast quality velocity layers:', fastLayers)
+if (fastLayers.join(',') !== '1,5,10,15') throw new Error(`Fast quality should only load its 4 layers: ${fastLayers.join(',')}`)
 const readyStats = await audioStats(page)
 if (readyStats.bufferSources < 1) throw new Error('Salamander samples did not start playing after loading')
 const sampleWindow = await sampleAudio(page, 700, 100)
@@ -249,6 +286,56 @@ if (!(sampleWindow.maxPeak > 0.004) || !(sampleWindow.maxRms > 0.001)) throw new
 if (afterSwitchStats.oscillators > 400) throw new Error(`Oscillator fallback scheduled too many nodes: ${afterSwitchStats.oscillators}`)
 if (afterSwitchStats.oscillators - readyStats.oscillators > 100) throw new Error('Oscillators kept being created after sampled piano became ready')
 if (!(modalTime > 0.8)) throw new Error(`MIDI preview clock did not advance: ${modalTime}`)
+
+// 1b) Fast 4 layers -> high quality 8 layers while playing: keep sampled audio running during the load,
+// then swap at the same position and decode the six extra high-quality layers.
+const modalQuality = page.locator('.mantine-Modal-content [role="radiogroup"][aria-label="钢琴音质"]')
+if (!(await modalQuality.isVisible())) throw new Error('MIDI preview modal should expose the piano quality control')
+const beforeQualityStats = await audioStats(page)
+const beforeQualityTime = parseClock(await page.locator('.clip-time-readout').textContent())
+const highPhaseStart = requestedSampleUrls.length
+await modalQuality.getByText('高质量 · 8 层', { exact: true }).click()
+await page.waitForFunction(() => document.querySelector('[aria-label="钢琴采样加载状态"]')?.textContent?.includes('高质量 · 8 层'), null, { timeout: 5000 })
+const highLoadingPeaks = []
+let highReady = false
+let highReadyClock = beforeQualityTime
+const highStart = Date.now()
+while (Date.now() - highStart < 30000) {
+  await page.waitForTimeout(100)
+  const meter = await page.evaluate(() => window.__pianoBellAudio.measure())
+  highLoadingPeaks.push(meter.peak)
+  const readyNode = page.locator('[aria-label="钢琴采样已就绪"]', { hasText: '8 层' }).first()
+  if (await readyNode.count() && await readyNode.isVisible()) {
+    highReady = true
+    highReadyClock = parseClock(await page.locator('.clip-time-readout').textContent())
+    break
+  }
+}
+const highLoadMs = Date.now() - highStart
+const afterHighStats = await audioStats(page)
+const highLoadMaxPeak = highLoadingPeaks.length ? Math.max(...highLoadingPeaks) : 0
+console.log('high quality switch:', {
+  ready: highReady,
+  loadMs: highLoadMs,
+  samples: highLoadingPeaks.length,
+  maxPeak: +highLoadMaxPeak.toFixed(4),
+  bufferSources: afterHighStats.bufferSources - beforeQualityStats.bufferSources,
+  oscillators: afterHighStats.oscillators - beforeQualityStats.oscillators,
+  clockBefore: beforeQualityTime,
+  clockAfter: highReadyClock,
+})
+if (!highReady) throw new Error('High quality 8-layer samples did not become ready within 30s')
+if (!(highReadyClock >= beforeQualityTime + 0.05)) throw new Error(`Playback did not keep advancing while high quality loaded: ${beforeQualityTime} -> ${highReadyClock}`)
+if (afterHighStats.oscillators - beforeQualityStats.oscillators > 0) throw new Error('High quality loading fell back to oscillators instead of keeping sampled audio')
+if (afterHighStats.bufferSources - beforeQualityStats.bufferSources < 2) throw new Error('Sampled piano stopped scheduling voices while high quality layers loaded')
+if (!(highLoadMaxPeak > 0.003)) throw new Error(`Piano went silent while loading high quality layers: ${highLoadMaxPeak}`)
+if (!(await page.getByRole('button', { name: '暂停 MIDI 预览' }).isVisible())) throw new Error('Playback state was not preserved while switching to high quality')
+const highLayers = requestedVelocityLayers(requestedSampleUrls, highPhaseStart)
+console.log('high quality added velocity layers:', highLayers)
+if (highLayers.join(',') !== '3,7,9,11,13,16') throw new Error(`High quality should add exactly the 6 extra layers: ${highLayers.join(',')}`)
+const highSampleWindow = await sampleAudio(page, 700, 100)
+console.log('sampled modal high quality:', { peak: +highSampleWindow.maxPeak.toFixed(4), rms: +highSampleWindow.maxRms.toFixed(4) })
+if (!(highSampleWindow.maxPeak > 0.004) || !(highSampleWindow.maxRms > 0.001)) throw new Error(`High quality sampled piano produced no measurable audio: ${JSON.stringify(highSampleWindow)}`)
 
 // 2) Pause must silence voices; resuming continues on the sampled piano.
 await page.getByRole('button', { name: '暂停 MIDI 预览' }).click()
@@ -325,7 +412,7 @@ if (afterWaterfall.closedContexts < 2) throw new Error('Waterfall AudioContext w
 
 // 5) CC64 sustain on the sampled piano: dry note vs pedal-held note, seek, and pedal-up release.
 await openMidiPreview(page, dryProbeFile)
-await waitForSampleStatus(page, '钢琴采样已就绪')
+await waitForSampleStatus(page, '钢琴采样已就绪', 15000, '8 层')
 const beforeDry = await audioStats(page)
 await page.getByRole('button', { name: '播放 MIDI 预览' }).click()
 const dryTime = await waitForClock(page, '.clip-time-readout', 1.0)
@@ -339,7 +426,7 @@ if (dryTail.maxPeak > 0.003) throw new Error(`Short note kept ringing loudly wit
 await closeMidiPreview(page)
 
 await openMidiPreview(page, pedalProbeFile)
-await waitForSampleStatus(page, '钢琴采样已就绪')
+await waitForSampleStatus(page, '钢琴采样已就绪', 15000, '8 层')
 const beforePedal = await audioStats(page)
 await page.getByRole('button', { name: '播放 MIDI 预览' }).click()
 const pedalHeldTime = await waitForClock(page, '.clip-time-readout', 0.9)

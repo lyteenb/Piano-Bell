@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from 'react'
 import { getPianoSampleSources } from '../modelSource'
-import type { ParsedMidi } from '../types'
+import { DEFAULT_PIANO_QUALITY, type ParsedMidi, type PianoQuality } from '../types'
 import {
   chooseVelocityLayer,
   nearestHarmonicRoot,
@@ -13,7 +13,7 @@ import {
   pianoVelocitySampleKey,
 } from './pianoTimeline'
 
-const PIANO_CACHE_NAME = 'piano-bell-piano-samples-v1'
+const PIANO_CACHE_NAME = 'piano-bell-piano-samples-v2'
 const PIANO_TARGET_SAMPLE_RATE = 32000
 const PIANO_LOAD_CONCURRENCY = 4
 const MANIFEST_FILE = 'manifest.json'
@@ -30,6 +30,7 @@ export interface PianoSampleManifest {
   author?: string
   license?: string
   layers?: number[]
+  qualities?: Record<string, number[]>
   velocity: Record<string, Record<string, PianoSampleFile>>
   release: Record<string, PianoSampleFile>
   pedals: Record<string, PianoSampleFile>
@@ -40,6 +41,7 @@ export type PianoSampleState = 'idle' | 'loading' | 'ready' | 'error'
 
 export interface PianoSampleStatus {
   state: PianoSampleState
+  quality: PianoQuality
   loaded: number
   total: number
   bytesLoaded: number
@@ -66,6 +68,7 @@ interface PlannedSample {
 
 interface PianoSongPlan {
   signature: string
+  quality: PianoQuality
   specs: PlannedSample[]
   keys: string[]
   totalBytes: number
@@ -78,6 +81,7 @@ interface CachedBytes {
 
 const INITIAL_STATUS: PianoSampleStatus = {
   state: 'idle',
+  quality: DEFAULT_PIANO_QUALITY,
   loaded: 0,
   total: 0,
   bytesLoaded: 0,
@@ -92,7 +96,7 @@ const INITIAL_STATUS: PianoSampleStatus = {
 function isPianoManifest(value: unknown): value is PianoSampleManifest {
   if (!value || typeof value !== 'object') return false
   const manifest = value as Partial<PianoSampleManifest>
-  return manifest.format === 'piano-bell-salamander-v1'
+  return typeof manifest.format === 'string' && manifest.format.startsWith('piano-bell-salamander-')
     && !!manifest.velocity && typeof manifest.velocity === 'object'
     && !!manifest.release && typeof manifest.release === 'object'
     && !!manifest.pedals && typeof manifest.pedals === 'object'
@@ -108,7 +112,7 @@ function joinSampleUrl(base: string, file: string): string {
   return `${base}${safePath}`
 }
 
-function buildSongPlan(song: ParsedMidi, manifest: PianoSampleManifest): PianoSongPlan {
+function buildSongPlan(song: ParsedMidi, manifest: PianoSampleManifest, quality: PianoQuality): PianoSongPlan {
   const specs = new Map<string, PlannedSample>()
   const add = (spec: PlannedSample) => { if (!specs.has(spec.key)) specs.set(spec.key, spec) }
 
@@ -118,7 +122,7 @@ function buildSongPlan(song: ParsedMidi, manifest: PianoSampleManifest): PianoSo
     if (!Number.isFinite(pitch)) continue
     const rounded = Math.round(pitch)
     const root = nearestPianoRoot(rounded)
-    const choice = chooseVelocityLayer(Number(note.velocity))
+    const choice = chooseVelocityLayer(Number(note.velocity), quality)
     const layerInfo = manifest.velocity[String(choice.layer)]?.[String(root)]
     if (!layerInfo) throw new Error(`采样清单缺少力度层 v${choice.layer} 的根音 ${root}`)
     add({ key: pianoVelocitySampleKey(choice.layer, root), kind: 'velocity', file: layerInfo.file, bytes: sampleEntryBytes(layerInfo), root, layer: choice.layer })
@@ -146,10 +150,10 @@ function buildSongPlan(song: ParsedMidi, manifest: PianoSampleManifest): PianoSo
 
   const ordered = [...specs.values()]
   const keys = ordered.map((spec) => spec.key)
-  const packId = `${manifest.format}:${manifest.schemaVersion ?? 1}:${manifest.instrument ?? ''}`
+  const packId = `${manifest.format}:${manifest.schemaVersion ?? 1}:${manifest.instrument ?? ''}:${quality}`
   const signature = `${packId}#${[...keys].sort().join('|')}`
   const totalBytes = ordered.reduce((sum, spec) => sum + spec.bytes, 0)
-  return { signature, specs: ordered, keys, totalBytes }
+  return { signature, quality, specs: ordered, keys, totalBytes }
 }
 
 function limitsForSample(spec: PlannedSample): { maxSeconds: number; fadeSeconds: number } {
@@ -201,9 +205,10 @@ export class PianoSampleBank {
   private status: PianoSampleStatus = INITIAL_STATUS
   private generation = 0
   private lastPlanSong: ParsedMidi | null = null
+  private lastPlanQuality: PianoQuality = DEFAULT_PIANO_QUALITY
   private lastPlan: PianoSongPlan | null = null
   private preparePromise: Promise<PianoSampleStatus> | null = null
-  private prepareSongRef: ParsedMidi | null = null
+  private prepareSongRef: { song: ParsedMidi; quality: PianoQuality } | null = null
 
   subscribe = (listener: () => void): (() => void) => {
     this.listeners.add(listener)
@@ -289,10 +294,11 @@ export class PianoSampleBank {
     return promise
   }
 
-  private planForSong(song: ParsedMidi, manifest: PianoSampleManifest): PianoSongPlan {
-    if (this.lastPlanSong === song && this.lastPlan) return this.lastPlan
-    const plan = buildSongPlan(song, manifest)
+  private planForSong(song: ParsedMidi, manifest: PianoSampleManifest, quality: PianoQuality): PianoSongPlan {
+    if (this.lastPlanSong === song && this.lastPlanQuality === quality && this.lastPlan) return this.lastPlan
+    const plan = buildSongPlan(song, manifest, quality)
     this.lastPlanSong = song
+    this.lastPlanQuality = quality
     this.lastPlan = plan
     return plan
   }
@@ -343,21 +349,27 @@ export class PianoSampleBank {
     await Promise.all(workers)
   }
 
-  private async runPrepare(song: ParsedMidi): Promise<PianoSampleStatus> {
+  private async runPrepare(song: ParsedMidi, quality: PianoQuality): Promise<PianoSampleStatus> {
     const generation = ++this.generation
+    let previousKeys: Set<string> | null = null
     try {
       const manifest = await this.getManifest()
       if (generation !== this.generation) return this.status
-      const plan = this.planForSong(song, manifest)
-      this.activeKeys = new Set(plan.keys)
-      this.pruneDecoded()
+      const plan = this.planForSong(song, manifest, quality)
       const alreadyLoaded = plan.specs.filter((spec) => this.decoded.has(spec.key))
       const alreadyBytes = alreadyLoaded.reduce((sum, spec) => sum + spec.bytes, 0)
       if (this.status.state === 'ready' && this.status.signature === plan.signature && alreadyLoaded.length === plan.specs.length) {
+        this.activeKeys = new Set(plan.keys)
+        this.pruneDecoded()
         return this.status
       }
+      // Keep the previously playable layer set decoded while the new one loads, so a live quality switch
+      // never drops the look-ahead voices already being scheduled by the active SampledPiano.
+      previousKeys = new Set(this.activeKeys)
+      this.activeKeys = new Set([...previousKeys, ...plan.keys])
       this.updateStatus({
         state: 'loading',
+        quality: plan.quality,
         loaded: alreadyLoaded.length,
         total: plan.specs.length,
         bytesLoaded: alreadyBytes,
@@ -370,9 +382,11 @@ export class PianoSampleBank {
       if (generation !== this.generation) return this.status
       const missing = plan.specs.filter((spec) => !this.decoded.has(spec.key))
       if (missing.length) throw new Error(`钢琴采样缺少 ${missing.length} 个必需文件`)
+      this.activeKeys = new Set(plan.keys)
       this.pruneDecoded()
       this.updateStatus({
         state: 'ready',
+        quality: plan.quality,
         loaded: plan.specs.length,
         total: plan.specs.length,
         bytesLoaded: plan.totalBytes,
@@ -384,16 +398,20 @@ export class PianoSampleBank {
       return this.status
     } catch (error) {
       if (generation !== this.generation) return this.status
+      if (previousKeys) {
+        this.activeKeys = previousKeys
+        this.pruneDecoded()
+      }
       const message = error instanceof Error ? error.message : String(error)
       this.updateStatus({ state: 'error', error: message })
       return this.status
     }
   }
 
-  prepareSong(song: ParsedMidi): Promise<PianoSampleStatus> {
-    if (this.preparePromise && this.prepareSongRef === song) return this.preparePromise
-    this.prepareSongRef = song
-    const promise = this.runPrepare(song)
+  prepareSong(song: ParsedMidi, quality: PianoQuality = DEFAULT_PIANO_QUALITY): Promise<PianoSampleStatus> {
+    if (this.preparePromise && this.prepareSongRef?.song === song && this.prepareSongRef.quality === quality) return this.preparePromise
+    this.prepareSongRef = { song, quality }
+    const promise = this.runPrepare(song, quality)
     this.preparePromise = promise
     void promise.finally(() => {
       if (this.preparePromise === promise) {
@@ -404,19 +422,20 @@ export class PianoSampleBank {
     return promise
   }
 
-  /** Drop decoded samples that the given project no longer needs, without starting new downloads. */
-  retainSong(song: ParsedMidi): void {
+  /** Drop decoded samples that the given project/quality no longer needs, without starting new downloads. */
+  retainSong(song: ParsedMidi, quality: PianoQuality = DEFAULT_PIANO_QUALITY): void {
     if (!this.manifest) return
     try {
-      const plan = this.planForSong(song, this.manifest)
+      const plan = this.planForSong(song, this.manifest, quality)
       this.activeKeys = new Set(plan.keys)
       this.pruneDecoded()
     } catch { /* invalid manifest/song: keep current cache until the next prepare */ }
   }
-  isReadyFor(song: ParsedMidi): boolean {
+
+  isReadyFor(song: ParsedMidi, quality: PianoQuality = DEFAULT_PIANO_QUALITY): boolean {
     if (this.status.state !== 'ready' || !this.manifest) return false
     try {
-      const plan = this.planForSong(song, this.manifest)
+      const plan = this.planForSong(song, this.manifest, quality)
       return plan.signature === this.status.signature && plan.keys.every((key) => this.decoded.has(key))
     } catch {
       return false
@@ -439,6 +458,7 @@ export class PianoSampleBank {
     this.manifest = null
     this.manifestPromise = null
     this.lastPlanSong = null
+    this.lastPlanQuality = DEFAULT_PIANO_QUALITY
     this.lastPlan = null
     this.preparePromise = null
     this.prepareSongRef = null

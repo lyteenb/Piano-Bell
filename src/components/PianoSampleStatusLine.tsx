@@ -5,6 +5,7 @@ export function PianoSampleStatusLine({ compact = false }: { compact?: boolean }
   const status = usePianoSampleStatus()
   if (status.state === 'idle') return null
   if (status.state === 'loading') {
+    const qualityLabel = status.quality === 'high' ? '高质量 · 8 层' : '快速 · 4 层'
     const percent = status.bytesTotal > 0
       ? Math.min(100, Math.round((status.bytesLoaded / status.bytesTotal) * 100))
       : status.total > 0 ? Math.round((status.loaded / status.total) * 100) : 0
@@ -12,16 +13,17 @@ export function PianoSampleStatusLine({ compact = false }: { compact?: boolean }
       <Stack gap={4} className="piano-sample-status" aria-label="钢琴采样加载状态">
         <Group gap={6} wrap="nowrap">
           <Loader size={12} color="teal" />
-          <Text size="xs" c="dimmed">正在加载 Salamander 采样钢琴 · {percent}%</Text>
+          <Text size="xs" c="dimmed">正在加载 Salamander 采样钢琴（{qualityLabel}）· {percent}%</Text>
         </Group>
         <Progress value={percent} size={4} color="teal" aria-label="钢琴采样加载进度" />
       </Stack>
     )
   }
   if (status.state === 'ready') {
+    const qualityLabel = status.quality === 'high' ? '8 层' : '4 层'
     return (
       <Text size="xs" c="dimmed" className="piano-sample-status" aria-label="钢琴采样已就绪">
-        {compact ? 'Salamander Grand Piano V3 已就绪' : 'MIDI 合成 · Salamander Grand Piano V3 四层力度采样已就绪'}
+        {compact ? `Salamander Grand Piano V3 · ${qualityLabel}已就绪` : `MIDI 合成 · Salamander Grand Piano V3 ${qualityLabel}力度采样已就绪`}
       </Text>
     )
   }

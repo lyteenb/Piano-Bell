@@ -8,7 +8,7 @@ import {
   IconPlayerPause, IconPlayerPlay, IconPlayerStop, IconRotateClockwise, IconMaximize,
   IconEyeOff, IconEye, IconDownload, IconPhoto, IconVideo, IconDeviceFloppy,
 } from '@tabler/icons-react'
-import type { AudioSourceMode, ParsedMidi, SyncMap } from '../lib/types'
+import type { AudioSourceMode, ParsedMidi, PianoQuality, SyncMap } from '../lib/types'
 import { canUseOriginalAudio, normalizeAudioSource } from '../lib/store'
 import {
   cloneSettings, cssColor, DEFAULT_EXPORT_SETTINGS, fromHexInput, toHexInput,
@@ -27,6 +27,8 @@ interface WaterfallStageProps {
   sourceKind: 'audio' | 'video' | 'midi' | null
   audioSource: AudioSourceMode
   onAudioSourceChange: (next: AudioSourceMode) => void
+  pianoQuality: PianoQuality
+  onPianoQualityChange: (quality: PianoQuality) => void
   sourceFile: Blob | null
   sourceName: string
   title: string
@@ -62,7 +64,7 @@ function formatTime(t: number): string {
 }
 
 export function WaterfallStage({
-  song, sourceUrl, sourceKind, audioSource, onAudioSourceChange, sourceFile, sourceName, title, clipStart = 0, clipEnd = null, musicxml, sync,
+  song, sourceUrl, sourceKind, audioSource, onAudioSourceChange, pianoQuality, onPianoQualityChange, sourceFile, sourceName, title, clipStart = 0, clipEnd = null, musicxml, sync,
   settings, onSettingsChange, onSaveMidi,
 }: WaterfallStageProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null)
@@ -80,6 +82,8 @@ export function WaterfallStage({
   const playingRef = useRef(false)
   const audioSourceRef = useRef(audioSource)
   audioSourceRef.current = audioSource
+  const pianoQualityRef = useRef(pianoQuality)
+  pianoQualityRef.current = pianoQuality
   const appliedAudioSourceRef = useRef<AudioSourceMode>(audioSource)
   const [playing, setPlaying] = useState(false)
   const [time, setTime] = useState(0)
@@ -105,9 +109,13 @@ export function WaterfallStage({
 
   useEffect(() => {
     const engine = new PlaybackEngine()
+    engine.setPianoQuality(pianoQualityRef.current)
     engineRef.current = engine
     return () => { cancelAnimationFrame(rafRef.current); engine.dispose(); webMidiRef.current.dispose(); engineRef.current = null }
   }, [])
+  useEffect(() => {
+    engineRef.current?.setPianoQuality(pianoQuality)
+  }, [pianoQuality])
 
   useEffect(() => {
     const engine = engineRef.current
@@ -449,8 +457,22 @@ export function WaterfallStage({
                       ]}
                     />
                     {!canUseOriginal && <Text size="xs" c="dimmed">纯 MIDI 项目没有原音频，仅可使用 MIDI 合成。</Text>}
-                    {effectiveAudioSource === 'synth' && <PianoSampleStatusLine compact />}
                   </div>
+                  {effectiveAudioSource === 'synth' && (
+                    <div className="inspector-field-block">
+                      <div className="inspector-slider-head"><span>钢琴音质</span><span className="mono">{pianoQuality === 'high' ? '8 层' : '4 层'}</span></div>
+                      <SegmentedControl
+                        fullWidth size="xs" color="felt" aria-label="钢琴音质"
+                        value={pianoQuality}
+                        onChange={(value) => onPianoQualityChange(value as PianoQuality)}
+                        data={[
+                          { label: '快速 · 4 层', value: 'fast' },
+                          { label: '高质量 · 8 层', value: 'high' },
+                        ]}
+                      />
+                      <PianoSampleStatusLine compact />
+                    </div>
+                  )}
                   {effectiveAudioSource === 'original' && (
                     <SliderSetting label="音频偏移" value={settings.audio.offsetSeconds} min={-10} max={10} step={0.01} unit="s" onChange={(v) => update((d) => { d.audio.offsetSeconds = v })} />
                   )}

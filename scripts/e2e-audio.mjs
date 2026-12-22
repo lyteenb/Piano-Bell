@@ -176,15 +176,19 @@ const shot = path.join(os.tmpdir(), 'piano-bell-e2e-audio.png'); await page.scre
 
 // 2b) Audio source switching: default sampled MIDI synth, per-project shared selection, and seamless live switching.
 const scoreSoundCard = page.locator('.score-aside .review-side-card', { hasText: '声音' })
-const scoreSource = scoreSoundCard.locator('[role="radiogroup"]')
+const scoreSource = scoreSoundCard.locator('[role="radiogroup"][aria-label="播放音源"]')
+const scoreQuality = scoreSoundCard.locator('[role="radiogroup"][aria-label="钢琴音质"]')
 const scoreInputs = await scoreSource.locator('input').evaluateAll((els) => els.map((el) => ({ value: el.value, checked: el.checked, disabled: el.disabled })))
-console.log('score source default:', scoreInputs)
+const qualityInputs = await scoreQuality.locator('input').evaluateAll((els) => els.map((el) => ({ value: el.value, checked: el.checked, disabled: el.disabled })))
+console.log('score source default:', scoreInputs, 'quality default:', qualityInputs)
 if (!scoreInputs.find((item) => item.value === 'synth')?.checked) throw new Error('Default audio source should be MIDI 合成')
 if (!scoreInputs.find((item) => item.value === 'original' && !item.disabled)) throw new Error('Audio project should allow 原音频')
-await page.locator('[aria-label="钢琴采样已就绪"]').first().waitFor({ state: 'visible', timeout: 20000 })
+if (!qualityInputs.find((item) => item.value === 'fast')?.checked) throw new Error('Default piano quality should be fast 4 layers')
+if (!qualityInputs.find((item) => item.value === 'high' && !item.disabled)) throw new Error('High quality 8 layers should be selectable')
+await page.waitForFunction(() => document.querySelector('[aria-label="钢琴采样已就绪"]')?.textContent?.includes('4 层'), null, { timeout: 20000 })
 await page.evaluate(() => window.__pianoBellAudio.reset())
 await page.locator('.score-transport button').first().click()
-await page.waitForTimeout(700)
+await page.waitForTimeout(500)
 const synthPlay = await page.evaluate(() => ({ stat: { ...window.__pianoBellAudio.stat, probe: undefined }, measure: window.__pianoBellAudio.measure(), audioPaused: document.querySelector('audio.media-proxy')?.paused, clock: document.querySelector('.score-transport .mono')?.textContent }))
 console.log('score synth play:', { bufferSources: synthPlay.stat.bufferSources, peak: +synthPlay.measure.peak.toFixed(4), audioPaused: synthPlay.audioPaused })
 if (!synthPlay.audioPaused) throw new Error('Default MIDI synth mode should not play original audio')
@@ -192,9 +196,25 @@ if (synthPlay.stat.bufferSources < 1) throw new Error('Default MIDI synth mode d
 if (!(synthPlay.measure.peak > 0.002)) throw new Error(`Default MIDI synth mode produced no audio signal: ${JSON.stringify(synthPlay.measure)}`)
 const clockBeforeSwitch = parseClock(synthPlay.clock)
 
+// Switch to high quality 8 layers while playing: keep playing and continue from the same position.
+await scoreQuality.getByText('高质量 · 8 层', { exact: true }).click()
+await page.waitForFunction(() => document.querySelector('[aria-label="钢琴采样已就绪"]')?.textContent?.includes('8 层'), null, { timeout: 20000 })
+await page.waitForTimeout(250)
+const highQualityPlay = await page.evaluate(() => ({
+  stat: { ...window.__pianoBellAudio.stat, probe: undefined },
+  measure: window.__pianoBellAudio.measure(),
+  clock: document.querySelector('.score-transport .mono')?.textContent,
+  playing: !!document.querySelector('.score-transport button[aria-label="暂停乐谱播放"]'),
+}))
+console.log('score high quality switch:', { bufferSources: highQualityPlay.stat.bufferSources, peak: +highQualityPlay.measure.peak.toFixed(4), clock: highQualityPlay.clock, playing: highQualityPlay.playing })
+if (!highQualityPlay.playing) throw new Error('Playing state was not preserved when switching to high quality')
+if (!(parseClock(highQualityPlay.clock) >= clockBeforeSwitch)) throw new Error('Playback position moved backwards when switching quality')
+if (highQualityPlay.stat.bufferSources < 1) throw new Error('High quality mode did not use sampled piano buffers')
+if (!(highQualityPlay.measure.peak > 0.002)) throw new Error(`High quality mode produced no audio signal: ${JSON.stringify(highQualityPlay.measure)}`)
+
 // Switch to 原音频 while playing: the transport must keep playing from the same position.
 await scoreSource.getByText('原音频', { exact: true }).click()
-await page.waitForTimeout(500)
+await page.waitForTimeout(350)
 const originalPlay = await page.evaluate(() => {
   const el = document.querySelector('audio.media-proxy')
   return {
@@ -217,10 +237,11 @@ const audioItem = page.locator('.inspector-accordion .mantine-Accordion-item', {
 const audioPanel = audioItem.locator('.mantine-Accordion-panel')
 if (!(await audioPanel.isVisible())) await audioItem.locator('.mantine-Accordion-control').click()
 await audioPanel.waitFor({ state: 'visible' })
-const waterfallSource = audioItem.locator('[role="radiogroup"]')
+const waterfallSource = audioItem.locator('[role="radiogroup"][aria-label="播放音源"]')
 const waterfallInputs = await waterfallSource.locator('input').evaluateAll((els) => els.map((el) => ({ value: el.value, checked: el.checked, disabled: el.disabled })))
 if (!waterfallInputs.find((item) => item.value === 'original')?.checked) throw new Error('Audio source selection was not shared with 演奏')
 if (await audioPanel.locator('.inspector-slider', { hasText: '音频偏移' }).count() !== 1) throw new Error('音频偏移 should be visible in 原音频 mode')
+if (await audioItem.locator('[role="radiogroup"][aria-label="钢琴音质"]').count() !== 0) throw new Error('钢琴音质 control should be hidden in 原音频 mode')
 await page.locator('.waterfall-transport button').first().click()
 await page.waitForTimeout(600)
 const waterfallOriginal = await page.evaluate(() => {
@@ -234,6 +255,8 @@ await page.evaluate(() => window.__pianoBellAudio.reset())
 const beforeSynthSwitchClock = parseClock(await page.locator('.waterfall-transport .time-label').first().textContent())
 await waterfallSource.getByText('MIDI 合成', { exact: true }).click()
 await page.waitForTimeout(600)
+const waterfallQualityInputs = await audioItem.locator('[role="radiogroup"][aria-label="钢琴音质"] input').evaluateAll((els) => els.map((el) => ({ value: el.value, checked: el.checked, disabled: el.disabled })))
+if (!waterfallQualityInputs.find((item) => item.value === 'high')?.checked) throw new Error('Piano quality selection was not shared with 演奏')
 const waterfallSynth = await page.evaluate(() => ({
   stat: { ...window.__pianoBellAudio.stat, probe: undefined },
   audioPaused: document.querySelector('audio.media-proxy')?.paused,
@@ -257,10 +280,11 @@ const savedSource = await page.evaluate(async () => {
   const db = await new Promise((resolve, reject) => { const r = indexedDB.open('piano-bell-local', 1); r.onsuccess = () => resolve(r.result); r.onerror = () => reject(r.error) })
   const all = await new Promise((resolve, reject) => { const r = db.transaction('projects', 'readonly').objectStore('projects').getAll(); r.onsuccess = () => resolve(r.result); r.onerror = () => reject(r.error) })
   const latest = all.sort((a, b) => b.updatedAt - a.updatedAt)[0]
-  return latest ? { audioSource: latest.audioSource, audioEnabled: latest.visualSettings?.audio?.enabled } : null
+  return latest ? { audioSource: latest.audioSource, audioEnabled: latest.visualSettings?.audio?.enabled, pianoQuality: latest.pianoQuality } : null
 })
 console.log('saved audio source:', savedSource)
 if (savedSource?.audioSource !== 'original' || savedSource?.audioEnabled !== true) throw new Error(`Audio source choice was not persisted: ${JSON.stringify(savedSource)}`)
+if (savedSource?.pianoQuality !== 'high') throw new Error(`Piano quality choice was not persisted: ${JSON.stringify(savedSource)}`)
 // Non-skipped projects keep the DuET readable options visible in Review.
 await page.locator('.floating-mode-tabs button', { hasText: '整理' }).click()
 await page.waitForSelector('.engrave-paper', { timeout: 10000 })

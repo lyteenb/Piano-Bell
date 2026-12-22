@@ -1,14 +1,13 @@
 import fs from 'node:fs'
-import os from 'node:os'
 import path from 'node:path'
 import { gunzipSync } from 'node:zlib'
 
 const VERSION = '1.0.5'
+const FAST_LAYERS = [1, 5, 10, 15]
+const HIGH_LAYERS = [1, 3, 5, 7, 9, 11, 13, 16]
+const VELOCITY_LAYERS = [...new Set([...FAST_LAYERS, ...HIGH_LAYERS])].sort((a, b) => a - b)
 const PACKAGES = [
-  { name: 'piano-velocity1', layer: 1 },
-  { name: 'piano-velocity5', layer: 5 },
-  { name: 'piano-velocity10', layer: 10 },
-  { name: 'piano-velocity15', layer: 15 },
+  ...VELOCITY_LAYERS.map((layer) => ({ name: `piano-velocity${layer}`, layer })),
   { name: 'piano-release' },
   { name: 'piano-pedals' },
   { name: 'piano-harmonics' },
@@ -98,13 +97,14 @@ This directory is a preprocessed OGG sample pack for Piano Bell's browser-side M
 - Instrument: Salamander Grand Piano V3 (Yamaha C5), recorded by Alexander Holm
 - Sample license: CC BY 3.0 — https://creativecommons.org/licenses/by/3.0/
 - Sample source: https://archive.org/details/SalamanderGrandPianoV3
-- NPM OGG packaging: @audio-samples/piano-velocity{1,5,10,15}, piano-release, piano-pedals, piano-harmonics ${VERSION} (MIT wrapper)
-- Selected layers: v1, v5, v10, v15 (4 velocity layers)
+- NPM OGG packaging: @audio-samples/piano-velocity{${VELOCITY_LAYERS.join(',')}}, piano-release, piano-pedals, piano-harmonics ${VERSION} (MIT wrapper)
+- Fast quality: 4 velocity layers (v${FAST_LAYERS.join(', v')}), matching @tonejs/piano velocitiesMap[4]
+- High quality: 8 velocity layers (v${HIGH_LAYERS.join(', v')}), matching @tonejs/piano velocitiesMap[8]
 - Root notes: A0..C8 at minor thirds (MIDI 21..108, 30 roots)
 - Release: rel1..rel88 (MIDI 21..108)
 - Pedal: pedalD1/2, pedalU1/2
 - Harmonics: harmS subset (MIDI 21..87, 23 roots)
-- Modifications for Piano Bell: the OGG files are copied unmodified; the browser runtime decodes at 32 kHz, truncates long piano tones with a smooth fade (about 6–10 s depending on register), and plays layers/roots on demand. Manifest format: ${manifest.format}.
+- Modifications for Piano Bell: the OGG files are copied unmodified; the browser runtime decodes at 32 kHz, truncates long piano tones with a smooth fade (about 6–10 s depending on register), and plays only the layers/roots used by the current MIDI. Manifest format: ${manifest.format}.
 
 Upload this directory to Hugging Face as \`ioprlef/Piano-Bell-Salamander-Piano\` (or change the piano sample source in Piano Bell settings).
 `
@@ -118,16 +118,14 @@ License text: https://creativecommons.org/licenses/by/3.0/
 Source: https://archive.org/details/SalamanderGrandPianoV3
 
 The OGG Vorbis files in this pack come from the @audio-samples NPM packages:
-- @audio-samples/piano-velocity1@${VERSION}
-- @audio-samples/piano-velocity5@${VERSION}
-- @audio-samples/piano-velocity10@${VERSION}
-- @audio-samples/piano-velocity15@${VERSION}
+${VELOCITY_LAYERS.map((layer) => `- @audio-samples/piano-velocity${layer}@${VERSION}`).join('\n')}
 - @audio-samples/piano-release@${VERSION}
 - @audio-samples/piano-pedals@${VERSION}
 - @audio-samples/piano-harmonics@${VERSION}
 
 Modifications by Piano Bell:
-- Selected 4 velocity layers (v1, v5, v10, v15), 30 minor-third roots, 88 release samples, 4 pedal samples and 23 harmS resonance samples.
+- Fast mode uses 4 velocity layers (v${FAST_LAYERS.join(', v')}); high quality mode uses 8 velocity layers (v${HIGH_LAYERS.join(', v')}).
+- Selected 30 minor-third roots, 88 release samples, 4 pedal samples and 23 harmS resonance samples.
 - Renamed sharp-note files to URL-safe names (# -> s) and added manifest.json.
 - The runtime resamples decoded audio to 32 kHz and truncates long tones with a smooth fade for memory efficiency.
 - The OGG files themselves are not re-encoded or otherwise modified.
@@ -143,7 +141,7 @@ async function main() {
   for (const pkg of PACKAGES) packages.set(pkg.name, await downloadPackage(pkg, cacheDir))
 
   const velocity = {}
-  for (const layer of [1, 5, 10, 15]) {
+  for (const layer of VELOCITY_LAYERS) {
     const audio = packages.get(`piano-velocity${layer}`)
     velocity[layer] = {}
     for (const root of ROOTS) {
@@ -185,18 +183,19 @@ async function main() {
   }
 
   const manifest = {
-    format: 'piano-bell-salamander-v1',
-    schemaVersion: 1,
+    format: 'piano-bell-salamander-v2',
+    schemaVersion: 2,
     instrument: 'Salamander Grand Piano V3',
-    description: 'Yamaha C5 sampled by Alexander Holm; 4 velocity layers, 30 minor-third roots, release/pedal/harmS samples.',
+    description: 'Yamaha C5 sampled by Alexander Holm; 4-layer fast and 8-layer high quality sets, 30 minor-third roots, release/pedal/harmS samples.',
     author: 'Alexander Holm',
     license: 'CC BY 3.0',
     licenseUrl: 'https://creativecommons.org/licenses/by/3.0/',
     source: 'https://archive.org/details/SalamanderGrandPianoV3',
-    packageSource: `https://www.npmjs.com/package/@audio-samples/piano-velocity1`,
+    packageSource: 'https://www.npmjs.com/package/@audio-samples/piano-velocity1',
     packageVersion: VERSION,
     modifications: 'OGG files are copied unmodified. Runtime decodes at 32 kHz and truncates long tones with a smooth fade. Sharp note filenames use s instead of #.',
-    layers: [1, 5, 10, 15],
+    qualities: { fast: FAST_LAYERS, high: HIGH_LAYERS },
+    layers: VELOCITY_LAYERS,
     roots: ROOTS,
     harmonicsRoots: HARMONIC_ROOTS,
     velocity,
@@ -212,8 +211,8 @@ async function main() {
   const files = fs.readdirSync(outDir, { recursive: true }).filter((name) => fs.statSync(path.join(outDir, name)).isFile())
   const totalBytes = files.reduce((sum, name) => sum + fs.statSync(path.join(outDir, name)).size, 0)
   console.log(`Prepared ${files.length} files (${(totalBytes / 1024 / 1024).toFixed(2)} MB) in ${outDir}`)
-  console.log(`Velocity samples: ${4 * ROOTS.length}, release: ${RELEASE_NOTES.length}, pedals: 4, harmS: ${HARMONIC_ROOTS.length}`)
-  console.log(`Glyph sizes: A0v1=${velocity[1][21].bytes}, C4v10=${velocity[10][60].bytes}, C8v15=${velocity[15][108].bytes}`)
+  console.log(`Velocity samples: ${VELOCITY_LAYERS.length * ROOTS.length} (${VELOCITY_LAYERS.length} layers; fast=${FAST_LAYERS.join('/')}, high=${HIGH_LAYERS.join('/')}), release: ${RELEASE_NOTES.length}, pedals: 4, harmS: ${HARMONIC_ROOTS.length}`)
+  console.log(`Glyph sizes: A0v1=${velocity[1][21].bytes}, C4v10=${velocity[10][60].bytes}, C8v16=${velocity[16][108].bytes}`)
 }
 
 main().catch((error) => {
