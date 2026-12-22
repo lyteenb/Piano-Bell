@@ -98,10 +98,21 @@ export function MediaClipModal({ opened, file, url, kind, onCancel, onDismiss, o
     setSkipDuet(false)
     setEngravingConfig({ ...DEFAULT_ENGRAVING_CONFIG })
     setPlaybackError(null)
-    ensureAudioPrepTask(file)
     const cached = peekAudioPrepSnapshot(file)
     if (cached?.status === 'ready' && cached.duration > 0) applyDuration(cached.duration)
+    // Let the native media preview paint before starting the off-main-thread spectrum extraction.
+    let frameA = 0
+    let frameB = 0
+    let prepTimer = 0
+    frameA = requestAnimationFrame(() => {
+      frameB = requestAnimationFrame(() => {
+        prepTimer = window.setTimeout(() => ensureAudioPrepTask(file), 0)
+      })
+    })
     return () => {
+      cancelAnimationFrame(frameA)
+      cancelAnimationFrame(frameB)
+      window.clearTimeout(prepTimer)
       mediaRef.current?.pause()
     }
   }, [opened, file, url])

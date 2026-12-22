@@ -36,10 +36,24 @@ interface AudioPrepTask extends AudioPrepHandle {
   controller: AbortController
   snapshot: AudioPrepSnapshot
   listeners: Set<() => void>
+  workerJobId: string | null
+}
+
+interface WorkerAudioPrepResult extends MonoAudio {
+  peaks: number[]
+}
+
+interface AudioPrepWorkerJob {
+  resolve: (result: WorkerAudioPrepResult) => void
+  reject: (error: Error) => void
+  onProgress: (progress: number, message: string) => void
 }
 
 const tasks = new Map<string, AudioPrepTask>()
 const debugStats = { created: 0, aborted: 0, completed: 0 }
+let audioPrepWorker: Worker | null = null
+const audioPrepWorkerJobs = new Map<string, AudioPrepWorkerJob>()
+let audioPrepJobSequence = 0
 
 function abortError(signal?: AbortSignal): Error {
   if (signal?.reason instanceof Error) return signal.reason
@@ -81,6 +95,7 @@ function publishDebugState(): void {
   if (typeof window === 'undefined' || !import.meta.env.DEV) return
   ;(window as any).__pianoBellAudioPrep = {
     ...debugStats,
+    worker: Boolean(audioPrepWorker),
     cache: [...tasks.values()].map((task) => ({
       key: task.key,
       status: task.snapshot.status,
@@ -95,6 +110,102 @@ function publishTask(task: AudioPrepTask, patch: Partial<AudioPrepSnapshot>): vo
   for (const listener of [...task.listeners]) listener()
   notifyStore()
   publishDebugState()
+}
+
+function publishProgress(task: AudioPrepTask, raw: number, message: string): void {
+  if (task.controller.signal.aborted || tasks.get(task.key) !== task) return
+  const rawProgress = Number.isFinite(raw) ? Math.max(0, Math.min(1, raw)) : 0
+  publishTask(task, {
+    status: 'running',
+    rawProgress,
+    progress: Math.min(0.99, rawProgress / AUDIO_PREP_DONE_RAW_PROGRESS),
+    step: audioPrepStepForProgress(rawProgress, message),
+    error: null,
+  })
+}
+
+function failAudioPrepWorker(error: Error): void {
+  for (const job of audioPrepWorkerJobs.values()) job.reject(error)
+  audioPrepWorkerJobs.clear()
+}
+
+function ensureAudioPrepWorker(): Worker {
+  if (audioPrepWorker) return audioPrepWorker
+  const worker = new Worker(new URL('../workers/audioPrep.worker.ts', import.meta.url), { type: 'module' })
+  worker.onmessage = (event: MessageEvent) => {
+    const data = event.data as {
+      type?: string
+      id?: string
+      progress?: number
+      message?: string
+      result?: WorkerAudioPrepResult
+      error?: string
+    }
+    if (!data || typeof data.id !== 'string') return
+    const job = audioPrepWorkerJobs.get(data.id)
+    if (!job) return
+    if (data.type === 'progress') {
+      job.onProgress(Number.isFinite(data.progress) ? Number(data.progress) : 0, String(data.message ?? ''))
+      return
+    }
+    audioPrepWorkerJobs.delete(data.id)
+    if (data.type === 'done' && data.result) job.resolve(data.result)
+    else job.reject(new Error(data.error || '音频预处理失败'))
+  }
+  worker.onerror = (event) => {
+    failAudioPrepWorker(new Error(event.message || '音频预处理 Worker 运行失败'))
+    worker.terminate()
+    if (audioPrepWorker === worker) audioPrepWorker = null
+  }
+  audioPrepWorker = worker
+  return worker
+}
+
+async function runAudioPrepOnMainThread(task: AudioPrepTask): Promise<WorkerAudioPrepResult> {
+  const mono = await extractMonoAudio(task.file, 44100, (raw, message) => publishProgress(task, raw, message), task.controller.signal)
+  return { ...mono, peaks: computePcmPeaks(mono.pcm, AUDIO_PREP_PEAK_BUCKETS) }
+}
+
+function runAudioPrepInWorker(task: AudioPrepTask): Promise<WorkerAudioPrepResult> {
+  let worker: Worker
+  try {
+    worker = ensureAudioPrepWorker()
+  } catch {
+    return runAudioPrepOnMainThread(task)
+  }
+  const jobId = `${task.key}#${++audioPrepJobSequence}`
+  task.workerJobId = jobId
+  return new Promise<WorkerAudioPrepResult>((resolve, reject) => {
+    audioPrepWorkerJobs.set(jobId, {
+      resolve: (result) => {
+        task.workerJobId = null
+        resolve(result)
+      },
+      reject: (error) => {
+        task.workerJobId = null
+        reject(error)
+      },
+      onProgress: (progress, message) => publishProgress(task, progress, message),
+    })
+    try {
+      worker.postMessage({
+        type: 'start',
+        id: jobId,
+        file: task.file,
+        targetSampleRate: 44100,
+        peakBuckets: AUDIO_PREP_PEAK_BUCKETS,
+      })
+    } catch (error) {
+      audioPrepWorkerJobs.delete(jobId)
+      task.workerJobId = null
+      reject(error instanceof Error ? error : new Error(String(error)))
+    }
+  })
+}
+
+function extractTaskAudio(task: AudioPrepTask): Promise<WorkerAudioPrepResult> {
+  if (typeof Worker === 'undefined') return runAudioPrepOnMainThread(task)
+  return runAudioPrepInWorker(task)
 }
 
 function pruneAudioPrepCache(protectedKey: string): void {
@@ -126,21 +237,11 @@ async function waitForDevPrepGate(signal: AbortSignal): Promise<void> {
 }
 
 function runAudioPrepTask(task: AudioPrepTask): Promise<MonoAudio> {
-  const promise = extractMonoAudio(task.file, 44100, (raw, message) => {
-    if (task.controller.signal.aborted || tasks.get(task.key) !== task) return
-    const rawProgress = Number.isFinite(raw) ? Math.max(0, Math.min(1, raw)) : 0
-    publishTask(task, {
-      status: 'running',
-      rawProgress,
-      progress: Math.min(0.99, rawProgress / AUDIO_PREP_DONE_RAW_PROGRESS),
-      step: audioPrepStepForProgress(rawProgress, message),
-      error: null,
-    })
-  }, task.controller.signal).then(async (mono) => {
+  const promise = extractTaskAudio(task).then(async (result) => {
     // Test-only gate used by e2e-audio to deterministically exercise submit-while-processing and cancel cleanup.
     await waitForDevPrepGate(task.controller.signal)
     if (tasks.get(task.key) !== task || task.controller.signal.aborted) throw abortError(task.controller.signal)
-    const peaks = computePcmPeaks(mono.pcm, AUDIO_PREP_PEAK_BUCKETS)
+    const { peaks, ...mono } = result
     debugStats.completed += 1
     publishTask(task, {
       status: 'ready',
@@ -183,6 +284,7 @@ function createAudioPrepTask(file: File): AudioPrepTask {
     file,
     controller,
     listeners,
+    workerJobId: null,
     snapshot: {
       key,
       status: 'running',
@@ -248,7 +350,17 @@ export function cancelAudioPrepTask(fileOrKey: File | string): void {
   const task = tasks.get(key)
   if (!task || task.snapshot.submitted) return
   tasks.delete(key)
+  const workerJobId = task.workerJobId
+  task.workerJobId = null
   task.controller.abort()
+  if (workerJobId) {
+    audioPrepWorker?.postMessage({ type: 'cancel', id: workerJobId })
+    const job = audioPrepWorkerJobs.get(workerJobId)
+    if (job) {
+      audioPrepWorkerJobs.delete(workerJobId)
+      job.reject(abortError(task.controller.signal))
+    }
+  }
   debugStats.aborted += 1
   for (const listener of [...task.listeners]) listener()
   notifyStore()

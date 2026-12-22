@@ -304,7 +304,6 @@ export function PianoBellApp({ routeMode }: { routeMode?: AppMode }) {
     const pending: PendingMedia = { file, kind, url: URL.createObjectURL(file) }
     pendingMediaRef.current = pending
     setPendingMedia(pending)
-    ensureAudioPrepTask(file)
   }
 
   const cancelMediaPreview = () => {
