@@ -241,13 +241,13 @@ export class PianoSampleBank {
     return this.decodeContext
   }
 
-  private async fetchCachedBytes(file: string, contentType: string): Promise<CachedBytes> {
+  private async fetchCachedBytes(file: string, contentType: string, preferNetwork = false): Promise<CachedBytes> {
     const sources = getPianoSampleSources()
     const primaryUrl = joinSampleUrl(sources.primary, file)
     const fallbackUrl = joinSampleUrl(sources.fallback, file)
     const cache = await this.openCache()
     const cacheKey = typeof location !== 'undefined' ? new URL(primaryUrl, location.href).href : primaryUrl
-    if (cache) {
+    if (cache && !preferNetwork) {
       const cached = await cache.match(cacheKey).catch(() => null)
       if (cached) return { bytes: await cached.arrayBuffer(), fromCache: true }
     }
@@ -256,7 +256,7 @@ export class PianoSampleBank {
     const candidates = primaryUrl === fallbackUrl ? [primaryUrl] : [primaryUrl, fallbackUrl]
     for (const candidate of candidates) {
       try {
-        const response = await fetch(candidate, { mode: 'cors' })
+        const response = await fetch(candidate, preferNetwork ? { mode: 'cors', cache: 'no-store' } : { mode: 'cors' })
         if (!response.ok) throw new Error(`HTTP ${response.status}`)
         const bytes = await response.arrayBuffer()
         if (cache) {
@@ -271,11 +271,17 @@ export class PianoSampleBank {
         lastError = error
       }
     }
+    if (cache && preferNetwork) {
+      const cached = await cache.match(cacheKey).catch(() => null)
+      if (cached) return { bytes: await cached.arrayBuffer(), fromCache: true }
+    }
     throw new Error(`钢琴采样加载失败（${file}）：${lastError instanceof Error ? lastError.message : String(lastError)}`)
   }
 
   private async loadManifest(): Promise<PianoSampleManifest> {
-    const cached = await this.fetchCachedBytes(MANIFEST_FILE, 'application/json')
+    // Manifests are versioned with the pack and tiny: always revalidate so an old cached v1 manifest
+    // cannot permanently hide new layers after an upgrade. Cached bytes are only an offline fallback.
+    const cached = await this.fetchCachedBytes(MANIFEST_FILE, 'application/json', true)
     const parsed = JSON.parse(new TextDecoder().decode(cached.bytes)) as unknown
     if (!isPianoManifest(parsed)) throw new Error('钢琴采样 manifest.json 格式无效')
     this.manifest = parsed
@@ -292,6 +298,12 @@ export class PianoSampleBank {
       () => { if (this.manifestPromise === promise) this.manifestPromise = null },
     )
     return promise
+  }
+
+  private reloadManifest(): Promise<PianoSampleManifest> {
+    this.manifest = null
+    this.manifestPromise = null
+    return this.getManifest()
   }
 
   private planForSong(song: ParsedMidi, manifest: PianoSampleManifest, quality: PianoQuality): PianoSongPlan {
@@ -355,7 +367,15 @@ export class PianoSampleBank {
     try {
       const manifest = await this.getManifest()
       if (generation !== this.generation) return this.status
-      const plan = this.planForSong(song, manifest, quality)
+      let plan: PianoSongPlan
+      try {
+        plan = this.planForSong(song, manifest, quality)
+      } catch {
+        // A long-lived page may still hold a pre-upgrade manifest; re-fetch it once before failing.
+        const refreshed = await this.reloadManifest()
+        if (generation !== this.generation) return this.status
+        plan = this.planForSong(song, refreshed, quality)
+      }
       const alreadyLoaded = plan.specs.filter((spec) => this.decoded.has(spec.key))
       const alreadyBytes = alreadyLoaded.reduce((sum, spec) => sum + spec.bytes, 0)
       if (this.status.state === 'ready' && this.status.signature === plan.signature && alreadyLoaded.length === plan.specs.length) {

@@ -480,5 +480,48 @@ if (fallbackStats.bufferSources !== 0) throw new Error('Sample buffers were crea
 if (fallbackErrors.length) throw new Error(fallbackErrors.slice(0, 8).join('\n'))
 await fallbackContext.close()
 
-console.log('Salamander sampled piano + long MIDI + CC64 + fallback regression: ok')
+// 7) A stale cached v1 manifest (e.g. left in Cache Storage after an upgrade) must self-heal:
+// the manifest is fetched network-first and replaces the cached copy, so high quality still loads.
+const staleContext = await browser.newContext({ viewport: { width: 1500, height: 1000 } })
+const stalePage = await staleContext.newPage()
+const staleErrors = []
+stalePage.on('pageerror', (error) => staleErrors.push(`pageerror: ${error.message}`))
+stalePage.on('console', (message) => {
+  if (message.type() === 'error' && !message.text().includes('onnxruntime')) staleErrors.push(`console: ${message.text()}`)
+})
+await stalePage.addInitScript(installAudioProbe)
+await stalePage.goto(url, { waitUntil: 'domcontentloaded', timeout: 60000 })
+await stalePage.evaluate(async () => {
+  const cache = await caches.open('piano-bell-piano-samples-v2')
+  const staleManifest = {
+    format: 'piano-bell-salamander-v1',
+    schemaVersion: 1,
+    instrument: 'Salamander Grand Piano V3',
+    velocity: { 1: { 60: { file: 'velocity/v1/C4.ogg', bytes: 1 } } },
+    release: {}, pedals: {}, harmonics: {},
+  }
+  await cache.put(new URL('/local-models/piano/manifest.json', location.href).href, new Response(JSON.stringify(staleManifest), { headers: { 'Content-Type': 'application/json' } }))
+})
+await stalePage.reload({ waitUntil: 'networkidle', timeout: 60000 })
+await openMidiPreview(stalePage, dryProbeFile)
+await waitForSampleStatus(stalePage, '钢琴采样已就绪', 15000, '4 层')
+const staleQuality = stalePage.locator('.mantine-Modal-content [role="radiogroup"][aria-label="钢琴音质"]')
+await staleQuality.getByText('高质量 · 8 层', { exact: true }).click()
+await waitForSampleStatus(stalePage, '钢琴采样已就绪', 15000, '8 层')
+const cachedManifest = await stalePage.evaluate(async () => {
+  const cache = await caches.open('piano-bell-piano-samples-v2')
+  const res = await cache.match(new URL('/local-models/piano/manifest.json', location.href).href)
+  return res ? await res.json() : null
+})
+const staleErrorCount = await stalePage.locator('[aria-label="钢琴采样加载失败"]').count()
+console.log('stale manifest recovery:', { cachedFormat: cachedManifest?.format, errorCount: staleErrorCount })
+if (cachedManifest?.format !== 'piano-bell-salamander-v2') throw new Error(`Stale cached manifest was not replaced: ${cachedManifest?.format}`)
+if (staleErrorCount !== 0) throw new Error('Stale manifest unexpectedly surfaced a loading failure')
+await stalePage.getByRole('button', { name: '播放 MIDI 预览' }).click()
+const staleAudio = await sampleAudio(stalePage, 900, 100)
+if (!(staleAudio.maxPeak > 0.002)) throw new Error(`High quality after stale manifest recovery produced no audio: ${staleAudio.maxPeak}`)
+if (staleErrors.length) throw new Error(staleErrors.slice(0, 8).join('\n'))
+await staleContext.close()
+
+console.log('Salamander sampled piano + long MIDI + CC64 + fallback + stale manifest recovery: ok')
 await browser.close()

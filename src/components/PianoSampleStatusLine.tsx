@@ -1,4 +1,4 @@
-import { Group, Loader, Progress, Stack, Text, Tooltip } from '@mantine/core'
+import { Group, Loader, Progress, Stack, Text } from '@mantine/core'
 import { usePianoSampleStatus } from '../lib/visualizer/pianoSamples'
 
 export function PianoSampleStatusLine({ compact = false }: { compact?: boolean }) {
@@ -28,10 +28,9 @@ export function PianoSampleStatusLine({ compact = false }: { compact?: boolean }
     )
   }
   return (
-    <Tooltip label={status.error || '采样钢琴加载失败'} multiline maw={360} disabled={!status.error}>
-      <Text size="xs" c="orange" className="piano-sample-status" aria-label="钢琴采样加载失败">
-        采样钢琴加载失败，已回退内置合成
-      </Text>
-    </Tooltip>
+    <Stack gap={2} className="piano-sample-status" aria-label="钢琴采样加载失败">
+      <Text size="xs" c="orange">采样钢琴加载失败，已回退内置合成</Text>
+      {status.error && <Text size="xs" c="dimmed" className="piano-sample-error">{status.error}</Text>}
+    </Stack>
   )
 }

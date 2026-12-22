@@ -62,9 +62,15 @@ export function withTrailingSlash(base: string): string {
 
 export function getPianoSampleSources(): { primary: string; fallback: string } {
   const sources = getModelSources()
+  const primaryIsLocal = sources.pianoBase.startsWith('/')
+  const localMode = Boolean(import.meta.env.DEV || import.meta.env.VITE_LOCAL_MODELS === '1')
+  // In local dev, a stale saved remote URL should still be able to fall back to local-models/piano/.
+  const fallback = primaryIsLocal
+    ? DEFAULT_MODEL_SOURCES.pianoBase
+    : localMode ? LOCAL_MODEL_SOURCES.pianoBase : FALLBACK_MODEL_SOURCES.pianoBase
   return {
     primary: withTrailingSlash(sources.pianoBase),
-    fallback: withTrailingSlash(isLocalModelSource(sources) ? DEFAULT_MODEL_SOURCES.pianoBase : FALLBACK_MODEL_SOURCES.pianoBase),
+    fallback: withTrailingSlash(fallback),
   }
 }
 
