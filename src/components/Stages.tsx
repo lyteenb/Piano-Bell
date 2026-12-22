@@ -8,11 +8,13 @@ import {
   IconFileUpload, IconHistory, IconInfoCircle, IconPlayerPause,
   IconPlayerPlay, IconPlayerStop, IconRefresh, IconSparkles, IconTrash, IconWaveSine,
 } from '@tabler/icons-react'
-import type { CleanupOptions, DuetArtifacts, EngravingConfig, ParsedMidi, ProjectRecord } from '../lib/types'
+import type { AudioSourceMode, CleanupOptions, DuetArtifacts, EngravingConfig, ParsedMidi, ProjectRecord } from '../lib/types'
 import type { CleanedResult } from '../lib/types'
+import { canUseOriginalAudio, normalizeAudioSource } from '../lib/store'
 import { AUDIO_PIPELINE_STEPS, resolvePipelineStepState } from '../lib/pipelineSteps'
 import { InfoTip } from './InfoTip'
 import { OfflineDinoGame } from './OfflineDinoGame'
+import { PianoSampleStatusLine } from './PianoSampleStatusLine'
 import { ScoreView, type ScoreViewHandle } from './ScoreView'
 import { PlaybackEngine } from '../lib/visualizer/playback'
 import { fromHexInput, toHexInput, type ScoreSettings } from '../lib/visualizer/settings'
@@ -269,11 +271,13 @@ export function ReviewStage({ raw, playback, cleaned, cleanup, engraving, duet, 
     </div></div>
   )
 }
-export function ScoreStage({ duet, song, sourceUrl, sourceKind, clipStart = 0, clipEnd = null, projectName, scoreSettings, onScoreSettingsChange, onExportMusicXML, onExportScoreMidi, onExportReview, onExportProject, onOpenPerform, onSaveProject }: {
+export function ScoreStage({ duet, song, sourceUrl, sourceKind, audioSource, onAudioSourceChange, clipStart = 0, clipEnd = null, projectName, scoreSettings, onScoreSettingsChange, onExportMusicXML, onExportScoreMidi, onExportReview, onExportProject, onOpenPerform, onSaveProject }: {
   duet: DuetArtifacts | null
   song: ParsedMidi | null
   sourceUrl: string | null
   sourceKind: 'audio' | 'video' | 'midi' | null
+  audioSource: AudioSourceMode
+  onAudioSourceChange: (next: AudioSourceMode) => void
   clipStart?: number
   clipEnd?: number | null
   projectName: string
@@ -290,9 +294,16 @@ export function ScoreStage({ duet, song, sourceUrl, sourceKind, clipStart = 0, c
   const engineRef = useRef<PlaybackEngine | null>(null)
   const mediaRef = useRef<HTMLMediaElement>(null)
   const rafRef = useRef(0)
+  const playingRef = useRef(false)
+  const audioSourceRef = useRef(audioSource)
+  audioSourceRef.current = audioSource
+  const appliedAudioSourceRef = useRef<AudioSourceMode>(audioSource)
   const [playing, setPlaying] = useState(false)
   const [time, setTime] = useState(0)
+  const canUseOriginal = canUseOriginalAudio(sourceKind, sourceUrl)
+  const effectiveAudioSource = normalizeAudioSource(audioSource, sourceKind, sourceUrl)
   const setScore = (patch: Partial<ScoreSettings>) => onScoreSettingsChange({ ...scoreSettings, ...patch })
+  const setPlayingState = (value: boolean) => { playingRef.current = value; setPlaying(value) }
 
   useEffect(() => {
     const engine = new PlaybackEngine(); engineRef.current = engine
@@ -300,14 +311,34 @@ export function ScoreStage({ duet, song, sourceUrl, sourceKind, clipStart = 0, c
   }, [])
   useEffect(() => {
     const engine = engineRef.current; if (!engine) return
-    if (song) { engine.setSong(song); engine.setMedia(mediaRef.current, sourceUrl, 0, true, clipStart, clipEnd); engine.setDuration(Math.max(song.duration, duet?.sync.duration ?? 0)) }
-    setPlaying(false); setTime(0)
-  }, [song, sourceUrl, duet?.sync.duration, clipStart, clipEnd])
+    if (song) {
+      engine.setSong(song)
+      engine.setMedia(mediaRef.current, sourceUrl, 0, normalizeAudioSource(audioSourceRef.current, sourceKind, sourceUrl) === 'original', clipStart, clipEnd)
+      engine.setDuration(Math.max(song.duration, duet?.sync.duration ?? 0))
+    }
+    appliedAudioSourceRef.current = audioSourceRef.current
+    setPlayingState(false)
+    setTime(0)
+  }, [song, sourceUrl, sourceKind, duet?.sync.duration, clipStart, clipEnd])
+  useEffect(() => {
+    const engine = engineRef.current
+    if (!engine || !song || appliedAudioSourceRef.current === audioSource) return
+    appliedAudioSourceRef.current = audioSource
+    const wasPlaying = engine.isPlaying()
+    const position = engine.getTime()
+    engine.setMedia(mediaRef.current, sourceUrl, 0, normalizeAudioSource(audioSource, sourceKind, sourceUrl) === 'original', clipStart, clipEnd)
+    engine.setDuration(Math.max(song.duration, duet?.sync.duration ?? 0))
+    engine.seek(position)
+    if (wasPlaying) engine.play()
+    setPlayingState(wasPlaying)
+    setTime(position)
+  }, [audioSource, song, sourceKind, sourceUrl, clipStart, clipEnd, duet?.sync.duration])
   useEffect(() => {
     const loop = () => {
       const engine = engineRef.current
       if (engine) {
         const t = engine.tick()
+        if (playingRef.current && !engine.isPlaying()) setPlayingState(false)
         scoreRef.current?.setTime(t)
         setTime((prev) => Math.abs(prev - t) > 0.06 ? t : prev)
       }
@@ -316,8 +347,12 @@ export function ScoreStage({ duet, song, sourceUrl, sourceKind, clipStart = 0, c
     rafRef.current = requestAnimationFrame(loop)
     return () => cancelAnimationFrame(rafRef.current)
   }, [])
-  const toggle = () => { const e = engineRef.current; if (!e) return; if (e.isPlaying()) { e.pause(); setPlaying(false) } else { e.play(); setPlaying(true) } }
-  const stop = () => { engineRef.current?.stop(); setPlaying(false); setTime(0); scoreRef.current?.setTime(0) }
+  const toggle = () => {
+    const e = engineRef.current; if (!e) return
+    if (e.isPlaying()) { e.pause(); setPlayingState(false) }
+    else { e.play(); setPlayingState(true) }
+  }
+  const stop = () => { engineRef.current?.stop(); setPlayingState(false); setTime(0); scoreRef.current?.setTime(0) }
   const seek = (v: number) => { engineRef.current?.seek(v); setTime(v); scoreRef.current?.setTime(v) }
 
   if (!duet) {
@@ -332,9 +367,26 @@ export function ScoreStage({ duet, song, sourceUrl, sourceKind, clipStart = 0, c
         <Paper className="score-sheet" radius="md" p="lg">
           <div className="score-sheet-meta"><Badge variant="light" color="brass">{duet.records.length} 个音符记录</Badge><Badge variant="light" color="teal">{duet.frames.length} 个拍点帧</Badge><Badge variant="light" color="gray">{duet.review.length} 个 review 项</Badge></div>
           <ScoreView ref={scoreRef} musicxml={duet.musicxml} sync={duet.sync} scoreSettings={scoreSettings} />
-          <div className="score-transport"><Group gap={6}><ActionIcon size="lg" radius="xl" color="felt" onClick={toggle}>{playing ? <IconPlayerPause size={20} /> : <IconPlayerPlay size={20} />}</ActionIcon><ActionIcon size="lg" radius="xl" variant="light" color="dark" onClick={stop}><IconPlayerStop size={18} /></ActionIcon></Group><span className="mono">{formatDuration(time)}</span><input className="time-range dark" type="range" min={0} max={Math.max(0.01, Math.max(song?.duration ?? 0, duet.sync.duration))} step={0.01} value={time} onChange={(e) => seek(Number(e.currentTarget.value))} /><span className="mono">{formatDuration(Math.max(song?.duration ?? 0, duet.sync.duration))}</span></div>
+          <div className="score-transport"><Group gap={6}><ActionIcon size="lg" radius="xl" color="felt" onClick={toggle} aria-label={playing ? '暂停乐谱播放' : '播放乐谱'}>{playing ? <IconPlayerPause size={20} /> : <IconPlayerPlay size={20} />}</ActionIcon><ActionIcon size="lg" radius="xl" variant="light" color="dark" onClick={stop} aria-label="停止乐谱播放"><IconPlayerStop size={18} /></ActionIcon></Group><span className="mono">{formatDuration(time)}</span><input className="time-range dark" type="range" min={0} max={Math.max(0.01, Math.max(song?.duration ?? 0, duet.sync.duration))} step={0.01} value={time} onChange={(e) => seek(Number(e.currentTarget.value))} aria-label="乐谱播放时间" /><span className="mono">{formatDuration(Math.max(song?.duration ?? 0, duet.sync.duration))}</span></div>
         </Paper>
         <aside className="score-aside">
+          <Paper radius="md" p="lg" className="review-side-card">
+            <h3>声音</h3>
+            <Stack gap="sm" mt="md">
+              <SegmentedControl
+                fullWidth size="xs" color="felt" aria-label="播放音源"
+                value={effectiveAudioSource}
+                onChange={(value) => onAudioSourceChange(value as AudioSourceMode)}
+                data={[
+                  { label: 'MIDI 合成', value: 'synth' },
+                  { label: '原音频', value: 'original', disabled: !canUseOriginal },
+                ]}
+              />
+              {!canUseOriginal && <Text size="xs" c="dimmed">纯 MIDI 项目没有原始音频，仅可使用 MIDI 合成。</Text>}
+              {canUseOriginal && effectiveAudioSource === 'original' && <Text size="xs" c="dimmed">正在播放项目导入的音频/视频原声。</Text>}
+              {effectiveAudioSource === 'synth' && <PianoSampleStatusLine />}
+            </Stack>
+          </Paper>
           <Paper radius="md" p="lg" className="review-side-card">
             <h3>文件与项目</h3>
             <Stack gap="xs" mt="md">

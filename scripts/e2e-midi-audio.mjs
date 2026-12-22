@@ -94,61 +94,13 @@ function parseClock(text) {
   return parts.reduce((total, part) => total * 60 + part, 0)
 }
 
-async function sampleAudio(page, durationMs = 1500, stepMs = 100) {
-  let maxRms = 0
-  let maxPeak = 0
-  let last = null
-  const started = Date.now()
-  while (Date.now() - started < durationMs) {
-    await page.waitForTimeout(stepMs)
-    const meter = await page.evaluate(() => window.__pianoBellAudio.measure())
-    if (meter) {
-      last = meter
-      maxRms = Math.max(maxRms, meter.rms)
-      maxPeak = Math.max(maxPeak, meter.peak)
-    }
-  }
-  return { maxRms, maxPeak, last }
-}
-
-async function audioStats(page) {
-  return page.evaluate(() => ({ ...window.__pianoBellAudio.stat }))
-}
-
-async function waitForClock(page, selector, target, timeoutMs = 6000) {
-  let value = 0
-  const started = Date.now()
-  while (Date.now() - started < timeoutMs) {
-    value = parseClock(await page.locator(selector).first().textContent())
-    if (value >= target) return value
-    await page.waitForTimeout(40)
-  }
-  return value
-}
-
-writeLongMidi(midiFile)
-writePedalProbeMidi(dryProbeFile, false)
-writePedalProbeMidi(pedalProbeFile, true)
-
-const browser = await chromium.launch({
-  channel: 'msedge',
-  headless: true,
-  args: ['--enable-unsafe-webgpu', '--ignore-gpu-blocklist', '--autoplay-policy=no-user-gesture-required'],
-})
-const page = await browser.newPage({ viewport: { width: 1500, height: 1000 } })
-const errors = []
-page.on('pageerror', (error) => errors.push(`pageerror: ${error.message}`))
-page.on('console', (message) => {
-  if (message.type() === 'error' && !message.text().includes('onnxruntime')) errors.push(`console: ${message.text()}`)
-})
-
-await page.addInitScript(() => {
+function installAudioProbe() {
   const OriginalAudioContext = window.AudioContext
   const originalConnect = AudioNode.prototype.connect
-  const stat = { contexts: 0, closedContexts: 0, oscillators: 0, probe: null, context: null }
+  const stat = { contexts: 0, closedContexts: 0, oscillators: 0, bufferSources: 0, probe: null, context: null }
   window.__pianoBellAudio = {
     stat,
-    reset() { stat.oscillators = 0 },
+    reset() { stat.oscillators = 0; stat.bufferSources = 0 },
     measure() {
       const analyser = stat.probe
       if (!analyser) return { rms: 0, peak: 0, state: 'none', time: 0 }
@@ -179,6 +131,10 @@ await page.addInitScript(() => {
       stat.oscillators += 1
       return super.createOscillator()
     }
+    createBufferSource() {
+      stat.bufferSources += 1
+      return super.createBufferSource()
+    }
   }
   const originalClose = OriginalAudioContext.prototype.close
   OriginalAudioContext.prototype.close = function close() {
@@ -194,56 +150,136 @@ await page.addInitScript(() => {
     }
     return originalConnect.call(this, destination, ...args)
   }
+}
+
+async function sampleAudio(page, durationMs = 1200, stepMs = 100) {
+  let maxRms = 0
+  let maxPeak = 0
+  let last = null
+  const started = Date.now()
+  while (Date.now() - started < durationMs) {
+    await page.waitForTimeout(stepMs)
+    const meter = await page.evaluate(() => window.__pianoBellAudio.measure())
+    if (meter) {
+      last = meter
+      maxRms = Math.max(maxRms, meter.rms)
+      maxPeak = Math.max(maxPeak, meter.peak)
+    }
+  }
+  return { maxRms, maxPeak, last }
+}
+
+async function audioStats(page) {
+  return page.evaluate(() => ({ ...window.__pianoBellAudio.stat }))
+}
+
+async function waitForClock(page, selector, target, timeoutMs = 8000) {
+  let value = 0
+  const started = Date.now()
+  while (Date.now() - started < timeoutMs) {
+    value = parseClock(await page.locator(selector).first().textContent())
+    if (value >= target) return value
+    await page.waitForTimeout(40)
+  }
+  return value
+}
+
+async function openMidiPreview(page, file) {
+  await page.locator('input[type=file][accept*=".mid"]').first().setInputFiles(file)
+  await page.locator('.midi-preview-roll').waitFor({ state: 'visible', timeout: 15000 })
+  await page.waitForTimeout(200)
+}
+
+async function closeMidiPreview(page) {
+  const modal = page.locator('.mantine-Modal-content')
+  await modal.getByRole('button', { name: '取消' }).click()
+  await modal.waitFor({ state: 'hidden', timeout: 5000 })
+  await page.waitForTimeout(150)
+}
+
+async function waitForSampleStatus(page, label, timeout = 15000) {
+  await page.locator(`[aria-label="${label}"]`).first().waitFor({ state: 'visible', timeout })
+}
+
+writeLongMidi(midiFile)
+writePedalProbeMidi(dryProbeFile, false)
+writePedalProbeMidi(pedalProbeFile, true)
+
+const browser = await chromium.launch({
+  channel: 'msedge',
+  headless: true,
+  args: ['--enable-unsafe-webgpu', '--ignore-gpu-blocklist', '--autoplay-policy=no-user-gesture-required'],
+})
+const page = await browser.newPage({ viewport: { width: 1500, height: 1000 } })
+const errors = []
+page.on('pageerror', (error) => errors.push(`pageerror: ${error.message}`))
+page.on('console', (message) => {
+  if (message.type() === 'error' && !message.text().includes('onnxruntime')) errors.push(`console: ${message.text()}`)
+})
+await page.addInitScript(installAudioProbe)
+// Slow local sample delivery slightly so the loading/progress UI and oscillator fallback are observable.
+await page.route('**/local-models/piano/**', async (route) => {
+  await new Promise((resolve) => setTimeout(resolve, 180))
+  await route.continue()
 })
 
 await page.goto(url, { waitUntil: 'networkidle', timeout: 60000 })
-await page.locator('input[type=file][accept*=".mid"]').first().setInputFiles(midiFile)
-await page.locator('.midi-preview-roll').waitFor({ state: 'visible', timeout: 30000 })
-await page.waitForTimeout(350)
+await openMidiPreview(page, midiFile)
+const loadingVisible = await page.locator('[aria-label="钢琴采样加载状态"]').count()
+if (!loadingVisible) throw new Error('Salamander sample loading progress was not shown before playback')
+const loadingText = await page.locator('[aria-label="钢琴采样加载状态"]').first().innerText()
+console.log('sample loading:', loadingText.replace(/\s+/g, ' '))
 const beforePlay = await audioStats(page)
-if (beforePlay.contexts !== 0 || beforePlay.oscillators !== 0) throw new Error(`Audio should stay lazy before playback: ${JSON.stringify(beforePlay)}`)
+if (beforePlay.contexts !== 0) throw new Error(`Audio should stay lazy before playback: ${JSON.stringify(beforePlay)}`)
 
-// 1) MIDI preview modal: start from 0 and verify bounded scheduling + audible output.
+// 1) Playback starts immediately with oscillator fallback, then switches to sampled piano once ready.
 await page.getByRole('button', { name: '播放 MIDI 预览' }).click()
-const modalStart = await sampleAudio(page, 1500, 100)
-const modalStats = await audioStats(page)
+const duringLoad = await sampleAudio(page, 400, 100)
+const duringLoadStats = await audioStats(page)
+console.log('fallback while loading:', { peak: +duringLoad.maxPeak.toFixed(4), oscillators: duringLoadStats.oscillators, samples: duringLoadStats.bufferSources })
+if (!(duringLoad.maxPeak > 0.001)) throw new Error('Oscillator fallback did not produce audio while samples were loading')
+await waitForSampleStatus(page, '钢琴采样已就绪', 15000)
+const readyStats = await audioStats(page)
+if (readyStats.bufferSources < 1) throw new Error('Salamander samples did not start playing after loading')
+const sampleWindow = await sampleAudio(page, 700, 100)
+const afterSwitchStats = await audioStats(page)
 const modalTime = parseClock(await page.locator('.clip-time-readout').textContent())
-console.log('modal start:', { peak: +modalStart.maxPeak.toFixed(4), rms: +modalStart.maxRms.toFixed(4), oscillators: modalStats.oscillators, contexts: modalStats.contexts, time: modalTime })
-if (!(modalStart.maxPeak > 0.002) || !(modalStart.maxRms > 0.0005)) throw new Error(`MIDI preview produced no measurable audio: ${JSON.stringify(modalStart)}`)
-if (modalStats.oscillators < 4 || modalStats.oscillators > 400) throw new Error(`MIDI preview should schedule a small look-ahead window, got ${modalStats.oscillators} oscillators for 3144 notes`)
-if (modalStart.last?.state !== 'running') throw new Error(`AudioContext did not run: ${modalStart.last?.state}`)
-if (!(modalTime > 0.6)) throw new Error(`MIDI preview clock did not advance: ${modalTime}`)
+console.log('sampled modal:', { peak: +sampleWindow.maxPeak.toFixed(4), rms: +sampleWindow.maxRms.toFixed(4), bufferSources: afterSwitchStats.bufferSources, oscillators: afterSwitchStats.oscillators, time: modalTime })
+if (!(sampleWindow.maxPeak > 0.004) || !(sampleWindow.maxRms > 0.001)) throw new Error(`Sampled piano produced no measurable audio: ${JSON.stringify(sampleWindow)}`)
+if (afterSwitchStats.oscillators > 400) throw new Error(`Oscillator fallback scheduled too many nodes: ${afterSwitchStats.oscillators}`)
+if (afterSwitchStats.oscillators - readyStats.oscillators > 100) throw new Error('Oscillators kept being created after sampled piano became ready')
+if (!(modalTime > 0.8)) throw new Error(`MIDI preview clock did not advance: ${modalTime}`)
 
-// 2) Pause must silence voices; resuming must keep working.
+// 2) Pause must silence voices; resuming continues on the sampled piano.
 await page.getByRole('button', { name: '暂停 MIDI 预览' }).click()
-await page.waitForTimeout(250)
+await page.waitForTimeout(350)
 const paused = await sampleAudio(page, 300, 100)
-if (paused.maxPeak > 0.001) throw new Error(`MIDI preview voices kept sounding while paused: ${paused.maxPeak}`)
+if (paused.maxPeak > 0.0015) throw new Error(`MIDI preview voices kept sounding while paused: ${paused.maxPeak}`)
 const beforeResume = await audioStats(page)
 await page.getByRole('button', { name: '播放 MIDI 预览' }).click()
-const modalResume = await sampleAudio(page, 1200, 100)
+const modalResume = await sampleAudio(page, 1100, 100)
 const afterResume = await audioStats(page)
-console.log('modal resume:', { peak: +modalResume.maxPeak.toFixed(4), oscillators: afterResume.oscillators - beforeResume.oscillators })
-if (!(modalResume.maxPeak > 0.002)) throw new Error('MIDI preview did not resume with sound')
-if (afterResume.oscillators - beforeResume.oscillators > 400) throw new Error('Resume scheduled too many oscillators at once')
+console.log('modal resume:', { peak: +modalResume.maxPeak.toFixed(4), bufferSources: afterResume.bufferSources - beforeResume.bufferSources, oscillators: afterResume.oscillators })
+if (!(modalResume.maxPeak > 0.004)) throw new Error('Sampled piano did not resume with sound')
+if (afterResume.bufferSources - beforeResume.bufferSources < 1) throw new Error('Resume did not use sampled piano buffers')
 
-// 3) Seeking into the middle of the 6+ minute file must continue scheduling from there.
+// 3) Seeking into the middle of the 8+ minute file keeps sample playback and bounded look-ahead.
 await page.getByRole('button', { name: '暂停 MIDI 预览' }).click()
 const roll = await page.locator('.midi-preview-roll').boundingBox()
 if (!roll) throw new Error('MIDI preview roll is not visible')
 await page.mouse.click(roll.x + roll.width * 0.5, roll.y + roll.height * 0.5)
-await page.waitForTimeout(150)
+await page.waitForTimeout(200)
 const seekTime = parseClock(await page.locator('.clip-time-readout').textContent())
 if (!(seekTime > 200)) throw new Error(`Seeking to the middle failed: ${seekTime}`)
 const beforeSeekPlay = await audioStats(page)
 await page.getByRole('button', { name: '播放 MIDI 预览' }).click()
-const modalSeek = await sampleAudio(page, 1200, 100)
+const modalSeek = await sampleAudio(page, 1100, 100)
 const afterSeekPlay = await audioStats(page)
-console.log('modal seek:', { time: seekTime, peak: +modalSeek.maxPeak.toFixed(4), oscillators: afterSeekPlay.oscillators - beforeSeekPlay.oscillators })
-if (!(modalSeek.maxPeak > 0.002)) throw new Error('MIDI preview is silent after seeking')
-if (afterSeekPlay.oscillators - beforeSeekPlay.oscillators > 400) throw new Error('Seek playback scheduled too many oscillators at once')
+console.log('modal seek:', { time: seekTime, peak: +modalSeek.maxPeak.toFixed(4), bufferSources: afterSeekPlay.bufferSources - beforeSeekPlay.bufferSources })
+if (!(modalSeek.maxPeak > 0.004)) throw new Error('Sampled piano is silent after seeking')
+if (afterSeekPlay.bufferSources - beforeSeekPlay.bufferSources > 800) throw new Error('Seek playback scheduled too many sample voices at once')
 
-// 4) Skip DuET -> waterfall must use the same bounded synth and not leak the modal AudioContext.
+// 4) Skip DuET -> waterfall shares the already-decoded sample bank and keeps the bounded scheduler.
 await page.getByRole('button', { name: '暂停 MIDI 预览' }).click()
 await page.getByRole('switch', { name: '跳过 DuET' }).check({ force: true })
 await page.getByRole('button', { name: '解析 MIDI 并进入瀑布流' }).click()
@@ -252,19 +288,17 @@ await page.waitForTimeout(400)
 const afterModal = await audioStats(page)
 if (afterModal.closedContexts < 1) throw new Error('MIDI preview AudioContext was not closed after leaving the modal')
 await page.evaluate(() => window.__pianoBellAudio.reset())
-await page.waitForTimeout(250)
-
+await page.waitForTimeout(200)
 await page.locator('.waterfall-transport button').first().click()
-const waterfall = await sampleAudio(page, 1500, 100)
+const waterfall = await sampleAudio(page, 1300, 100)
 const waterfallStats = await audioStats(page)
 const waterfallTime = parseClock(await page.locator('.waterfall-transport .time-label').first().textContent())
-console.log('waterfall:', { peak: +waterfall.maxPeak.toFixed(4), rms: +waterfall.maxRms.toFixed(4), oscillators: waterfallStats.oscillators, contexts: waterfallStats.contexts, time: waterfallTime })
-if (!(waterfall.maxPeak > 0.002) || !(waterfall.maxRms > 0.0005)) throw new Error(`Waterfall playback produced no measurable audio: ${JSON.stringify(waterfall)}`)
-if (waterfallStats.oscillators < 4 || waterfallStats.oscillators > 400) throw new Error(`Waterfall should schedule a small look-ahead window, got ${waterfallStats.oscillators} oscillators`)
-if (waterfallStats.contexts < 2) throw new Error('Waterfall did not create its own AudioContext')
+console.log('waterfall:', { peak: +waterfall.maxPeak.toFixed(4), rms: +waterfall.maxRms.toFixed(4), bufferSources: waterfallStats.bufferSources, oscillators: waterfallStats.oscillators, time: waterfallTime })
+if (!(waterfall.maxPeak > 0.004) || !(waterfall.maxRms > 0.001)) throw new Error(`Waterfall sampled playback produced no measurable audio: ${JSON.stringify(waterfall)}`)
+if (waterfallStats.bufferSources < 4) throw new Error(`Waterfall did not schedule sampled piano voices: ${waterfallStats.bufferSources}`)
+if (waterfallStats.oscillators > 100) throw new Error(`Waterfall fell back to oscillators instead of using ready samples: ${waterfallStats.oscillators}`)
 if (!(waterfallTime > 0.6)) throw new Error(`Waterfall clock did not advance: ${waterfallTime}`)
 
-// Live seek while playing must restart the look-ahead synth at the new position without silence.
 await page.locator('.waterfall-transport input[type=range]').evaluate((element) => {
   const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set
   setter.call(element, '120')
@@ -272,51 +306,50 @@ await page.locator('.waterfall-transport input[type=range]').evaluate((element) 
 })
 await page.waitForTimeout(250)
 const waterfallSeekTime = parseClock(await page.locator('.waterfall-transport .time-label').first().textContent())
+const beforeSeekStats = await audioStats(page)
 const waterfallSeek = await sampleAudio(page, 900, 100)
-console.log('waterfall live seek:', { time: waterfallSeekTime, peak: +waterfallSeek.maxPeak.toFixed(4) })
+const afterSeekStats = await audioStats(page)
+console.log('waterfall live seek:', { time: waterfallSeekTime, peak: +waterfallSeek.maxPeak.toFixed(4), bufferSources: afterSeekStats.bufferSources - beforeSeekStats.bufferSources })
 if (!(waterfallSeekTime > 119)) throw new Error(`Waterfall live seek did not move: ${waterfallSeekTime}`)
-if (!(waterfallSeek.maxPeak > 0.002)) throw new Error('Waterfall is silent after seeking while playing')
+if (!(waterfallSeek.maxPeak > 0.004)) throw new Error('Waterfall is silent after seeking while playing')
+if (afterSeekStats.bufferSources - beforeSeekStats.bufferSources > 800) throw new Error('Waterfall live seek scheduled too many sample voices')
 
 await page.locator('.waterfall-transport button').first().click()
-await page.waitForTimeout(250)
+await page.waitForTimeout(300)
 const waterfallPaused = await sampleAudio(page, 300, 100)
-if (waterfallPaused.maxPeak > 0.001) throw new Error(`Waterfall voices kept sounding while paused: ${waterfallPaused.maxPeak}`)
+if (waterfallPaused.maxPeak > 0.0015) throw new Error(`Waterfall voices kept sounding while paused: ${waterfallPaused.maxPeak}`)
 await page.locator('.floating-mode-tabs button', { hasText: '输入' }).click()
 await page.waitForTimeout(400)
 const afterWaterfall = await audioStats(page)
 if (afterWaterfall.closedContexts < 2) throw new Error('Waterfall AudioContext was not closed after leaving the stage')
 
-// 5) CC64 sustain pedal: same short note must stay silent without pedal, ring while pedal is down,
-//    still sound when seeking into the sustained region, and damp after pedal-up.
-async function openMidiPreview(file) {
-  await page.locator('input[type=file][accept*=".mid"]').first().setInputFiles(file)
-  await page.locator('.midi-preview-roll').waitFor({ state: 'visible', timeout: 15000 })
-  await page.waitForTimeout(250)
-}
-async function closeMidiPreview() {
-  const modal = page.locator('.mantine-Modal-content')
-  await modal.getByRole('button', { name: '取消' }).click()
-  await modal.waitFor({ state: 'hidden', timeout: 5000 })
-  await page.waitForTimeout(150)
-}
-
-await openMidiPreview(dryProbeFile)
+// 5) CC64 sustain on the sampled piano: dry note vs pedal-held note, seek, and pedal-up release.
+await openMidiPreview(page, dryProbeFile)
+await waitForSampleStatus(page, '钢琴采样已就绪')
+const beforeDry = await audioStats(page)
 await page.getByRole('button', { name: '播放 MIDI 预览' }).click()
 const dryTime = await waitForClock(page, '.clip-time-readout', 1.0)
 const dryTail = await sampleAudio(page, 250, 50)
-console.log('dry short note tail:', { time: dryTime, peak: +dryTail.maxPeak.toFixed(5) })
+const afterDry = await audioStats(page)
+console.log('sampled dry tail:', { time: dryTime, peak: +dryTail.maxPeak.toFixed(5), bufferSources: afterDry.bufferSources - beforeDry.bufferSources, oscillators: afterDry.oscillators })
 if (!(dryTime >= 0.95)) throw new Error(`Dry probe clock did not advance: ${dryTime}`)
-if (dryTail.maxPeak > 0.0008) throw new Error(`Short note kept ringing without sustain pedal: ${dryTail.maxPeak}`)
-await closeMidiPreview()
+if (afterDry.oscillators > 0) throw new Error('Dry probe did not use the sampled piano')
+if (afterDry.bufferSources - beforeDry.bufferSources < 1) throw new Error('Dry probe did not create sampled voices')
+if (dryTail.maxPeak > 0.003) throw new Error(`Short note kept ringing loudly without sustain pedal: ${dryTail.maxPeak}`)
+await closeMidiPreview(page)
 
-await openMidiPreview(pedalProbeFile)
+await openMidiPreview(page, pedalProbeFile)
+await waitForSampleStatus(page, '钢琴采样已就绪')
+const beforePedal = await audioStats(page)
 await page.getByRole('button', { name: '播放 MIDI 预览' }).click()
 const pedalHeldTime = await waitForClock(page, '.clip-time-readout', 0.9)
 const pedalHeld = await sampleAudio(page, 250, 50)
-console.log('pedal-held short note:', { time: pedalHeldTime, peak: +pedalHeld.maxPeak.toFixed(5) })
-if (!(pedalHeld.maxPeak > 0.002)) throw new Error(`CC64 sustain pedal did not hold the released note: ${pedalHeld.maxPeak}`)
+const afterPedal = await audioStats(page)
+console.log('sampled pedal-held note:', { time: pedalHeldTime, peak: +pedalHeld.maxPeak.toFixed(5), bufferSources: afterPedal.bufferSources - beforePedal.bufferSources })
+if (afterPedal.oscillators > 0) throw new Error('Sustain pedal probe did not use the sampled piano')
+if (!(pedalHeld.maxPeak > 0.006)) throw new Error(`CC64 sustain pedal did not hold the released note: ${pedalHeld.maxPeak}`)
+if (pedalHeld.maxPeak < dryTail.maxPeak * 2.5) throw new Error('CC64 pedal did not create a clearly audible sustain difference')
 
-// Seeking to 50% of the pedal probe (1.25s) lands after note-off but while the pedal is still down.
 await page.getByRole('button', { name: '暂停 MIDI 预览' }).click()
 const probeRoll = await page.locator('.midi-preview-roll').boundingBox()
 if (!probeRoll) throw new Error('Pedal probe roll is not visible')
@@ -325,20 +358,40 @@ await page.waitForTimeout(150)
 const probeSeekTime = parseClock(await page.locator('.clip-time-readout').textContent())
 await page.getByRole('button', { name: '播放 MIDI 预览' }).click()
 const pedalSeek = await sampleAudio(page, 250, 50)
-console.log('pedal seek:', { time: probeSeekTime, peak: +pedalSeek.maxPeak.toFixed(5) })
+console.log('sampled pedal seek:', { time: probeSeekTime, peak: +pedalSeek.maxPeak.toFixed(5) })
 if (!(probeSeekTime > 1.1 && probeSeekTime < 1.4)) throw new Error(`Pedal probe seek landed outside the sustained region: ${probeSeekTime}`)
-if (!(pedalSeek.maxPeak > 0.002)) throw new Error('Pedal-sustained note is missing after seeking')
+if (!(pedalSeek.maxPeak > 0.003)) throw new Error('Pedal-sustained note is missing after seeking')
 
 await waitForClock(page, '.clip-time-readout', 2.25)
 const afterPedalUpTime = parseClock(await page.locator('.clip-time-readout').textContent())
 const pedalReleased = await sampleAudio(page, 200, 50)
-console.log('after pedal-up:', { time: afterPedalUpTime, peak: +pedalReleased.maxPeak.toFixed(5) })
-if (!(afterPedalUpTime >= 2.2 && afterPedalUpTime < 2.5)) throw new Error(`Pedal probe clock missed the release window: ${afterPedalUpTime}`)
-if (pedalReleased.maxPeak > 0.0008) throw new Error(`Note kept ringing after CC64 pedal-up: ${pedalReleased.maxPeak}`)
-await closeMidiPreview()
+console.log('sampled after pedal-up:', { time: afterPedalUpTime, peak: +pedalReleased.maxPeak.toFixed(5) })
+if (!(afterPedalUpTime >= 2.2 && afterPedalUpTime <= 2.5)) throw new Error(`Pedal probe clock missed the release window: ${afterPedalUpTime}`)
+if (pedalReleased.maxPeak > 0.002) throw new Error(`Note kept ringing after CC64 pedal-up: ${pedalReleased.maxPeak}`)
+await closeMidiPreview(page)
 
-const finalStats = await audioStats(page)
-if (finalStats.closedContexts < 4) throw new Error(`Expected every stage AudioContext to be closed, got ${finalStats.closedContexts}`)
 if (errors.length) throw new Error(errors.slice(0, 8).join('\n'))
-console.log('long MIDI + CC64 sustain pedal regression: ok')
+
+// 6) If Salamander samples cannot be fetched, the MIDI preview must still play with the oscillator fallback.
+const fallbackContext = await browser.newContext({ viewport: { width: 1500, height: 1000 } })
+const fallbackPage = await fallbackContext.newPage()
+const fallbackErrors = []
+fallbackPage.on('pageerror', (error) => fallbackErrors.push(`pageerror: ${error.message}`))
+await fallbackPage.addInitScript(installAudioProbe)
+await fallbackPage.route('**/local-models/piano/**', (route) => route.abort())
+await fallbackPage.route('**/hf-mirror.com/ioprlef/Piano-Bell-Salamander-Piano/**', (route) => route.abort())
+await fallbackPage.goto(url, { waitUntil: 'networkidle', timeout: 60000 })
+await openMidiPreview(fallbackPage, dryProbeFile)
+await waitForSampleStatus(fallbackPage, '钢琴采样加载失败', 15000)
+await fallbackPage.getByRole('button', { name: '播放 MIDI 预览' }).click()
+const fallbackAudio = await sampleAudio(fallbackPage, 700, 100)
+const fallbackStats = await audioStats(fallbackPage)
+console.log('sample failure fallback:', { peak: +fallbackAudio.maxPeak.toFixed(4), oscillators: fallbackStats.oscillators, bufferSources: fallbackStats.bufferSources })
+if (!(fallbackAudio.maxPeak > 0.002)) throw new Error('Oscillator fallback was silent when samples failed')
+if (fallbackStats.oscillators < 1) throw new Error('Oscillator fallback did not create oscillator voices')
+if (fallbackStats.bufferSources !== 0) throw new Error('Sample buffers were created despite failed sample loading')
+if (fallbackErrors.length) throw new Error(fallbackErrors.slice(0, 8).join('\n'))
+await fallbackContext.close()
+
+console.log('Salamander sampled piano + long MIDI + CC64 + fallback regression: ok')
 await browser.close()

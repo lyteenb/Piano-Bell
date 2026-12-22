@@ -23,6 +23,55 @@ function makeTestWav(file) {
   fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, buffer)
 }
 
+function parseClock(text) {
+  const first = String(text || '').split('/')[0].trim()
+  const parts = first.split(':').map((part) => Number(part))
+  if (!parts.length || parts.some((part) => !Number.isFinite(part))) return Number.NaN
+  return parts.reduce((total, part) => total * 60 + part, 0)
+}
+
+function installAudioProbe() {
+  const OriginalAudioContext = window.AudioContext
+  const originalConnect = AudioNode.prototype.connect
+  const stat = { contexts: 0, oscillators: 0, bufferSources: 0, probe: null }
+  window.__pianoBellAudio = {
+    stat,
+    reset() { stat.oscillators = 0; stat.bufferSources = 0 },
+    measure() {
+      const analyser = stat.probe
+      if (!analyser) return { rms: 0, peak: 0, state: 'none', time: 0 }
+      const context = analyser.context
+      if (context.state === 'closed') return { rms: 0, peak: 0, state: 'closed', time: context.currentTime }
+      const samples = new Float32Array(analyser.fftSize)
+      analyser.getFloatTimeDomainData(samples)
+      let peak = 0
+      let sum = 0
+      for (const value of samples) { peak = Math.max(peak, Math.abs(value)); sum += value * value }
+      return { rms: Math.sqrt(sum / samples.length), peak, state: context.state, time: context.currentTime }
+    },
+  }
+  window.AudioContext = class extends OriginalAudioContext {
+    constructor(...args) {
+      super(...args)
+      stat.contexts += 1
+      this.__pianoBellProbe = this.createAnalyser()
+      this.__pianoBellProbe.fftSize = 4096
+      originalConnect.call(this.__pianoBellProbe, this.destination)
+      stat.probe = this.__pianoBellProbe
+    }
+    createOscillator() { stat.oscillators += 1; return super.createOscillator() }
+    createBufferSource() { stat.bufferSources += 1; return super.createBufferSource() }
+  }
+  AudioNode.prototype.connect = function connect(destination, ...args) {
+    if (destination instanceof AudioDestinationNode) {
+      const context = this.context
+      if (context && context.__pianoBellProbe && this !== context.__pianoBellProbe) {
+        return originalConnect.call(this, context.__pianoBellProbe, ...args)
+      }
+    }
+    return originalConnect.call(this, destination, ...args)
+  }
+}
 const wav = process.env.PIANO_BELL_E2E_WAV || path.join(os.tmpdir(), 'piano-bell-test.wav')
 if (!fs.existsSync(wav)) makeTestWav(wav)
 const profile = process.env.PIANO_BELL_E2E_PROFILE || path.join(os.tmpdir(), 'piano-bell-e2e-profile')
@@ -35,6 +84,7 @@ const page = context.pages()[0] || await context.newPage()
 const errors = []
 page.on('pageerror', (e) => errors.push(e.message))
 page.on('console', (m) => { if (m.type() === 'error' && !m.text().includes('onnxruntime') && !m.text().includes('ERR_FILE_NOT_FOUND')) errors.push(m.text()) })
+await page.addInitScript(installAudioProbe)
 await page.goto(url, { waitUntil: 'networkidle', timeout: 60000 })
 
 // 1) Selecting media must open the clip editor first, without starting processing.
@@ -124,24 +174,93 @@ if (savedClip.autoGliss !== false) throw new Error('DuET modality option selecte
 console.log('saved clip:', savedClip)
 const shot = path.join(os.tmpdir(), 'piano-bell-e2e-audio.png'); await page.screenshot({ path: shot, fullPage: true }); console.log('screenshot:', shot)
 
-// 2b) Source audio must keep playing in both 乐谱 and 演奏 after the home -> /studio route transition.
-if (!(await page.locator('audio.media-proxy').count())) throw new Error('Score stage did not mount the source audio element')
+// 2b) Audio source switching: default sampled MIDI synth, per-project shared selection, and seamless live switching.
+const scoreSoundCard = page.locator('.score-aside .review-side-card', { hasText: '声音' })
+const scoreSource = scoreSoundCard.locator('[role="radiogroup"]')
+const scoreInputs = await scoreSource.locator('input').evaluateAll((els) => els.map((el) => ({ value: el.value, checked: el.checked, disabled: el.disabled })))
+console.log('score source default:', scoreInputs)
+if (!scoreInputs.find((item) => item.value === 'synth')?.checked) throw new Error('Default audio source should be MIDI 合成')
+if (!scoreInputs.find((item) => item.value === 'original' && !item.disabled)) throw new Error('Audio project should allow 原音频')
+await page.locator('[aria-label="钢琴采样已就绪"]').first().waitFor({ state: 'visible', timeout: 20000 })
+await page.evaluate(() => window.__pianoBellAudio.reset())
 await page.locator('.score-transport button').first().click()
 await page.waitForTimeout(700)
-const scoreAudio = await page.locator('audio.media-proxy').evaluate((el) => ({ paused: el.paused, currentTime: el.currentTime, ready: el.readyState, error: el.error?.message ?? null }))
-if (scoreAudio.error || scoreAudio.paused || !(scoreAudio.currentTime > 0.05)) throw new Error(`Score source audio did not play: ${JSON.stringify(scoreAudio)}`)
+const synthPlay = await page.evaluate(() => ({ stat: { ...window.__pianoBellAudio.stat, probe: undefined }, measure: window.__pianoBellAudio.measure(), audioPaused: document.querySelector('audio.media-proxy')?.paused, clock: document.querySelector('.score-transport .mono')?.textContent }))
+console.log('score synth play:', { bufferSources: synthPlay.stat.bufferSources, peak: +synthPlay.measure.peak.toFixed(4), audioPaused: synthPlay.audioPaused })
+if (!synthPlay.audioPaused) throw new Error('Default MIDI synth mode should not play original audio')
+if (synthPlay.stat.bufferSources < 1) throw new Error('Default MIDI synth mode did not use sampled piano buffers')
+if (!(synthPlay.measure.peak > 0.002)) throw new Error(`Default MIDI synth mode produced no audio signal: ${JSON.stringify(synthPlay.measure)}`)
+const clockBeforeSwitch = parseClock(synthPlay.clock)
+
+// Switch to 原音频 while playing: the transport must keep playing from the same position.
+await scoreSource.getByText('原音频', { exact: true }).click()
+await page.waitForTimeout(500)
+const originalPlay = await page.evaluate(() => {
+  const el = document.querySelector('audio.media-proxy')
+  return {
+    audio: el ? { paused: el.paused, currentTime: el.currentTime, ready: el.readyState, error: el.error?.message ?? null } : null,
+    clock: document.querySelector('.score-transport .mono')?.textContent,
+    playing: !!document.querySelector('.score-transport button[aria-label="暂停乐谱播放"]'),
+  }
+})
+console.log('score switch to original:', { clockBeforeSwitch, ...originalPlay })
+if (!originalPlay.audio || originalPlay.audio.paused || originalPlay.audio.error || !(originalPlay.audio.currentTime > 0.05)) throw new Error(`Switching to original audio did not start playback: ${JSON.stringify(originalPlay)}`)
+if (!originalPlay.playing) throw new Error('Playing state was not preserved when switching audio source')
+if (!(parseClock(originalPlay.clock) >= clockBeforeSwitch)) throw new Error('Playback position moved backwards when switching audio source')
 await page.locator('.score-transport button').nth(1).click()
+
+// Navigate to 演奏: the source selection must be shared and 原音频 must play.
 await page.locator('.floating-mode-tabs button', { hasText: '演奏' }).click()
 await page.locator('.waterfall-stage').waitFor({ state: 'visible', timeout: 15000 })
+await page.waitForTimeout(500)
+const audioItem = page.locator('.inspector-accordion .mantine-Accordion-item', { hasText: '音频同步与 MIDI 输出' })
+const audioPanel = audioItem.locator('.mantine-Accordion-panel')
+if (!(await audioPanel.isVisible())) await audioItem.locator('.mantine-Accordion-control').click()
+await audioPanel.waitFor({ state: 'visible' })
+const waterfallSource = audioItem.locator('[role="radiogroup"]')
+const waterfallInputs = await waterfallSource.locator('input').evaluateAll((els) => els.map((el) => ({ value: el.value, checked: el.checked, disabled: el.disabled })))
+if (!waterfallInputs.find((item) => item.value === 'original')?.checked) throw new Error('Audio source selection was not shared with 演奏')
+if (await audioPanel.locator('.inspector-slider', { hasText: '音频偏移' }).count() !== 1) throw new Error('音频偏移 should be visible in 原音频 mode')
+await page.locator('.waterfall-transport button').first().click()
+await page.waitForTimeout(600)
+const waterfallOriginal = await page.evaluate(() => {
+  const el = document.querySelector('audio.media-proxy')
+  return { paused: el?.paused, currentTime: el?.currentTime, error: el?.error?.message ?? null, clock: document.querySelector('.waterfall-transport .time-label')?.textContent }
+})
+if (waterfallOriginal.error || waterfallOriginal.paused || !(waterfallOriginal.currentTime > 0.05)) throw new Error(`Waterfall original audio did not play: ${JSON.stringify(waterfallOriginal)}`)
+
+// Switch back to sampled MIDI synth while playing: position/state stay, media pauses, offset hides.
+await page.evaluate(() => window.__pianoBellAudio.reset())
+const beforeSynthSwitchClock = parseClock(await page.locator('.waterfall-transport .time-label').first().textContent())
+await waterfallSource.getByText('MIDI 合成', { exact: true }).click()
+await page.waitForTimeout(600)
+const waterfallSynth = await page.evaluate(() => ({
+  stat: { ...window.__pianoBellAudio.stat, probe: undefined },
+  audioPaused: document.querySelector('audio.media-proxy')?.paused,
+  clock: document.querySelector('.waterfall-transport .time-label')?.textContent,
+  playing: !!document.querySelector('.waterfall-transport button[aria-label="暂停"]'),
+  measure: window.__pianoBellAudio.measure(),
+}))
+console.log('waterfall switch to synth:', { beforeSynthSwitchClock, bufferSources: waterfallSynth.stat.bufferSources, peak: +waterfallSynth.measure.peak.toFixed(4), playing: waterfallSynth.playing })
+if (!waterfallSynth.audioPaused) throw new Error('Original audio kept playing after switching to MIDI 合成')
+if (!waterfallSynth.playing) throw new Error('Playing state was not preserved when switching to MIDI 合成 in waterfall')
+if (!(parseClock(waterfallSynth.clock) >= beforeSynthSwitchClock)) throw new Error('Playback position moved backwards when switching to MIDI 合成')
+if (!(waterfallSynth.stat.bufferSources > 0)) throw new Error('Switching to MIDI 合成 did not start sampled piano playback')
+if (!(waterfallSynth.measure.peak > 0.002)) throw new Error(`Switching to MIDI 合成 produced no audio signal: ${JSON.stringify(waterfallSynth.measure)}`)
+if (await audioPanel.locator('.inspector-slider', { hasText: '音频偏移' }).count() !== 0) throw new Error('音频偏移 should be hidden in MIDI 合成 mode')
+await page.locator('.waterfall-transport button').first().click()
+
+// The project-level choice must be persisted and mirrored to legacy audio.enabled.
+await waterfallSource.getByText('原音频', { exact: true }).click()
 await page.waitForTimeout(700)
-const waterfallMedia = await page.locator('audio.media-proxy').evaluate((el) => ({ ready: el.readyState, error: el.error?.message ?? null }))
-if (waterfallMedia.error || waterfallMedia.ready < 2) throw new Error(`Waterfall source audio broke after route transition: ${JSON.stringify(waterfallMedia)}`)
-await page.locator('.waterfall-transport button').first().click()
-await page.waitForTimeout(800)
-const waterfallAudio = await page.locator('audio.media-proxy').evaluate((el) => ({ paused: el.paused, currentTime: el.currentTime, error: el.error?.message ?? null }))
-console.log('external audio parity:', { score: scoreAudio, waterfall: waterfallAudio })
-if (waterfallAudio.error || waterfallAudio.paused || !(waterfallAudio.currentTime > 0.05)) throw new Error(`Waterfall source audio did not play after route transition: ${JSON.stringify(waterfallAudio)}`)
-await page.locator('.waterfall-transport button').first().click()
+const savedSource = await page.evaluate(async () => {
+  const db = await new Promise((resolve, reject) => { const r = indexedDB.open('piano-bell-local', 1); r.onsuccess = () => resolve(r.result); r.onerror = () => reject(r.error) })
+  const all = await new Promise((resolve, reject) => { const r = db.transaction('projects', 'readonly').objectStore('projects').getAll(); r.onsuccess = () => resolve(r.result); r.onerror = () => reject(r.error) })
+  const latest = all.sort((a, b) => b.updatedAt - a.updatedAt)[0]
+  return latest ? { audioSource: latest.audioSource, audioEnabled: latest.visualSettings?.audio?.enabled } : null
+})
+console.log('saved audio source:', savedSource)
+if (savedSource?.audioSource !== 'original' || savedSource?.audioEnabled !== true) throw new Error(`Audio source choice was not persisted: ${JSON.stringify(savedSource)}`)
 // Non-skipped projects keep the DuET readable options visible in Review.
 await page.locator('.floating-mode-tabs button', { hasText: '整理' }).click()
 await page.waitForSelector('.engrave-paper', { timeout: 10000 })

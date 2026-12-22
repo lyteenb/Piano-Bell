@@ -1,4 +1,7 @@
 import type { MidiNoteEvent, ParsedMidi } from '../types'
+import { pianoSampleBank } from './pianoSamples'
+import { SampledPiano } from './sampledPiano'
+import { buildPianoSpans, type PianoNoteSpan } from './pianoTimeline'
 
 const SYNTH_LOOKAHEAD_SECONDS = 0.75
 const MIN_SYNTH_NOTE_SECONDS = 0.04
@@ -6,7 +9,6 @@ const MAX_SYNTH_NOTE_SECONDS = 60
 const SYNTH_RELEASE_SECONDS = 0.55
 const SYNTH_VOICE_END_PADDING_SECONDS = 0.1
 const MAX_SYNTH_VOICES = 64
-const SUSTAIN_PEDAL_THRESHOLD = 64
 const VOICE_STEAL_FADE_SECONDS = 0.04
 const VOICE_STEAL_PADDING_SECONDS = 0.06
 
@@ -15,17 +17,6 @@ interface SynthVoice {
   nodes: AudioNode[]
   gain: GainNode
   stealing: boolean
-}
-
-interface PedalTransition {
-  time: number
-  down: boolean
-}
-
-interface SynthNoteSpan {
-  note: MidiNoteEvent
-  start: number
-  end: number
 }
 
 function releaseVoice(voice: SynthVoice): void {
@@ -41,87 +32,22 @@ function disconnectVoice(voice: SynthVoice): void {
   }
 }
 
-function normalizePedal(song: ParsedMidi): PedalTransition[] {
-  const raw = Array.isArray(song.pedal) ? song.pedal : []
-  const transitions: PedalTransition[] = []
-  const sorted = raw
-    .map((event, index) => ({
-      time: Number(event.time),
-      down: Number(event.value) >= SUSTAIN_PEDAL_THRESHOLD,
-      index,
-    }))
-    .filter((event) => Number.isFinite(event.time))
-    .sort((a, b) => a.time - b.time || a.index - b.index)
-  for (const event of sorted) {
-    const time = Math.max(0, event.time)
-    const previous = transitions[transitions.length - 1]
-    if (previous && Math.abs(previous.time - time) < 1e-9) previous.down = event.down
-    else transitions.push({ time, down: event.down })
-  }
-  return transitions
-}
-
 /**
- * Build a sorted note timeline with CC64 sustain-pedal applied.
- * A note released while the pedal is down keeps ringing until the next pedal-up.
+ * Legacy oscillator fallback. Its voice recipe (triangle + 3 sine partials, the same envelope) is kept
+ * unchanged so playback remains available while Salamander samples load, or when sample loading fails.
  */
-function buildSynthSpans(song: ParsedMidi): SynthNoteSpan[] {
-  const spans: SynthNoteSpan[] = []
-  let sorted = true
-  let previousStart = -Infinity
-  for (const note of song.notes ?? []) {
-    const start = Number(note.start)
-    const end = Number(note.end)
-    const pitch = Number(note.pitch)
-    if (!Number.isFinite(start) || !Number.isFinite(end) || !Number.isFinite(pitch)) continue
-    const clippedStart = Math.max(0, start)
-    if (end <= clippedStart) continue
-    if (clippedStart < previousStart) sorted = false
-    previousStart = clippedStart
-    spans.push({ note, start: clippedStart, end })
-  }
-  if (!sorted) spans.sort((a, b) => a.start - b.start || a.note.pitch - b.note.pitch)
-
-  const pedal = normalizePedal(song)
-  if (!pedal.length) return spans
-
-  const times = pedal.map((transition) => transition.time)
-  const nextUp = new Int32Array(pedal.length)
-  let upcomingUp = -1
-  for (let index = pedal.length - 1; index >= 0; index -= 1) {
-    if (!pedal[index].down) upcomingUp = index
-    nextUp[index] = upcomingUp
-  }
-  const songEnd = Number.isFinite(song.duration) ? Math.max(0, song.duration) : Infinity
-
-  for (const span of spans) {
-    // Find the pedal state at the keyboard release (`span.end`).
-    let low = 0
-    let high = times.length
-    while (low < high) {
-      const middle = (low + high) >> 1
-      if (times[middle] <= span.end) low = middle + 1
-      else high = middle
-    }
-    const stateIndex = low - 1
-    if (stateIndex < 0 || !pedal[stateIndex].down) continue
-    const releaseIndex = nextUp[stateIndex]
-    const pedalUp = releaseIndex >= 0 ? pedal[releaseIndex].time : songEnd
-    if (Number.isFinite(pedalUp) && pedalUp > span.end) span.end = pedalUp
-  }
-  return spans
-}
-
 export class SynthPiano {
   private ctx: AudioContext | null = null
   private voices: SynthVoice[] = []
-  private spans: SynthNoteSpan[] = []
+  private spans: PianoNoteSpan[] = []
   private nextIndex = 0
   private volume = 0.8
 
+  constructor(private readonly getSharedContext?: () => AudioContext) {}
+
   ensureContext(): AudioContext {
     if (!this.ctx || this.ctx.state === 'closed') {
-      this.ctx = new AudioContext({ latencyHint: 'interactive' })
+      this.ctx = this.getSharedContext ? this.getSharedContext() : new AudioContext({ latencyHint: 'interactive' })
     }
     return this.ctx
   }
@@ -212,7 +138,7 @@ export class SynthPiano {
     this.stopAll()
     const ctx = this.ensureContext()
     this.volume = volume
-    const spans = buildSynthSpans(song)
+    const spans = buildPianoSpans(song)
     this.spans = spans
     const time = Math.max(0, Number.isFinite(fromTime) ? fromTime : 0)
     let firstFuture = spans.length
@@ -254,7 +180,7 @@ export class SynthPiano {
     this.stopAll()
     const ctx = this.ctx
     this.ctx = null
-    if (ctx && ctx.state !== 'closed') {
+    if (!this.getSharedContext && ctx && ctx.state !== 'closed') {
       void ctx.close().catch(() => undefined)
     }
   }
@@ -271,15 +197,62 @@ export class PlaybackEngine {
   private mediaClipStart = 0
   private mediaClipEnd: number | null = null
   private audioEnabled = true
-  private synth = new SynthPiano()
+  private audioContext: AudioContext | null = null
+  private synth = new SynthPiano(() => this.ensureAudioContext())
+  private sampler = new SampledPiano(() => this.ensureAudioContext())
+  private activePiano: 'synth' | 'sample' | null = null
   private lastDriftCheck = 0
   private playToken = 0
+
+  private ensureAudioContext(): AudioContext {
+    if (!this.audioContext || this.audioContext.state === 'closed') {
+      this.audioContext = new AudioContext({ latencyHint: 'interactive' })
+    }
+    return this.audioContext
+  }
+
+  private async resumeAudioContext(): Promise<void> {
+    const ctx = this.ensureAudioContext()
+    if (ctx.state === 'suspended') await ctx.resume()
+  }
+
+  private usesOriginalAudio(): boolean {
+    return !!this.media && this.audioEnabled
+  }
+
+  private prepareSamplesForSong(): void {
+    if (!this.song || this.usesOriginalAudio()) return
+    void pianoSampleBank.prepareSong(this.song)
+  }
+
+  private startPianoForToken(song: ParsedMidi, token: number): void {
+    if (this.usesOriginalAudio()) return
+    if (pianoSampleBank.isReadyFor(song)) {
+      this.synth.stopAll()
+      this.sampler.start(song, this.getTime())
+      this.activePiano = 'sample'
+      return
+    }
+    this.sampler.stopAll()
+    this.synth.start(song, this.getTime())
+    this.activePiano = 'synth'
+    if (pianoSampleBank.getStatus().state === 'error') return
+    void pianoSampleBank.prepareSong(song).then((status) => {
+      if (status.state !== 'ready') return
+      if (!this.playing || token !== this.playToken || this.usesOriginalAudio() || this.song !== song || this.activePiano === 'sample') return
+      const time = this.getTime()
+      this.synth.stopAll()
+      this.sampler.start(song, time)
+      this.activePiano = 'sample'
+    })
+  }
 
   setSong(song: ParsedMidi): void {
     this.pause()
     this.song = song
     this.duration = Math.max(0, song.duration)
     this.stop()
+    pianoSampleBank.retainSong(song)
   }
 
   setDuration(seconds: number): void {
@@ -295,6 +268,7 @@ export class PlaybackEngine {
     this.mediaClipEnd = clipEnd !== null && Number.isFinite(clipEnd) ? clipEnd : null
     this.audioEnabled = enabled
     void url
+    if (!enabled) this.prepareSamplesForSong()
   }
 
   private mediaTarget(time: number): number {
@@ -327,21 +301,27 @@ export class PlaybackEngine {
     this.playing = true
     const token = ++this.playToken
     const t = this.baseTime
-    const usesMedia = !!this.media && this.audioEnabled
-    if (usesMedia && this.media) {
+    this.lastDriftCheck = performance.now()
+
+    if (this.usesOriginalAudio() && this.media) {
+      this.activePiano = null
+      this.synth.stopAll()
+      this.sampler.stopAll()
       const target = this.mediaTarget(t)
       if (target >= 0 && target < this.mediaLimit()) {
         this.media.currentTime = target
         this.media.play().catch(() => undefined)
       }
-    } else {
-      this.synth.resume().then(() => {
-        if (this.playing && token === this.playToken) this.synth.start(this.song!, this.getTime())
-      }).catch((error) => {
-        if (this.playing && token === this.playToken) console.error('Piano Bell synth playback failed', error)
-      })
+      return
     }
-    this.lastDriftCheck = performance.now()
+
+    const song = this.song
+    this.resumeAudioContext().then(() => {
+      if (!this.playing || token !== this.playToken || this.usesOriginalAudio()) return
+      this.startPianoForToken(song, token)
+    }).catch((error) => {
+      if (this.playing && token === this.playToken) console.error('Piano Bell synth playback failed', error)
+    })
   }
 
   pause(): void {
@@ -351,6 +331,8 @@ export class PlaybackEngine {
     this.playToken += 1
     this.media?.pause()
     this.synth.stopAll()
+    this.sampler.stopAll()
+    this.activePiano = null
   }
 
   stop(): void {
@@ -364,6 +346,8 @@ export class PlaybackEngine {
       this.media.currentTime = Math.max(0, reset)
     }
     this.synth.stopAll()
+    this.sampler.stopAll()
+    this.activePiano = null
   }
 
   seek(seconds: number): void {
@@ -377,14 +361,17 @@ export class PlaybackEngine {
   /** Call from requestAnimationFrame; applies small media drift corrections like Trifle's AudioPlayback. */
   tick(): number {
     const t = this.getTime()
-    if (this.playing) this.synth.scheduleAhead(t)
-    if (this.playing && this.media && this.audioEnabled) {
+    if (this.playing) {
+      if (this.activePiano === 'sample') this.sampler.scheduleAhead(t)
+      else if (this.activePiano === 'synth') this.synth.scheduleAhead(t)
+    }
+    if (this.playing && this.usesOriginalAudio()) {
       const now = performance.now()
       if (now - this.lastDriftCheck > 250) {
         this.lastDriftCheck = now
         const target = this.mediaTarget(t)
-        if (target >= 0 && target < this.mediaLimit() && Math.abs(this.media.currentTime - target) > 0.08) {
-          this.media.currentTime = target
+        if (target >= 0 && target < this.mediaLimit() && Math.abs(this.media!.currentTime - target) > 0.08) {
+          this.media!.currentTime = target
         }
       }
     }
@@ -401,6 +388,13 @@ export class PlaybackEngine {
     this.playing = false
     this.media?.pause()
     this.synth.dispose()
+    this.sampler.dispose()
+    this.activePiano = null
+    const ctx = this.audioContext
+    this.audioContext = null
+    if (ctx && ctx.state !== 'closed') {
+      void ctx.close().catch(() => undefined)
+    }
   }
 }
 

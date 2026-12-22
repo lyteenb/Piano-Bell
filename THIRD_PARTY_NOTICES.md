@@ -14,6 +14,12 @@ Piano Bell is a non-commercial open-source project. Original application code in
 - Weights: `Wayne42/DuET` epoch83 (CC BY-NC 4.0). Non-commercial use only. The original weights are not modified; this project exports the official weights to ONNX FP32 and adds cross-cache/beat/phase graph outputs.
 - ONNX FP32 pack: `ioprlef/Piano-Bell-DuET-ONNX` on Hugging Face (CC BY-NC 4.0). Export script: `scripts/models/export_duet_onnx.py`.
 
+### Salamander Grand Piano V3 (piano sample instrument)
+- Instrument: Salamander Grand Piano V3 (Yamaha C5), recorded by **Alexander Holm**, licensed under **CC BY 3.0** (https://creativecommons.org/licenses/by/3.0/). Source: https://archive.org/details/SalamanderGrandPianoV3.
+- OGG packaging: `@audio-samples/piano-velocity1`, `piano-velocity5`, `piano-velocity10`, `piano-velocity15`, `piano-release`, `piano-pedals`, and `piano-harmonics` v1.0.5 (NPM wrappers, MIT).
+- Piano Bell selects 4 velocity layers (`v1 / v5 / v10 / v15`), 30 minor-third roots (A0–C8 / MIDI 21–108), 88 release samples, 4 pedal samples, and the 23-note `harmS` resonance subset.
+- Modifications by Piano Bell: files are renamed with URL-safe note names (`#` → `s`) and indexed by `manifest.json`; at runtime the browser decodes samples to 32 kHz and truncates long piano tones with a smooth fade for memory efficiency. The OGG files themselves are copied unmodified. Hosted pack (not committed to this repository): `ioprlef/Piano-Bell-Salamander-Piano` on Hugging Face; local development uses gitignored `local-models/piano/` prepared by `scripts/models/prepare_salamander_piano.mjs`.
+
 ## Visualizer, score and optional cleanup references
 
 ### Trifle

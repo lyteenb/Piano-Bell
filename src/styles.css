@@ -228,6 +228,8 @@ p { color: var(--muted); line-height: 1.7; }
 .inspector-slider { padding: 2px 0; }
 .inspector-slider-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 3px; color: #43555f; font-size: 11px; }
 .inspector-slider-head span:last-child { color: var(--felt); font-size: 10px; }
+.inspector-field-block { display: flex; flex-direction: column; gap: 7px; padding: 2px 0 4px; }
+.piano-sample-status { line-height: 1.35; }
 .channel-color-grid { display: grid; grid-template-columns: repeat(8, 1fr); gap: 5px; padding-top: 4px; }
 .channel-color-grid label { position: relative; display: block; height: 27px; overflow: hidden; border: 1px solid var(--line); border-radius: 6px; background: white; cursor: pointer; }
 .channel-color-grid label span { position: absolute; z-index: 1; left: 4px; top: 5px; color: rgba(0,0,0,0.55); font: 8px "IBM Plex Mono", monospace; pointer-events: none; }

@@ -8,7 +8,8 @@ import {
   IconPlayerPause, IconPlayerPlay, IconPlayerStop, IconRotateClockwise, IconMaximize,
   IconEyeOff, IconEye, IconDownload, IconPhoto, IconVideo, IconDeviceFloppy,
 } from '@tabler/icons-react'
-import type { ParsedMidi, SyncMap } from '../lib/types'
+import type { AudioSourceMode, ParsedMidi, SyncMap } from '../lib/types'
+import { canUseOriginalAudio, normalizeAudioSource } from '../lib/store'
 import {
   cloneSettings, cssColor, DEFAULT_EXPORT_SETTINGS, fromHexInput, toHexInput,
   TRIFLE_CHANNEL_COLORS, type ExportSettings, type VisualSettings,
@@ -17,12 +18,15 @@ import { TrifleRenderer, type StageAssets } from '../lib/visualizer/renderer'
 import { PlaybackEngine } from '../lib/visualizer/playback'
 import { WebMidiOut } from '../lib/visualizer/webMidi'
 import { decodeAudioBufferForExport, encoderSupport, exportFrameCount, exportWaterfallVideo, sliceAudioBuffer } from '../lib/visualizer/export'
+import { PianoSampleStatusLine } from './PianoSampleStatusLine'
 import { ScoreView, type ScoreViewHandle } from './ScoreView'
 
 interface WaterfallStageProps {
   song: ParsedMidi
   sourceUrl: string | null
   sourceKind: 'audio' | 'video' | 'midi' | null
+  audioSource: AudioSourceMode
+  onAudioSourceChange: (next: AudioSourceMode) => void
   sourceFile: Blob | null
   sourceName: string
   title: string
@@ -58,7 +62,7 @@ function formatTime(t: number): string {
 }
 
 export function WaterfallStage({
-  song, sourceUrl, sourceKind, sourceFile, sourceName, title, clipStart = 0, clipEnd = null, musicxml, sync,
+  song, sourceUrl, sourceKind, audioSource, onAudioSourceChange, sourceFile, sourceName, title, clipStart = 0, clipEnd = null, musicxml, sync,
   settings, onSettingsChange, onSaveMidi,
 }: WaterfallStageProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null)
@@ -73,6 +77,10 @@ export function WaterfallStage({
   const rafRef = useRef(0)
   const settingsRef = useRef(settings)
   settingsRef.current = settings
+  const playingRef = useRef(false)
+  const audioSourceRef = useRef(audioSource)
+  audioSourceRef.current = audioSource
+  const appliedAudioSourceRef = useRef<AudioSourceMode>(audioSource)
   const [playing, setPlaying] = useState(false)
   const [time, setTime] = useState(0)
   const [hiddenUi, setHiddenUi] = useState(false)
@@ -85,6 +93,9 @@ export function WaterfallStage({
   const [midiEnabled, setMidiEnabled] = useState(false)
   const [midiName, setMidiName] = useState('')
   const [exportAbort, setExportAbort] = useState<AbortController | null>(null)
+  const canUseOriginal = canUseOriginalAudio(sourceKind, sourceUrl)
+  const effectiveAudioSource = normalizeAudioSource(audioSource, sourceKind, sourceUrl)
+  const setPlayingState = (value: boolean) => { playingRef.current = value; setPlaying(value) }
 
   const update = (mutator: (draft: VisualSettings) => void) => {
     const next = cloneSettings(settings)
@@ -101,20 +112,34 @@ export function WaterfallStage({
   useEffect(() => {
     const engine = engineRef.current
     if (!engine) return
+    const useOriginal = normalizeAudioSource(audioSourceRef.current, sourceKind, sourceUrl) === 'original'
     engine.setSong(song)
-    engine.setMedia(mediaRef.current, sourceUrl, settings.audio.offsetSeconds, settings.audio.enabled, clipStart, clipEnd)
+    engine.setMedia(mediaRef.current, sourceUrl, settingsRef.current.audio.offsetSeconds, useOriginal, clipStart, clipEnd)
     webMidiRef.current.setSong(song)
-    setPlaying(false)
+    appliedAudioSourceRef.current = audioSourceRef.current
+    setPlayingState(false)
     setTime(0)
     setExportSettings((e) => ({ ...e, startSeconds: 0, endSeconds: Math.min(song.duration, 30) }))
-  }, [song, sourceUrl, clipStart, clipEnd])
+  }, [song, sourceUrl, sourceKind, clipStart, clipEnd])
+
+  useEffect(() => {
+    engineRef.current?.setMediaOffset(settings.audio.offsetSeconds)
+  }, [settings.audio.offsetSeconds])
 
   useEffect(() => {
     const engine = engineRef.current
-    if (!engine) return
-    engine.setMediaOffset(settings.audio.offsetSeconds)
-    engine.setAudioEnabled(settings.audio.enabled)
-  }, [settings.audio.offsetSeconds, settings.audio.enabled])
+    if (!engine || appliedAudioSourceRef.current === audioSource) return
+    appliedAudioSourceRef.current = audioSource
+    const wasPlaying = engine.isPlaying()
+    const position = engine.getTime()
+    const useOriginal = normalizeAudioSource(audioSource, sourceKind, sourceUrl) === 'original'
+    engine.setMedia(mediaRef.current, sourceUrl, settingsRef.current.audio.offsetSeconds, useOriginal, clipStart, clipEnd)
+    engine.seek(position)
+    if (wasPlaying) engine.play()
+    setPlayingState(wasPlaying)
+    setTime(position)
+    webMidiRef.current.reset(song, position)
+  }, [audioSource, sourceKind, sourceUrl, song, clipStart, clipEnd])
 
   useEffect(() => {
     if (!bgImageUrl) return
@@ -147,6 +172,7 @@ export function WaterfallStage({
       const host = stageRef.current
       if (engine && canvas && host) {
         const t = engine.tick()
+        if (playingRef.current && !engine.isPlaying()) setPlayingState(false)
         const w = host.clientWidth, h = host.clientHeight
         const s = settingsRef.current
         const ctx = canvas.getContext('2d')
@@ -179,10 +205,10 @@ export function WaterfallStage({
   const togglePlay = () => {
     const engine = engineRef.current
     if (!engine) return
-    if (engine.isPlaying()) { engine.pause(); setPlaying(false); webMidiRef.current.reset(song, engine.getTime()) }
-    else { engine.play(); setPlaying(true) }
+    if (engine.isPlaying()) { engine.pause(); setPlayingState(false); webMidiRef.current.reset(song, engine.getTime()) }
+    else { engine.play(); setPlayingState(true) }
   }
-  const stop = () => { engineRef.current?.stop(); setPlaying(false); setTime(0); webMidiRef.current.reset(song, 0) }
+  const stop = () => { engineRef.current?.stop(); setPlayingState(false); setTime(0); webMidiRef.current.reset(song, 0) }
   const seek = (value: number) => {
     engineRef.current?.seek(value)
     setTime(value)
@@ -411,9 +437,24 @@ export function WaterfallStage({
               <Accordion.Control>音频同步与 MIDI 输出</Accordion.Control>
               <Accordion.Panel>
                 <Stack gap="sm">
-                  <SwitchSetting label="播放外部音频" checked={settings.audio.enabled} onChange={(v) => update((d) => { d.audio.enabled = v })} />
-                  <SliderSetting label="音频偏移" value={settings.audio.offsetSeconds} min={-10} max={10} step={0.01} unit="s" onChange={(v) => update((d) => { d.audio.offsetSeconds = v })} />
-                  <Text size="xs" c="dimmed">源音频/视频：{sourceName || '无（使用内置钢琴合成）'}</Text>
+                  <div className="inspector-field-block">
+                    <div className="inspector-slider-head"><span>音源</span><span className="mono">{effectiveAudioSource === 'original' ? '原音频' : 'MIDI 合成'}</span></div>
+                    <SegmentedControl
+                      fullWidth size="xs" color="felt" aria-label="播放音源"
+                      value={effectiveAudioSource}
+                      onChange={(value) => onAudioSourceChange(value as AudioSourceMode)}
+                      data={[
+                        { label: 'MIDI 合成', value: 'synth' },
+                        { label: '原音频', value: 'original', disabled: !canUseOriginal },
+                      ]}
+                    />
+                    {!canUseOriginal && <Text size="xs" c="dimmed">纯 MIDI 项目没有原音频，仅可使用 MIDI 合成。</Text>}
+                    {effectiveAudioSource === 'synth' && <PianoSampleStatusLine compact />}
+                  </div>
+                  {effectiveAudioSource === 'original' && (
+                    <SliderSetting label="音频偏移" value={settings.audio.offsetSeconds} min={-10} max={10} step={0.01} unit="s" onChange={(v) => update((d) => { d.audio.offsetSeconds = v })} />
+                  )}
+                  <Text size="xs" c="dimmed">源音频/视频：{sourceName || '无（MIDI 合成使用 Salamander Grand Piano V3）'}</Text>
                   <Button size="xs" variant={midiEnabled ? 'filled' : 'light'} color={midiEnabled ? 'felt' : 'dark'} onClick={toggleMidi}>{midiEnabled ? `关闭 Web MIDI · ${midiName}` : '启用 Web MIDI 输出'}</Button>
                   <Button size="xs" variant="light" color="dark" leftSection={<IconDeviceFloppy size={14} />} onClick={onSaveMidi}>保存当前演奏 MIDI</Button>
                 </Stack>

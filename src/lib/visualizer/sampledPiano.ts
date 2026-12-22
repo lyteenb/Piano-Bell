@@ -1,0 +1,334 @@
+import { pianoSampleBank } from './pianoSamples'
+import {
+  buildPianoSpans,
+  chooseVelocityLayer,
+  clampPianoPitch,
+  damperSecondsForPitch,
+  nearestHarmonicRoot,
+  nearestPianoRoot,
+  nearestReleaseNote,
+  normalizePedal,
+  pianoHarmonicSampleKey,
+  pianoPedalSampleKey,
+  pianoReleaseSampleKey,
+  pianoVelocitySampleKey,
+  type PedalTransition,
+  type PianoNoteSpan,
+} from './pianoTimeline'
+
+const SYNTH_LOOKAHEAD_SECONDS = 0.75
+const MIN_NOTE_SECONDS = 0.04
+const MAX_SAMPLE_NOTE_SECONDS = 60
+const MAX_SAMPLED_VOICES = 64
+const VOICE_STEAL_FADE_SECONDS = 0.04
+const VOICE_STEAL_PADDING_SECONDS = 0.06
+const SAMPLE_MASTER_GAIN = 0.82
+const RELEASE_SAMPLE_GAIN = 0.02
+const HARMONIC_SAMPLE_GAIN = 0.85
+const PEDAL_DOWN_GAIN = 0.09
+const PEDAL_UP_GAIN = 0.06
+
+interface SampleVoice {
+  endAt: number
+  nodes: AudioNode[]
+  gain: GainNode
+  source: AudioBufferSourceNode
+  stealing: boolean
+}
+
+interface TransientVoice {
+  endAt: number
+  nodes: AudioNode[]
+  source: AudioBufferSourceNode
+}
+
+interface SampledOutput {
+  context: AudioContext
+  bus: GainNode
+  compressor: DynamicsCompressorNode
+  master: GainNode
+}
+
+function disconnectNodes(nodes: AudioNode[], source?: AudioBufferSourceNode): void {
+  if (source) {
+    try { source.stop() } catch { /* already stopped */ }
+  }
+  for (const node of nodes) {
+    try { node.disconnect() } catch { /* noop */ }
+  }
+}
+
+export class SampledPiano {
+  private ctx: AudioContext | null = null
+  private output: SampledOutput | null = null
+  private spans: PianoNoteSpan[] = []
+  private nextIndex = 0
+  private voices: SampleVoice[] = []
+  private transients: TransientVoice[] = []
+  private pedalTransitions: PedalTransition[] = []
+  private pedalNextIndex = 0
+  private volume = 0.8
+  private random = () => Math.random()
+
+  constructor(private readonly getContext: () => AudioContext) {}
+
+  private createOutput(ctx: AudioContext): SampledOutput {
+    if (this.output) {
+      try { this.output.bus.disconnect() } catch { /* noop */ }
+      try { this.output.compressor.disconnect() } catch { /* noop */ }
+      try { this.output.master.disconnect() } catch { /* noop */ }
+    }
+    const bus = ctx.createGain()
+    bus.gain.value = 1
+    const compressor = ctx.createDynamicsCompressor()
+    compressor.threshold.value = -8
+    compressor.knee.value = 10
+    compressor.ratio.value = 3
+    compressor.attack.value = 0.004
+    compressor.release.value = 0.2
+    const master = ctx.createGain()
+    master.gain.value = SAMPLE_MASTER_GAIN
+    bus.connect(compressor)
+    compressor.connect(master)
+    master.connect(ctx.destination)
+    return { context: ctx, bus, compressor, master }
+  }
+
+  private ensureOutput(): { ctx: AudioContext; output: SampledOutput } {
+    const ctx = this.getContext()
+    if (this.ctx !== ctx || !this.output || this.output.context !== ctx) {
+      this.ctx = ctx
+      this.output = this.createOutput(ctx)
+    }
+    return { ctx, output: this.output }
+  }
+
+  stopAll(): void {
+    for (const voice of this.voices) disconnectNodes(voice.nodes, voice.source)
+    for (const transient of this.transients) disconnectNodes(transient.nodes, transient.source)
+    this.voices = []
+    this.transients = []
+    this.spans = []
+    this.pedalTransitions = []
+    this.pedalNextIndex = 0
+    this.nextIndex = 0
+  }
+
+  private pruneVoices(ctx: AudioContext): void {
+    if (!this.voices.length) return
+    const now = ctx.currentTime
+    let write = 0
+    for (const voice of this.voices) {
+      if (voice.endAt > now) this.voices[write++] = voice
+      else disconnectNodes(voice.nodes, voice.source)
+    }
+    this.voices.length = write
+  }
+
+  private pruneTransients(ctx: AudioContext): void {
+    if (!this.transients.length) return
+    const now = ctx.currentTime
+    let write = 0
+    for (const transient of this.transients) {
+      if (transient.endAt > now) this.transients[write++] = transient
+      else disconnectNodes(transient.nodes, transient.source)
+    }
+    this.transients.length = write
+  }
+
+  private enforceVoiceLimit(ctx: AudioContext): void {
+    let liveVoices = 0
+    for (const voice of this.voices) if (!voice.stealing) liveVoices += 1
+    while (liveVoices >= MAX_SAMPLED_VOICES) {
+      const victim = this.voices.find((voice) => !voice.stealing)
+      if (!victim) break
+      const now = ctx.currentTime
+      try {
+        victim.gain.gain.cancelAndHoldAtTime(now)
+        victim.gain.gain.exponentialRampToValueAtTime(0.0001, now + VOICE_STEAL_FADE_SECONDS)
+        victim.source.stop(now + VOICE_STEAL_FADE_SECONDS + 0.01)
+      } catch { /* noop */ }
+      victim.stealing = true
+      victim.endAt = Math.min(victim.endAt, now + VOICE_STEAL_PADDING_SECONDS)
+      liveVoices -= 1
+    }
+  }
+
+  private scheduleOneShot(
+    ctx: AudioContext,
+    output: SampledOutput,
+    buffer: AudioBuffer,
+    when: number,
+    gainValue: number,
+    rate = 1,
+    fadeIn = 0.004,
+  ): void {
+    if (!(gainValue > 0) || !(rate > 0)) return
+    const source = ctx.createBufferSource()
+    source.buffer = buffer
+    source.playbackRate.value = rate
+    const gain = ctx.createGain()
+    const attack = Math.max(0.002, Math.min(0.05, fadeIn))
+    gain.gain.value = 0.0001
+    gain.gain.setValueAtTime(0.0001, when)
+    gain.gain.linearRampToValueAtTime(Math.max(0.0001, gainValue), when + attack)
+    source.connect(gain)
+    gain.connect(output.bus)
+    source.start(when)
+    const duration = buffer.duration / rate
+    this.transients.push({ endAt: when + duration + 0.06, nodes: [source, gain], source })
+  }
+
+  private scheduleSampledVoice(
+    ctx: AudioContext,
+    output: SampledOutput,
+    span: PianoNoteSpan,
+    when: number,
+    duration: number,
+    offsetBufferSeconds = 0,
+  ): void {
+    const pitch = clampPianoPitch(Number(span.note.pitch))
+    const root = nearestPianoRoot(pitch)
+    const choice = chooseVelocityLayer(Number(span.note.velocity))
+    const buffer = pianoSampleBank.getSample(pianoVelocitySampleKey(choice.layer, root))
+    if (!buffer) return
+
+    const rate = 2 ** ((pitch - root) / 12)
+    const offset = Math.max(0, Math.min(Math.max(0, buffer.duration - 0.02), offsetBufferSeconds))
+    const remaining = (buffer.duration - offset) / rate
+    if (remaining <= 0.02) return
+
+    this.enforceVoiceLimit(ctx)
+    const source = ctx.createBufferSource()
+    source.buffer = buffer
+    source.playbackRate.value = rate
+    const gain = ctx.createGain()
+    const voiceGain = Math.max(0.0005, choice.gain * this.volume)
+    const attack = Math.min(0.005, Math.max(0.002, remaining * 0.1))
+    gain.gain.value = 0.0001
+    gain.gain.setValueAtTime(0.0001, when)
+    gain.gain.linearRampToValueAtTime(voiceGain, when + attack)
+
+    const damper = damperSecondsForPitch(pitch)
+    const soundDuration = Math.min(duration, remaining)
+    const releaseAt = when + soundDuration
+    const dampedBeforeSampleEnd = duration < remaining - 0.01
+    if (dampedBeforeSampleEnd) {
+      gain.gain.setValueAtTime(voiceGain, releaseAt)
+      gain.gain.exponentialRampToValueAtTime(0.0001, releaseAt + damper)
+    }
+    source.connect(gain)
+    gain.connect(output.bus)
+    source.start(when, offset)
+
+    let endAt: number
+    if (dampedBeforeSampleEnd) {
+      const stopAt = releaseAt + damper + 0.06
+      try { source.stop(stopAt) } catch { /* noop */ }
+      endAt = stopAt + 0.04
+    } else {
+      endAt = when + remaining + 0.05
+    }
+    this.voices.push({ endAt, nodes: [source, gain], gain, source, stealing: false })
+
+    if (!dampedBeforeSampleEnd) return
+    const velocityNorm = Math.max(0.05, Math.min(1, Number(span.note.velocity) / 127))
+    const releaseNote = nearestReleaseNote(pitch)
+    const releaseBuffer = pianoSampleBank.getSample(pianoReleaseSampleKey(releaseNote))
+    if (releaseBuffer) {
+      const releaseRate = 2 ** ((pitch - releaseNote) / 12)
+      const releaseGain = RELEASE_SAMPLE_GAIN * velocityNorm * (0.7 + this.random() * 0.3)
+      this.scheduleOneShot(ctx, output, releaseBuffer, releaseAt, releaseGain, releaseRate, 0.003)
+    }
+    const harmonicRoot = nearestHarmonicRoot(pitch)
+    if (harmonicRoot !== null) {
+      const harmonicBuffer = pianoSampleBank.getSample(pianoHarmonicSampleKey(harmonicRoot))
+      if (harmonicBuffer) {
+        const harmonicRate = 2 ** ((pitch - harmonicRoot) / 12)
+        const harmonicGain = HARMONIC_SAMPLE_GAIN * velocityNorm * (0.65 + this.random() * 0.35)
+        this.scheduleOneShot(ctx, output, harmonicBuffer, releaseAt, harmonicGain, harmonicRate, 0.003)
+      }
+    }
+  }
+
+  start(song: Parameters<typeof buildPianoSpans>[0], fromTime = 0, volume = 0.8): void {
+    this.stopAll()
+    const { ctx, output } = this.ensureOutput()
+    this.volume = volume
+    const spans = buildPianoSpans(song)
+    this.spans = spans
+    this.pedalTransitions = normalizePedal(song)
+    const time = Math.max(0, Number.isFinite(fromTime) ? fromTime : 0)
+    const pedalStart = this.pedalTransitions.findIndex((transition) => transition.time >= time - 0.005)
+    this.pedalNextIndex = pedalStart >= 0 ? pedalStart : this.pedalTransitions.length
+
+    let firstFuture = spans.length
+    for (let index = 0; index < spans.length; index += 1) {
+      const span = spans[index]
+      if (span.start >= time) {
+        firstFuture = index
+        break
+      }
+      if (span.end > time) {
+        const pitch = clampPianoPitch(Number(span.note.pitch))
+        const root = nearestPianoRoot(pitch)
+        const choice = chooseVelocityLayer(Number(span.note.velocity))
+        const buffer = pianoSampleBank.getSample(pianoVelocitySampleKey(choice.layer, root))
+        const rate = 2 ** ((pitch - root) / 12)
+        const elapsed = Math.max(0, time - span.start)
+        const offset = buffer ? Math.min(Math.max(0, buffer.duration - 0.02), elapsed * rate) : 0
+        const duration = Math.min(MAX_SAMPLE_NOTE_SECONDS, Math.max(MIN_NOTE_SECONDS, span.end - time))
+        this.scheduleSampledVoice(ctx, output, span, ctx.currentTime + 0.02, duration, offset)
+      }
+    }
+    this.nextIndex = firstFuture
+    this.scheduleAhead(time)
+  }
+
+  scheduleAhead(currentTime: number): void {
+    const ctx = this.ctx
+    const output = this.output
+    if (!ctx || !output || ctx.state === 'closed') return
+    this.pruneVoices(ctx)
+    this.pruneTransients(ctx)
+    const horizon = currentTime + SYNTH_LOOKAHEAD_SECONDS
+
+    while (this.pedalNextIndex < this.pedalTransitions.length) {
+      const transition = this.pedalTransitions[this.pedalNextIndex]
+      if (transition.time > horizon) break
+      this.pedalNextIndex += 1
+      if (transition.time < currentTime - 0.02) continue
+      const delay = Math.max(0, transition.time - currentTime)
+      const when = ctx.currentTime + Math.max(0.015, delay + 0.01)
+      const names = transition.down ? ['down1', 'down2'] : ['up1', 'up2']
+      const buffer = pianoSampleBank.getSample(pianoPedalSampleKey(names[this.random() > 0.5 ? 1 : 0]))
+      if (!buffer) continue
+      const baseGain = transition.down ? PEDAL_DOWN_GAIN : PEDAL_UP_GAIN
+      const gain = baseGain * this.volume * (0.6 + this.random() * 0.5)
+      this.scheduleOneShot(ctx, output, buffer, when, gain, 1, 0.004)
+    }
+
+    if (!this.spans.length || this.nextIndex >= this.spans.length) return
+    while (this.nextIndex < this.spans.length) {
+      const span = this.spans[this.nextIndex]
+      if (span.start > horizon) break
+      this.nextIndex += 1
+      if (span.end <= currentTime) continue
+      const delay = Math.max(0, span.start - currentTime)
+      const when = ctx.currentTime + Math.max(0.015, delay + 0.01)
+      const duration = Math.min(MAX_SAMPLE_NOTE_SECONDS, Math.max(MIN_NOTE_SECONDS, span.end - Math.max(span.start, currentTime)))
+      this.scheduleSampledVoice(ctx, output, span, when, duration)
+    }
+  }
+
+  dispose(): void {
+    this.stopAll()
+    if (this.output) {
+      try { this.output.bus.disconnect() } catch { /* noop */ }
+      try { this.output.compressor.disconnect() } catch { /* noop */ }
+      try { this.output.master.disconnect() } catch { /* noop */ }
+    }
+    this.output = null
+    this.ctx = null
+  }
+}

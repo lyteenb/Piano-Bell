@@ -1,4 +1,5 @@
 export type AppMode = 'input' | 'transcribe' | 'review' | 'score' | 'perform'
+export type AudioSourceMode = 'synth' | 'original'
 
 export interface MidiNoteEvent {
   id: string
@@ -155,6 +156,7 @@ export interface ProjectRecord {
   createdAt: number
   updatedAt: number
   sourceKind: 'audio' | 'video' | 'midi'
+  audioSource?: AudioSourceMode
   sourceName: string
   duration: number
   hasAudio: boolean

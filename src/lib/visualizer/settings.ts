@@ -116,6 +116,7 @@ export interface ScoreSettings {
 }
 
 export interface AudioSettings {
+  /** Legacy mirror of `audioSource === 'original'`; playback uses the project-level `audioSource` field. */
   enabled: boolean
   offsetSeconds: number
 }
@@ -208,7 +209,7 @@ export const DEFAULT_VISUAL_SETTINGS: VisualSettings = {
     enabled: true, displayEffect: 'cursorLine', width: 1, y: 0.07, removeBackground: false,
     mainColor: 'ffffffff', brightness: 1, cursorColor: '00a8cfff', cursorBrightness: 1,
   },
-  audio: { enabled: true, offsetSeconds: 0 },
+  audio: { enabled: false, offsetSeconds: 0 },
   scoreMeasureOffset: 0,
 }
 

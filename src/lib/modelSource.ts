@@ -1,6 +1,7 @@
 export interface ModelSources {
   transkunBase: string
   duetBase: string
+  pianoBase: string
 }
 
 const STORAGE_KEY = 'piano-bell.model-sources.v1'
@@ -9,20 +10,24 @@ export const DEFAULT_MODEL_SOURCES: ModelSources = {
   transkunBase: 'https://hf-mirror.com/TuesdayCrowd/transkun-onnx/resolve/main/',
   // DuET has no official ONNX release. This pack is exported verbatim at FP32 by our build script.
   duetBase: 'https://hf-mirror.com/ioprlef/Piano-Bell-DuET-ONNX/resolve/main/',
+  // Salamander Grand Piano V3 OGG pack prepared by scripts/models/prepare_salamander_piano.mjs.
+  pianoBase: 'https://hf-mirror.com/ioprlef/Piano-Bell-Salamander-Piano/resolve/main/',
 }
 
 export const FALLBACK_MODEL_SOURCES: ModelSources = {
   transkunBase: 'https://huggingface.co/TuesdayCrowd/transkun-onnx/resolve/main/',
   duetBase: 'https://huggingface.co/ioprlef/Piano-Bell-DuET-ONNX/resolve/main/',
+  pianoBase: 'https://huggingface.co/ioprlef/Piano-Bell-Salamander-Piano/resolve/main/',
 }
 
 export const LOCAL_MODEL_SOURCES: ModelSources = {
   transkunBase: '/local-models/transkun/',
   duetBase: '/local-models/duet-onnx-v1/',
+  pianoBase: '/local-models/piano/',
 }
 
 export function isLocalModelSource(sources: ModelSources): boolean {
-  return sources.transkunBase.startsWith('/') || sources.duetBase.startsWith('/')
+  return sources.transkunBase.startsWith('/') || sources.duetBase.startsWith('/') || sources.pianoBase.startsWith('/')
 }
 
 export function getDefaultModelSources(): ModelSources {
@@ -39,6 +44,7 @@ export function getModelSources(): ModelSources {
     return {
       transkunBase: parsed.transkunBase?.trim() || fallback.transkunBase,
       duetBase: parsed.duetBase?.trim() || fallback.duetBase,
+      pianoBase: parsed.pianoBase?.trim() || fallback.pianoBase,
     }
   } catch {
     return fallback
@@ -52,6 +58,14 @@ export function setModelSources(sources: ModelSources): void {
 
 export function withTrailingSlash(base: string): string {
   return base.endsWith('/') ? base : `${base}/`
+}
+
+export function getPianoSampleSources(): { primary: string; fallback: string } {
+  const sources = getModelSources()
+  return {
+    primary: withTrailingSlash(sources.pianoBase),
+    fallback: withTrailingSlash(isLocalModelSource(sources) ? DEFAULT_MODEL_SOURCES.pianoBase : FALLBACK_MODEL_SOURCES.pianoBase),
+  }
 }
 
 const MODEL_CACHE = 'piano-bell-models-v2'

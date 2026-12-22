@@ -7,6 +7,7 @@ import { parseMidiFile } from '../lib/midi'
 import { DEFAULT_ENGRAVING_CONFIG, type EngravingConfig, type ParsedMidi } from '../lib/types'
 import { PlaybackEngine } from '../lib/visualizer/playback'
 import { DuetOptionsPanel } from './DuetOptionsPanel'
+import { PianoSampleStatusLine } from './PianoSampleStatusLine'
 import { PianoRollPreview } from './Stages'
 
 export interface MidiModalSelection {
@@ -219,6 +220,7 @@ export function MidiPreviewModal({ opened, file, onCancel, onConfirm }: MidiPrev
                   <Text size="xs" className="mono clip-time-readout">{formatClock(currentTime, true)} / {formatClock(parsed.duration, true)}</Text>
                 </Group>
               </Group>
+              <PianoSampleStatusLine compact />
 
               <div className={`clip-duet-option ${skipDuet ? 'is-active' : ''}`}>
                 <div>

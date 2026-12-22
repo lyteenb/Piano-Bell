@@ -13,6 +13,7 @@ const LOCAL_MODEL_MIME: Record<string, string> = {
   '.f32': 'application/octet-stream',
   '.i32': 'application/octet-stream',
   '.bin': 'application/octet-stream',
+  '.ogg': 'audio/ogg',
 }
 
 /**

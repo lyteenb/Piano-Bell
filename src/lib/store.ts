@@ -1,7 +1,7 @@
 import { Store } from '@tanstack/store'
 import {
   DEFAULT_CLEANUP_OPTIONS, DEFAULT_ENGRAVING_CONFIG,
-  type AppMode, type CleanupOptions, type DuetArtifacts, type EngravingConfig,
+  type AppMode, type AudioSourceMode, type CleanupOptions, type DuetArtifacts, type EngravingConfig,
   type ParsedMidi, type ProjectRecord, type TranskunResult,
 } from './types'
 import { cloneSettings, DEFAULT_VISUAL_SETTINGS, type VisualSettings } from './visualizer/settings'
@@ -25,6 +25,7 @@ export interface StudioState {
   sourceUrl: string | null
   sourceBlob: Blob | null
   sourceKind: 'audio' | 'video' | 'midi' | null
+  audioSource: AudioSourceMode
   sourceName: string
   clipStart: number
   clipEnd: number | null
@@ -55,6 +56,7 @@ export const initialStudioState: StudioState = {
   sourceUrl: null,
   sourceBlob: null,
   sourceKind: null,
+  audioSource: 'synth',
   sourceName: '',
   clipStart: 0,
   clipEnd: null,
@@ -72,6 +74,14 @@ export const initialStudioState: StudioState = {
   gpu: { checked: false, supported: false, label: '尚未检测' },
   settingsOpen: false,
   helpOpen: false,
+}
+
+export function canUseOriginalAudio(sourceKind: StudioState['sourceKind'], sourceUrl: string | null): boolean {
+  return !!sourceUrl && (sourceKind === 'audio' || sourceKind === 'video')
+}
+
+export function normalizeAudioSource(mode: AudioSourceMode | undefined, sourceKind: StudioState['sourceKind'], sourceUrl: string | null): AudioSourceMode {
+  return mode === 'original' && canUseOriginalAudio(sourceKind, sourceUrl) ? 'original' : 'synth'
 }
 
 export const studioStore = new Store<StudioState>(initialStudioState)
@@ -104,6 +114,7 @@ export function buildProjectRecord(state: StudioState): ProjectRecord {
     createdAt: Date.now(),
     updatedAt: Date.now(),
     sourceKind: state.sourceKind ?? 'midi',
+    audioSource: state.audioSource,
     sourceName: state.sourceName,
     duration: state.playbackMidi?.duration ?? state.performanceMidi?.duration ?? 0,
     hasAudio: !!state.sourceBlob,
