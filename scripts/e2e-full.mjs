@@ -121,6 +121,50 @@ await page.waitForFunction(() => document.querySelector('[aria-label="钢琴采�
 await page.getByRole('button', { name: /进入演奏瀑布流/ }).click()
 await page.waitForSelector('.waterfall-stage', { timeout: 30000 })
 await page.waitForTimeout(900)
+const closedLayout = await page.evaluate(() => {
+  const rect = (selector) => { const r = document.querySelector(selector)?.getBoundingClientRect(); return r ? { x: Math.round(r.x), y: Math.round(r.y), w: Math.round(r.width), h: Math.round(r.height) } : null }
+  const drawer = document.querySelector('.waterfall-inspector')
+  return {
+    viewport: { w: window.innerWidth, h: window.innerHeight },
+    canvas: rect('.waterfall-canvas'), stage: rect('.waterfall-stage'),
+    drawerOpen: !!drawer?.classList.contains('is-open'),
+    drawerVisibility: drawer ? getComputedStyle(drawer).visibility : null,
+  }
+})
+console.log('waterfall full-window closed:', closedLayout)
+if (!closedLayout.canvas || Math.abs(closedLayout.canvas.w - closedLayout.viewport.w) > 1 || Math.abs(closedLayout.canvas.h - closedLayout.viewport.h) > 1) throw new Error(`Waterfall canvas should fill the whole window: ${JSON.stringify(closedLayout)}`)
+if (closedLayout.drawerOpen || closedLayout.drawerVisibility !== 'hidden') throw new Error('Inspector drawer should start closed')
+await page.getByRole('button', { name: '打开画面设置' }).click()
+await page.locator('.waterfall-inspector.is-open').waitFor({ state: 'visible', timeout: 5000 })
+await page.waitForTimeout(320)
+const openLayout = await page.evaluate(() => {
+  const rect = (selector) => { const r = document.querySelector(selector)?.getBoundingClientRect(); return r ? { x: Math.round(r.x), y: Math.round(r.y), w: Math.round(r.width), h: Math.round(r.height) } : null }
+  const drawer = document.querySelector('.waterfall-inspector')
+  const style = drawer ? getComputedStyle(drawer) : null
+  return { canvas: rect('.waterfall-canvas'), drawer: rect('.waterfall-inspector'), position: style?.position ?? '', zIndex: Number(style?.zIndex ?? 0), viewport: { w: window.innerWidth, h: window.innerHeight } }
+})
+console.log('waterfall overlay drawer:', openLayout)
+if (Math.abs(openLayout.canvas.x) > 1 || Math.abs(openLayout.canvas.w - openLayout.viewport.w) > 1 || Math.abs(openLayout.canvas.h - openLayout.viewport.h) > 1) throw new Error('Opening the inspector drawer must not move or resize the full-window waterfall')
+if (!openLayout.drawer || openLayout.drawer.x < 0 || openLayout.drawer.x + openLayout.drawer.w > openLayout.viewport.w + 1) throw new Error(`Inspector drawer is outside the viewport: ${JSON.stringify(openLayout.drawer)}`)
+if (openLayout.position !== 'absolute' || openLayout.zIndex < 20) throw new Error(`Inspector drawer must overlay the waterfall layer: ${JSON.stringify(openLayout)}`)
+const inspectorControls = page.locator('.waterfall-inspector .mantine-Accordion-control')
+if (await inspectorControls.count() !== 8) throw new Error(`Inspector should have 8 subsections, found ${await inspectorControls.count()}`)
+for (let index = 0; index < 8; index += 1) {
+  const control = inspectorControls.nth(index)
+  if ((await control.getAttribute('aria-expanded')) !== 'true' && !(await control.isDisabled())) {
+    await control.click()
+    await page.waitForTimeout(120)
+  }
+}
+const resetLabels = await page.locator('.waterfall-inspector .inspector-reset-row button').evaluateAll((els) => els.map((el) => el.getAttribute('aria-label')))
+console.log('inspector reset buttons:', resetLabels)
+if (resetLabels.length !== 8 || new Set(resetLabels).size !== 8) throw new Error(`Every inspector subsection should have its own reset button: ${JSON.stringify(resetLabels)}`)
+await page.locator('.waterfall-inspector').getByText('按轨道', { exact: true }).click()
+await page.waitForTimeout(150)
+if (!(await page.locator('.waterfall-inspector .inspector-title-row input[type="radio"][value="track"]').isChecked())) throw new Error('Color mode did not switch before reset test')
+await page.getByRole('button', { name: '恢复音符与配色默认设置' }).click()
+await page.waitForTimeout(250)
+if (!(await page.locator('.waterfall-inspector .inspector-title-row input[type="radio"][value="channel"]').isChecked())) throw new Error('Notes subsection reset did not restore channel color mode')
 const demoAudioItem = page.locator('.inspector-accordion .mantine-Accordion-item', { hasText: '音频同步与 MIDI 输出' })
 const demoAudioPanel = demoAudioItem.locator('.mantine-Accordion-panel')
 if (!(await demoAudioPanel.isVisible())) await demoAudioItem.locator('.mantine-Accordion-control').click()
@@ -154,6 +198,8 @@ if (exportedMidi.notes.length !== demoHands.rawCount) throw new Error('Saved per
 if (exportedCc0.length < 2 || exportedCc0.length !== exportedCc2.length || JSON.stringify(exportedCc0) !== JSON.stringify(exportedCc2)) {
   throw new Error('Saved performance MIDI did not duplicate identical CC64 events to channels 0 and 2')
 }
+await page.getByRole('button', { name: '关闭画面设置' }).click()
+await page.locator('.waterfall-inspector.is-open').waitFor({ state: 'hidden', timeout: 5000 })
 await page.waitForTimeout(1300)
 const stage = await page.evaluate(() => {
   const canvas = document.querySelector('.waterfall-canvas')?.getBoundingClientRect()
@@ -162,6 +208,7 @@ const stage = await page.evaluate(() => {
   return { canvas: canvas ? { w: Math.round(canvas.width), h: Math.round(canvas.height) } : null, score: score ? { w: Math.round(score.width), h: Math.round(score.height) } : null, svg: svg ? { w: Math.round(svg.width), h: Math.round(svg.height) } : null }
 })
 console.log('stage', stage)
+if (!stage.canvas || Math.abs(stage.canvas.w - closedLayout.viewport.w) > 1 || Math.abs(stage.canvas.h - closedLayout.viewport.h) > 1) throw new Error(`Waterfall should remain full-window after closing the drawer: ${JSON.stringify(stage)}`)
 console.log('accordions', await page.locator('.inspector-accordion .mantine-Accordion-control').allTextContents())
 const stageShot = path.join(os.tmpdir(), 'piano-bell-e2e-waterfall.png')
 await page.screenshot({ path: stageShot, fullPage: false })

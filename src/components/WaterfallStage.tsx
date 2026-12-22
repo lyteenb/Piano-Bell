@@ -6,12 +6,12 @@ import {
 import { notifications } from '@mantine/notifications'
 import {
   IconPlayerPause, IconPlayerPlay, IconPlayerStop, IconRotateClockwise, IconMaximize,
-  IconEyeOff, IconEye, IconDownload, IconPhoto, IconVideo, IconDeviceFloppy,
+  IconEyeOff, IconEye, IconDownload, IconPhoto, IconVideo, IconDeviceFloppy, IconAdjustmentsHorizontal, IconX,
 } from '@tabler/icons-react'
 import type { AudioSourceMode, ParsedMidi, PianoQuality, SyncMap } from '../lib/types'
 import { canUseOriginalAudio, normalizeAudioSource } from '../lib/store'
 import {
-  cloneSettings, cssColor, DEFAULT_EXPORT_SETTINGS, fromHexInput, toHexInput,
+  cloneSettings, cssColor, DEFAULT_EXPORT_SETTINGS, DEFAULT_VISUAL_SETTINGS, fromHexInput, toHexInput,
   TRIFLE_CHANNEL_COLORS, type ExportSettings, type VisualSettings,
 } from '../lib/visualizer/settings'
 import { TrifleRenderer, type StageAssets } from '../lib/visualizer/renderer'
@@ -63,6 +63,8 @@ function formatTime(t: number): string {
   return `${String(m).padStart(2, '0')}:${s.toFixed(2).padStart(5, '0')}`
 }
 
+type InspectorSection = 'notes' | 'keyboard' | 'contact' | 'glow' | 'background' | 'score' | 'audio' | 'export'
+
 export function WaterfallStage({
   song, sourceUrl, sourceKind, audioSource, onAudioSourceChange, pianoQuality, onPianoQualityChange, sourceFile, sourceName, title, clipStart = 0, clipEnd = null, musicxml, sync,
   settings, onSettingsChange, onSaveMidi,
@@ -77,6 +79,14 @@ export function WaterfallStage({
   const rendererRef = useRef(new TrifleRenderer())
   const webMidiRef = useRef(new WebMidiOut())
   const rafRef = useRef(0)
+  const ctxRef = useRef<CanvasRenderingContext2D | null>(null)
+  const stageSizeRef = useRef({ width: 0, height: 0, dpr: 1 })
+  const timeLabelRef = useRef<HTMLSpanElement>(null)
+  const timeRangeRef = useRef<HTMLInputElement>(null)
+  const dirtyCanvasRef = useRef(true)
+  const lastScoreSyncRef = useRef(0)
+  const lastClockSyncRef = useRef(0)
+  const lastBgVideoSyncRef = useRef(0)
   const settingsRef = useRef(settings)
   settingsRef.current = settings
   const playingRef = useRef(false)
@@ -88,10 +98,11 @@ export function WaterfallStage({
   const [playing, setPlaying] = useState(false)
   const [time, setTime] = useState(0)
   const [hiddenUi, setHiddenUi] = useState(false)
+  const [inspectorOpen, setInspectorOpen] = useState(false)
   const [exporting, setExporting] = useState(false)
   const [exportProgress, setExportProgress] = useState(0)
   const [exportMessage, setExportMessage] = useState('')
-  const [exportSettings, setExportSettings] = useState<ExportSettings>({ ...DEFAULT_EXPORT_SETTINGS, endSeconds: Math.min(song.duration, 30) })
+  const [exportSettings, setExportSettings] = useState<ExportSettings>(() => ({ ...DEFAULT_EXPORT_SETTINGS, startSeconds: 0, endSeconds: Math.min(song.duration, 30) }))
   const [bgImageUrl, setBgImageUrl] = useState('')
   const [bgVideoUrl, setBgVideoUrl] = useState('')
   const [midiEnabled, setMidiEnabled] = useState(false)
@@ -152,74 +163,144 @@ export function WaterfallStage({
   useEffect(() => {
     if (!bgImageUrl) return
     const img = new Image()
-    img.onload = () => { if (bgImageRef.current) bgImageRef.current.src = bgImageUrl }
+    img.onload = () => { if (bgImageRef.current) { bgImageRef.current.src = bgImageUrl; dirtyCanvasRef.current = true } }
     img.src = bgImageUrl
   }, [bgImageUrl])
+
+  useEffect(() => {
+    dirtyCanvasRef.current = true
+  }, [settings, song, bgImageUrl, bgVideoUrl, sourceKind, sourceUrl])
+
+  useEffect(() => {
+    if (!inspectorOpen) return
+    const onKeyDown = (event: KeyboardEvent) => { if (event.key === 'Escape') setInspectorOpen(false) }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [inspectorOpen])
 
   useEffect(() => {
     const canvas = canvasRef.current
     const host = stageRef.current
     if (!canvas || !host) return
-    const observer = new ResizeObserver(() => {
+    const resize = () => {
       const rect = host.getBoundingClientRect()
-      const dpr = Math.min(2, window.devicePixelRatio || 1)
-      canvas.width = Math.max(320, Math.round(rect.width * dpr))
-      canvas.height = Math.max(200, Math.round(rect.height * dpr))
+      if (rect.width <= 0 || rect.height <= 0) return
+      const maxPixels = 3_600_000
+      const rawDpr = Math.min(2, window.devicePixelRatio || 1)
+      const area = Math.max(1, rect.width * rect.height)
+      const dpr = Math.max(1, Math.min(rawDpr, Math.sqrt(maxPixels / area)))
+      const pixelWidth = Math.max(320, Math.round(rect.width * dpr))
+      const pixelHeight = Math.max(200, Math.round(rect.height * dpr))
+      if (canvas.width !== pixelWidth || canvas.height !== pixelHeight) {
+        canvas.width = pixelWidth
+        canvas.height = pixelHeight
+      }
       canvas.style.width = `${rect.width}px`
       canvas.style.height = `${rect.height}px`
+      ctxRef.current = canvas.getContext('2d')
+      stageSizeRef.current = { width: rect.width, height: rect.height, dpr }
+      dirtyCanvasRef.current = true
       scoreRef.current?.resize()
-    })
+    }
+    resize()
+    const observer = new ResizeObserver(resize)
     observer.observe(host)
-    return () => observer.disconnect()
+    return () => { observer.disconnect(); ctxRef.current = null }
   }, [])
 
   useEffect(() => {
-    const loop = () => {
+    const loop = (now: number) => {
       const engine = engineRef.current
-      const canvas = canvasRef.current
-      const host = stageRef.current
-      if (engine && canvas && host) {
+      if (engine) {
         const t = engine.tick()
-        if (playingRef.current && !engine.isPlaying()) setPlayingState(false)
-        const w = host.clientWidth, h = host.clientHeight
+        const playingNow = engine.isPlaying()
+        if (playingRef.current && !playingNow) {
+          setPlayingState(false)
+          setTime(t)
+          dirtyCanvasRef.current = true
+          lastScoreSyncRef.current = 0
+        }
+        const { width: w, height: h, dpr } = stageSizeRef.current
+        const ctx = ctxRef.current
         const s = settingsRef.current
-        const ctx = canvas.getContext('2d')
-        if (ctx && w > 0 && h > 0) {
-          const dpr = canvas.width / Math.max(1, w)
+        if (ctx && w > 0 && h > 0 && (playingNow || dirtyCanvasRef.current)) {
           ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
           const assets: StageAssets = {
             backgroundImage: bgImageRef.current?.src ? bgImageRef.current : null,
             backgroundVideo: bgVideoRef.current?.src ? bgVideoRef.current : (sourceKind === 'video' ? mediaRef.current as HTMLVideoElement : null),
           }
-          rendererRef.current.drawWaterfall(ctx, w, h, song, t, s, assets)
+          rendererRef.current.drawWaterfall(ctx, w, h, song, t, s, assets, { live: true })
+          dirtyCanvasRef.current = false
         }
-        scoreRef.current?.setTime(t)
-        webMidiRef.current.tick(song, t, engine.isPlaying())
-        if (bgVideoRef.current && bgVideoRef.current.src) {
-          const target = Math.max(0, t + s.background.video.offsetSeconds)
-          if (s.background.video.loop && bgVideoRef.current.duration > 0) bgVideoRef.current.currentTime = target % bgVideoRef.current.duration
-          else if (Math.abs(bgVideoRef.current.currentTime - target) > 0.12) bgVideoRef.current.currentTime = Math.min(target, bgVideoRef.current.duration || target)
-          if (engine.isPlaying()) bgVideoRef.current.play().catch(() => undefined)
-          else bgVideoRef.current.pause()
+        if (now - lastScoreSyncRef.current >= 33) {
+          scoreRef.current?.setTime(t)
+          lastScoreSyncRef.current = now
         }
-        setTime((prev) => Math.abs(prev - t) > 0.03 || t === 0 || t === engine.getDuration() ? t : prev)
+        webMidiRef.current.tick(song, t, playingNow)
+        const bgVideo = bgVideoRef.current
+        if (bgVideo && bgVideo.src) {
+          if (now - lastBgVideoSyncRef.current >= 50) {
+            lastBgVideoSyncRef.current = now
+            const target = Math.max(0, t + s.background.video.offsetSeconds)
+            if (s.background.video.loop && bgVideo.duration > 0) bgVideo.currentTime = target % bgVideo.duration
+            else if (Math.abs(bgVideo.currentTime - target) > 0.12) bgVideo.currentTime = Math.min(target, bgVideo.duration || target)
+          }
+          if (playingNow) {
+            if (bgVideo.paused) void bgVideo.play().catch(() => undefined)
+          } else if (!bgVideo.paused) {
+            bgVideo.pause()
+          }
+        }
+        if (now - lastClockSyncRef.current >= 50) {
+          lastClockSyncRef.current = now
+          if (timeLabelRef.current) timeLabelRef.current.textContent = formatTime(t)
+          const range = timeRangeRef.current
+          if (range) {
+            const value = String(Math.min(song.duration, t))
+            if (range.value !== value) range.value = value
+            range.setAttribute('aria-valuetext', formatTime(t))
+          }
+        }
       }
       rafRef.current = requestAnimationFrame(loop)
     }
     rafRef.current = requestAnimationFrame(loop)
     return () => cancelAnimationFrame(rafRef.current)
   }, [song, sourceKind])
-
   const togglePlay = () => {
     const engine = engineRef.current
     if (!engine) return
-    if (engine.isPlaying()) { engine.pause(); setPlayingState(false); webMidiRef.current.reset(song, engine.getTime()) }
-    else { engine.play(); setPlayingState(true) }
+    if (engine.isPlaying()) {
+      engine.pause()
+      const position = engine.getTime()
+      setPlayingState(false)
+      setTime(position)
+      dirtyCanvasRef.current = true
+      lastScoreSyncRef.current = 0
+      lastClockSyncRef.current = 0
+      webMidiRef.current.reset(song, position)
+    } else {
+      dirtyCanvasRef.current = true
+      engine.play()
+      setPlayingState(true)
+    }
   }
-  const stop = () => { engineRef.current?.stop(); setPlayingState(false); setTime(0); webMidiRef.current.reset(song, 0) }
+  const stop = () => {
+    engineRef.current?.stop()
+    setPlayingState(false)
+    setTime(0)
+    dirtyCanvasRef.current = true
+    lastScoreSyncRef.current = 0
+    lastClockSyncRef.current = 0
+    webMidiRef.current.reset(song, 0)
+  }
   const seek = (value: number) => {
     engineRef.current?.seek(value)
     setTime(value)
+    dirtyCanvasRef.current = true
+    lastScoreSyncRef.current = 0
+    lastClockSyncRef.current = 0
+    scoreRef.current?.setTime(value)
     webMidiRef.current.reset(song, value)
   }
 
@@ -248,6 +329,51 @@ export function WaterfallStage({
     setBgVideoUrl(url)
     update((d) => { d.background.type = 'video'; d.background.video.name = file.name })
   }
+
+  const resetSection = (section: InspectorSection) => {
+    if (section === 'export') {
+      setExportSettings({ ...DEFAULT_EXPORT_SETTINGS, startSeconds: 0, endSeconds: Math.min(song.duration, 30) })
+      return
+    }
+    const next = cloneSettings(settings)
+    if (section === 'notes') {
+      next.lookAheadSeconds = DEFAULT_VISUAL_SETTINGS.lookAheadSeconds
+      next.colorMode = DEFAULT_VISUAL_SETTINGS.colorMode
+      next.channelColors = cloneSettings(DEFAULT_VISUAL_SETTINGS.channelColors)
+      next.trackColors = cloneSettings(DEFAULT_VISUAL_SETTINGS.trackColors)
+      next.note = cloneSettings(DEFAULT_VISUAL_SETTINGS.note)
+    } else if (section === 'keyboard') {
+      next.firstPitch = DEFAULT_VISUAL_SETTINGS.firstPitch
+      next.lastPitch = DEFAULT_VISUAL_SETTINGS.lastPitch
+      next.keyboard = cloneSettings(DEFAULT_VISUAL_SETTINGS.keyboard)
+      next.keyboardLights = cloneSettings(DEFAULT_VISUAL_SETTINGS.keyboardLights)
+    } else if (section === 'contact') {
+      next.contactLine = cloneSettings(DEFAULT_VISUAL_SETTINGS.contactLine)
+    } else if (section === 'glow') {
+      next.glow = cloneSettings(DEFAULT_VISUAL_SETTINGS.glow)
+      next.particles = cloneSettings(DEFAULT_VISUAL_SETTINGS.particles)
+    } else if (section === 'background') {
+      next.background = cloneSettings(DEFAULT_VISUAL_SETTINGS.background)
+      if (bgImageUrl) URL.revokeObjectURL(bgImageUrl)
+      if (bgVideoUrl) URL.revokeObjectURL(bgVideoUrl)
+      setBgImageUrl('')
+      setBgVideoUrl('')
+    } else if (section === 'score') {
+      next.score = cloneSettings(DEFAULT_VISUAL_SETTINGS.score)
+      next.scoreMeasureOffset = DEFAULT_VISUAL_SETTINGS.scoreMeasureOffset
+    } else if (section === 'audio') {
+      next.audio = cloneSettings(DEFAULT_VISUAL_SETTINGS.audio)
+      onAudioSourceChange('synth')
+      onPianoQualityChange('fast')
+    }
+    onSettingsChange(next)
+  }
+
+  const resetButton = (section: InspectorSection, label: string) => (
+    <div className="inspector-reset-row">
+      <Button size="xs" variant="subtle" color="dark" leftSection={<IconRotateClockwise size={13} />} onClick={() => resetSection(section)} aria-label={`恢复${label}默认设置`}>恢复默认</Button>
+    </div>
+  )
 
   const runExport = async () => {
     if (exporting) return
@@ -297,27 +423,29 @@ export function WaterfallStage({
           <canvas ref={canvasRef} className="waterfall-canvas" aria-label="钢琴瀑布流" />
           {sourceKind === 'video' && sourceUrl && <video ref={mediaRef as any} src={sourceUrl} preload="auto" playsInline className="media-proxy" />}
           {sourceKind === 'audio' && sourceUrl && <audio ref={mediaRef as any} src={sourceUrl} preload="auto" className="media-proxy" />}
-          {(bgImageUrl || bgVideoUrl) && <div className="bg-assets-proxy" aria-hidden>{bgImageUrl && <img ref={bgImageRef} src={bgImageUrl} alt="" />}{bgVideoUrl && <video ref={bgVideoRef} src={bgVideoUrl} muted loop playsInline />}</div>}
+          {(bgImageUrl || bgVideoUrl) && <div className="bg-assets-proxy" aria-hidden>{bgImageUrl && <img ref={bgImageRef} src={bgImageUrl} alt="" />}{bgVideoUrl && <video ref={bgVideoRef} src={bgVideoUrl} muted loop playsInline onLoadedData={() => { dirtyCanvasRef.current = true }} />}</div>}
           {settings.score.enabled && musicxml && (
             <div className={`waterfall-score ${settings.score.removeBackground ? 'transparent' : ''}`} style={{ left: `${((1 - settings.score.width) / 2) * 100}%`, width: `${settings.score.width * 100}%`, top: `${settings.score.y * 100}%`, opacity: Math.max(0.15, Math.min(1, settings.score.brightness)), ['--score-main-color' as any]: cssColor(settings.score.mainColor), ['--score-cursor-color' as any]: cssColor(settings.score.cursorColor) }}>
               <ScoreView ref={scoreRef} musicxml={musicxml} sync={sync} scoreSettings={settings.score} compact />
             </div>
           )}
-          {hiddenUi && <Tooltip label="显示界面"><ActionIcon className="show-ui-fab" variant="filled" color="dark" onClick={() => setHiddenUi(false)}><IconEye size={18} /></ActionIcon></Tooltip>}
-          {!hiddenUi && <div className="stage-top-actions"><Badge variant="light" color="teal" size="sm">{playing ? 'PLAYING' : 'READY'} · {sourceKind === 'midi' ? '内置钢琴' : sourceName}</Badge><Group gap={4}><Tooltip label="隐藏界面"><ActionIcon variant="subtle" color="gray" onClick={() => setHiddenUi(true)}><IconEyeOff size={17} /></ActionIcon></Tooltip><Tooltip label="全屏"><ActionIcon variant="subtle" color="gray" onClick={() => stageRef.current?.requestFullscreen?.()}><IconMaximize size={17} /></ActionIcon></Tooltip></Group></div>}
-          {!hiddenUi && <div className="waterfall-transport"><Group gap={6} wrap="nowrap"><ActionIcon size="lg" radius="xl" color="felt" variant="filled" onClick={togglePlay} aria-label={playing ? '暂停' : '播放'}>{playing ? <IconPlayerPause size={20} /> : <IconPlayerPlay size={20} />}</ActionIcon><ActionIcon size="lg" radius="xl" color="dark" variant="light" onClick={stop} aria-label="停止"><IconPlayerStop size={18} /></ActionIcon><ActionIcon size="lg" radius="xl" color="dark" variant="subtle" onClick={() => seek(0)} aria-label="回到开头"><IconRotateClockwise size={17} /></ActionIcon></Group><span className="mono time-label">{formatTime(time)}</span><input className="time-range" type="range" min={0} max={Math.max(0.01, song.duration)} step={0.01} value={Math.min(song.duration, time)} onChange={(e) => seek(Number(e.currentTarget.value))} aria-label="播放时间" /><span className="mono time-label">{formatTime(song.duration)}</span><Badge variant="outline" color="gray" size="sm">120 BPM</Badge></div>}
-        </div>
-      </div>
-      {!hiddenUi && (
-        <aside className="waterfall-inspector">
-          <div className="inspector-title-row">
-            <div><h2>画面设置</h2></div>
-            <SegmentedControl size="xs" value={settings.colorMode} onChange={(v) => update((d) => { d.colorMode = v as any })} data={[{ label: '按通道', value: 'channel' }, { label: '按轨道', value: 'track' }]} />
-          </div>
-          <Accordion multiple defaultValue={['notes', 'keyboard', 'export']} variant="separated" chevronPosition="left" className="inspector-accordion">
+          {hiddenUi && <Tooltip label="显示界面"><ActionIcon className="show-ui-fab" variant="filled" color="dark" aria-label="显示界面" onClick={() => setHiddenUi(false)}><IconEye size={18} /></ActionIcon></Tooltip>}
+          {!hiddenUi && <div className="stage-top-actions"><Badge variant="light" color="teal" size="sm">{playing ? 'PLAYING' : 'READY'} · {sourceKind === 'midi' ? '内置钢琴' : sourceName}</Badge><Group gap={4}>{!inspectorOpen && <Tooltip label="画面设置"><ActionIcon variant="subtle" color="gray" aria-label="打开画面设置" onClick={() => setInspectorOpen(true)}><IconAdjustmentsHorizontal size={17} /></ActionIcon></Tooltip>}<Tooltip label="隐藏界面"><ActionIcon variant="subtle" color="gray" aria-label="隐藏界面" onClick={() => { setInspectorOpen(false); setHiddenUi(true) }}><IconEyeOff size={17} /></ActionIcon></Tooltip><Tooltip label="全屏"><ActionIcon variant="subtle" color="gray" aria-label="全屏" onClick={() => stageRef.current?.requestFullscreen?.()}><IconMaximize size={17} /></ActionIcon></Tooltip></Group></div>}
+          {!hiddenUi && <div className="waterfall-transport"><Group gap={6} wrap="nowrap"><ActionIcon size="lg" radius="xl" color="felt" variant="filled" onClick={togglePlay} aria-label={playing ? '暂停' : '播放'}>{playing ? <IconPlayerPause size={20} /> : <IconPlayerPlay size={20} />}</ActionIcon><ActionIcon size="lg" radius="xl" color="dark" variant="light" onClick={stop} aria-label="停止"><IconPlayerStop size={18} /></ActionIcon><ActionIcon size="lg" radius="xl" color="dark" variant="subtle" onClick={() => seek(0)} aria-label="回到开头"><IconRotateClockwise size={17} /></ActionIcon></Group><span ref={timeLabelRef} className="mono time-label">{formatTime(time)}</span><input ref={timeRangeRef} className="time-range" type="range" min={0} max={Math.max(0.01, song.duration)} step={0.01} value={Math.min(song.duration, time)} onChange={(e) => seek(Number(e.currentTarget.value))} aria-label="播放时间" /><span className="mono time-label">{formatTime(song.duration)}</span><Badge variant="outline" color="gray" size="sm">120 BPM</Badge></div>}
+          {!hiddenUi && (
+            <aside className={`waterfall-inspector ${inspectorOpen ? 'is-open' : ''}`} aria-label="画面设置" aria-hidden={!inspectorOpen} inert={!inspectorOpen}>
+              <div className="inspector-title-row">
+                <div className="inspector-title-head">
+                  <div><h2>画面设置</h2></div>
+                  <ActionIcon variant="subtle" color="dark" aria-label="关闭画面设置" onClick={() => setInspectorOpen(false)}><IconX size={18} /></ActionIcon>
+                </div>
+                <SegmentedControl size="xs" value={settings.colorMode} onChange={(v) => update((d) => { d.colorMode = v as any })} data={[{ label: '按通道', value: 'channel' }, { label: '按轨道', value: 'track' }]} />
+              </div>
+              <Accordion multiple defaultValue={['notes', 'keyboard', 'export']} variant="separated" chevronPosition="left" className="inspector-accordion">
             <Accordion.Item value="notes">
               <Accordion.Control>音符与配色</Accordion.Control>
               <Accordion.Panel>
+                {resetButton('notes', '音符与配色')}
                 <Stack gap="sm">
                   <SliderSetting label="同屏音符时长" value={settings.lookAheadSeconds} min={1} max={12} step={0.1} unit="s" onChange={(v) => update((d) => { d.lookAheadSeconds = v })} />
                   <SegmentedControl fullWidth size="xs" value={settings.note.shape} onChange={(v) => update((d) => { d.note.shape = v as any })} data={[{ label: '矩形', value: 'rectangle' }, { label: '圆角', value: 'rounded' }]} />
@@ -333,6 +461,7 @@ export function WaterfallStage({
             <Accordion.Item value="keyboard">
               <Accordion.Control>键盘与灯光</Accordion.Control>
               <Accordion.Panel>
+                {resetButton('keyboard', '键盘与灯光')}
                 <Stack gap="sm">
                   <Group grow gap="xs"><NumberInput size="xs" label="最低音" min={0} max={127} value={settings.firstPitch} onChange={(v) => update((d) => { d.firstPitch = Number(v) })} /><NumberInput size="xs" label="最高音" min={0} max={127} value={settings.lastPitch} onChange={(v) => update((d) => { d.lastPitch = Number(v) })} /></Group>
                   <SliderSetting label="键盘横向位置" value={settings.keyboard.x} min={0} max={0.9} step={0.005} onChange={(v) => update((d) => { d.keyboard.x = v })} />
@@ -359,6 +488,7 @@ export function WaterfallStage({
             <Accordion.Item value="contact">
               <Accordion.Control>接触线与光带</Accordion.Control>
               <Accordion.Panel>
+                {resetButton('contact', '接触线与光带')}
                 <Stack gap="sm">
                   <SwitchSetting label="显示接触线" checked={settings.contactLine.lineEnabled} onChange={(v) => update((d) => { d.contactLine.lineEnabled = v })} />
                   <SwitchSetting label="显示光带" checked={settings.contactLine.haloEnabled} onChange={(v) => update((d) => { d.contactLine.haloEnabled = v })} />
@@ -377,6 +507,7 @@ export function WaterfallStage({
             <Accordion.Item value="glow">
               <Accordion.Control>HDR 发光与粒子</Accordion.Control>
               <Accordion.Panel>
+                {resetButton('glow', 'HDR 发光与粒子')}
                 <Stack gap="sm">
                   <SwitchSetting label="启用 HDR Glow" checked={settings.glow.enabled} onChange={(v) => update((d) => { d.glow.enabled = v })} />
                   <SliderSetting label="Glow 强度" value={settings.glow.intensity} min={0} max={3} step={0.05} onChange={(v) => update((d) => { d.glow.intensity = v })} />
@@ -407,6 +538,7 @@ export function WaterfallStage({
             <Accordion.Item value="background">
               <Accordion.Control>背景：纯色 / 渐变 / 图片 / 视频</Accordion.Control>
               <Accordion.Panel>
+                {resetButton('background', '背景与素材')}
                 <Stack gap="sm">
                   <SegmentedControl fullWidth size="xs" value={settings.background.type} onChange={(v) => update((d) => { d.background.type = v as any })} data={[{ label: '纯色', value: 'solid' }, { label: '渐变', value: 'gradient' }, { label: '图片', value: 'image' }, { label: '视频', value: 'video' }]} />
                   {settings.background.type === 'gradient' && <SegmentedControl fullWidth size="xs" value={settings.background.gradient} onChange={(v) => update((d) => { d.background.gradient = v as any })} data={[{ label: '纵向', value: 'vertical' }, { label: '横向', value: 'horizontal' }]} />}
@@ -428,6 +560,7 @@ export function WaterfallStage({
             <Accordion.Item value="score">
               <Accordion.Control disabled={!hasScoreSync}>曲谱同步{!hasScoreSync ? '（需 DuET）' : ''}</Accordion.Control>
               <Accordion.Panel>
+                {resetButton('score', '曲谱同步')}
                 <Stack gap="sm">
                   <SwitchSetting label="显示曲谱" checked={settings.score.enabled} onChange={(v) => update((d) => { d.score.enabled = v })} />
                   <SegmentedControl fullWidth size="xs" value={settings.score.displayEffect} onChange={(v) => update((d) => { d.score.displayEffect = v as any })} data={[{ label: '光标线', value: 'cursorLine' }, { label: '打字机', value: 'typewriter' }]} />
@@ -444,6 +577,7 @@ export function WaterfallStage({
             <Accordion.Item value="audio">
               <Accordion.Control>音频同步与 MIDI 输出</Accordion.Control>
               <Accordion.Panel>
+                {resetButton('audio', '音频同步与 MIDI 输出')}
                 <Stack gap="sm">
                   <div className="inspector-field-block">
                     <div className="inspector-slider-head"><span>音源</span><span className="mono">{effectiveAudioSource === 'original' ? '原音频' : 'MIDI 合成'}</span></div>
@@ -485,6 +619,7 @@ export function WaterfallStage({
             <Accordion.Item value="export">
               <Accordion.Control>视频导出（逐帧 WebCodecs）</Accordion.Control>
               <Accordion.Panel>
+                {resetButton('export', '视频导出')}
                 <Stack gap="sm">
                   <Group grow>
                     <Select size="xs" label="分辨率" value={`${exportSettings.width}x${exportSettings.height}`} onChange={(v) => { if (!v) return; const [w, h] = v.split('x').map(Number); setExportSettings((e) => ({ ...e, width: w, height: h })) }} data={[{ label: '1080p', value: '1920x1080' }, { label: '1440p', value: '2560x1440' }, { label: '4K', value: '3840x2160' }]} />
@@ -502,9 +637,11 @@ export function WaterfallStage({
                 </Stack>
               </Accordion.Panel>
             </Accordion.Item>
-          </Accordion>
-        </aside>
-      )}
+              </Accordion>
+            </aside>
+          )}
+        </div>
+      </div>
     </div>
   )
 }

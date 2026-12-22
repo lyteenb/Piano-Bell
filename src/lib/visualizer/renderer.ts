@@ -10,6 +10,12 @@ export interface StageAssets {
   coverImage?: HTMLImageElement | null
 }
 
+export interface RenderOptions {
+  /** Live preview mode uses a bounded particle budget; export keeps full quality. */
+  live?: boolean
+  maxParticles?: number
+}
+
 interface KeyGeometry {
   pitch: number
   black: boolean
@@ -17,9 +23,21 @@ interface KeyGeometry {
   width: number
 }
 
+interface Rgb {
+  r: number
+  g: number
+  b: number
+  a: number
+}
+
 const BLACK_PCS = new Set([1, 3, 6, 8, 10])
 const WHITE_PCS = [0, 2, 4, 5, 7, 9, 11]
 const PITCH_NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B']
+const TAU = Math.PI * 2
+const PARTICLE_ALPHA_STEPS = 12
+const PARTICLE_CACHE_LIMIT = 512
+const LIVE_PARTICLE_BUDGET = 900
+const EXPORT_PARTICLE_BUDGET = 3000
 
 export function buildKeyboardLayout(firstPitch: number, lastPitch: number): KeyGeometry[] {
   const raw: Array<{ pitch: number; black: boolean; left: number; width: number }> = []
@@ -49,60 +67,127 @@ function hash01(a: number, b: number, c: number): number {
   return (x >>> 0) / 4294967296
 }
 
+function lowerBoundStart(notes: MidiNoteEvent[], target: number): number {
+  let low = 0
+  let high = notes.length
+  while (low < high) {
+    const middle = (low + high) >> 1
+    if (notes[middle].start < target) low = middle + 1
+    else high = middle
+  }
+  return low
+}
+
+function rgbaCss(color: Rgb, alpha = 1): string {
+  const a = Math.max(0, Math.min(1, color.a * alpha))
+  return `rgba(${color.r}, ${color.g}, ${color.b}, ${a})`
+}
+
+function rgbCss(color: Rgb): string {
+  return `rgb(${color.r}, ${color.g}, ${color.b})`
+}
+
 export class TrifleRenderer {
   private layout: KeyGeometry[] = []
-  private lastSettings: VisualSettings | null = null
+  private layoutFirstPitch = Number.NaN
+  private layoutLastPitch = Number.NaN
+  private keyByPitch = new Map<number, KeyGeometry>()
+
+  private styleSettings: VisualSettings | null = null
+  private channelRgb: Rgb[] = []
+  private trackRgb = new Map<number, Rgb>()
+  private whiteKeyRgb: Rgb = { r: 232, g: 233, b: 230, a: 1 }
+  private blackKeyRgb: Rgb = { r: 32, g: 35, b: 41, a: 1 }
+
+  private whiteKeyCache: HTMLCanvasElement | null = null
+  private blackKeyCache: HTMLCanvasElement | null = null
+  private keyboardCacheKey = ''
+
+  private songSource: ParsedMidi | null = null
+  private sortedNotes: MidiNoteEvent[] = []
+  private maxNoteDuration = 0
+  private particleSeedCache = new Map<string, Float32Array>()
+  private particleSeedCount = -1
 
   private getLayout(settings: VisualSettings): KeyGeometry[] {
-    if (!this.lastSettings || this.lastSettings.firstPitch !== settings.firstPitch || this.lastSettings.lastPitch !== settings.lastPitch || this.layout.length === 0) {
+    if (this.layout.length === 0 || this.layoutFirstPitch !== settings.firstPitch || this.layoutLastPitch !== settings.lastPitch) {
       this.layout = buildKeyboardLayout(settings.firstPitch, settings.lastPitch)
-      this.lastSettings = settings
+      this.keyByPitch = new Map(this.layout.map((key) => [key.pitch, key]))
+      this.layoutFirstPitch = settings.firstPitch
+      this.layoutLastPitch = settings.lastPitch
     }
     return this.layout
   }
 
-  noteColor(note: MidiNoteEvent, settings: VisualSettings, alpha = 1): string {
-    const raw = settings.colorMode === 'track'
-      ? (settings.trackColors[note.track] ?? TRIFLE_CHANNEL_COLORS[note.track % TRIFLE_CHANNEL_COLORS.length])
-      : (settings.channelColors[note.channel] ?? TRIFLE_CHANNEL_COLORS[note.channel % TRIFLE_CHANNEL_COLORS.length])
-    return cssColor(raw, alpha)
+  private ensureColorCache(settings: VisualSettings): void {
+    if (this.styleSettings === settings) return
+    this.styleSettings = settings
+    this.channelRgb = Array.from({ length: 16 }, (_, index) => parseHexColor(settings.channelColors[index] ?? TRIFLE_CHANNEL_COLORS[index]))
+    this.trackRgb.clear()
+    for (const [key, value] of Object.entries(settings.trackColors ?? {})) this.trackRgb.set(Number(key), parseHexColor(value))
+    this.whiteKeyRgb = parseHexColor(settings.keyboard.whiteColor)
+    this.blackKeyRgb = parseHexColor(settings.keyboard.blackColor)
   }
 
-  drawBackground(
-    ctx: CanvasRenderingContext2D, width: number, height: number, bg: BackgroundSettings, assets: StageAssets,
-  ): void {
-    ctx.save()
-    ctx.globalAlpha = Math.max(0, Math.min(1, bg.opacity))
-    ctx.filter = bg.blur > 0 ? `blur(${Math.max(0, bg.blur) * (height / 1080)}px) brightness(${bg.brightness})` : `brightness(${bg.brightness})`
-    if (bg.type === 'solid') {
-      ctx.fillStyle = cssColor(bg.color)
-      ctx.fillRect(0, 0, width, height)
-    } else if (bg.type === 'gradient') {
-      if (bg.gradient === 'horizontal') {
-        const g = ctx.createLinearGradient(0, 0, width, 0)
-        g.addColorStop(0, cssColor(bg.color)); g.addColorStop(1, cssColor(bg.endColor))
-        ctx.fillStyle = g
-      } else {
-        const g = ctx.createLinearGradient(0, 0, 0, height)
-        g.addColorStop(0, cssColor(bg.color)); g.addColorStop(1, cssColor(bg.endColor))
-        ctx.fillStyle = g
-      }
-      ctx.fillRect(0, 0, width, height)
-    } else {
-      ctx.fillStyle = cssColor(bg.color)
-      ctx.fillRect(0, 0, width, height)
-      const source = bg.type === 'image' ? assets.backgroundImage : assets.backgroundVideo
-      if (source && (bg.type === 'image' || (source as HTMLVideoElement).readyState >= 2)) {
-        const sw = bg.type === 'image' ? (source as HTMLImageElement).naturalWidth : (source as HTMLVideoElement).videoWidth
-        const sh = bg.type === 'image' ? (source as HTMLImageElement).naturalHeight : (source as HTMLVideoElement).videoHeight
-        if (sw > 0 && sh > 0) {
-          const scale = bg.fit === 'cover' ? Math.max(width / sw, height / sh) : Math.min(width / sw, height / sh)
-          const dw = sw * scale, dh = sh * scale
-          ctx.drawImage(source as CanvasImageSource, (width - dw) / 2, (height - dh) / 2, dw, dh)
-        }
-      }
+  private noteRgb(note: MidiNoteEvent, settings: VisualSettings): Rgb {
+    this.ensureColorCache(settings)
+    if (settings.colorMode === 'track') {
+      const cached = this.trackRgb.get(note.track)
+      if (cached) return cached
+      const length = TRIFLE_CHANNEL_COLORS.length
+      const index = ((note.track % length) + length) % length
+      return parseHexColor(TRIFLE_CHANNEL_COLORS[index])
     }
-    ctx.restore()
+    const cached = this.channelRgb[note.channel]
+    if (cached) return cached
+    const length = TRIFLE_CHANNEL_COLORS.length
+    const index = ((note.channel % length) + length) % length
+    return parseHexColor(TRIFLE_CHANNEL_COLORS[index])
+  }
+
+  noteColor(note: MidiNoteEvent, settings: VisualSettings, alpha = 1): string {
+    return rgbaCss(this.noteRgb(note, settings), alpha)
+  }
+
+  private ensureSongIndex(song: ParsedMidi): MidiNoteEvent[] {
+    if (this.songSource === song) return this.sortedNotes
+    this.songSource = song
+    const notes = song.notes ?? []
+    let sorted = true
+    for (let index = 1; index < notes.length; index += 1) {
+      if (notes[index].start < notes[index - 1].start) { sorted = false; break }
+    }
+    this.sortedNotes = sorted ? notes : [...notes].sort((a, b) => a.start - b.start || a.pitch - b.pitch)
+    let maxDuration = 0
+    for (const note of this.sortedNotes) {
+      const duration = note.end - note.start
+      if (duration > maxDuration) maxDuration = duration
+    }
+    this.maxNoteDuration = Math.max(0, maxDuration)
+    if (this.particleSeedCache.size > 2048) this.particleSeedCache.clear()
+    return this.sortedNotes
+  }
+
+  private getParticleSeeds(seed: number, count: number): Float32Array {
+    if (this.particleSeedCount !== count) {
+      this.particleSeedCache.clear()
+      this.particleSeedCount = count
+    }
+    const key = String(seed)
+    const cached = this.particleSeedCache.get(key)
+    if (cached) return cached
+    const table = new Float32Array(count * 3)
+    for (let index = 0, offset = 0; index < count; index += 1, offset += 3) {
+      table[offset] = hash01(seed, index, 1)
+      table[offset + 1] = hash01(seed, index, 2)
+      table[offset + 2] = hash01(seed, index, 3)
+    }
+    this.particleSeedCache.set(key, table)
+    if (this.particleSeedCache.size > PARTICLE_CACHE_LIMIT) {
+      const oldest = this.particleSeedCache.keys().next().value
+      if (oldest !== undefined) this.particleSeedCache.delete(oldest)
+    }
+    return table
   }
 
   private keyboardRect(appearance: KeyboardAppearance, width: number, height: number) {
@@ -116,139 +201,285 @@ export class TrifleRenderer {
     return rect.x + key.left * rect.w
   }
 
+  drawBackground(
+    ctx: CanvasRenderingContext2D, width: number, height: number, bg: BackgroundSettings, assets: StageAssets,
+  ): void {
+    ctx.save()
+    ctx.globalAlpha = Math.max(0, Math.min(1, bg.opacity))
+    const needsFilter = bg.blur > 0 || Math.abs(bg.brightness - 1) > 1e-3
+    if (needsFilter) ctx.filter = bg.blur > 0 ? `blur(${Math.max(0, bg.blur) * (height / 1080)}px) brightness(${bg.brightness})` : `brightness(${bg.brightness})`
+    if (bg.type === 'solid') {
+      ctx.fillStyle = cssColor(bg.color)
+      ctx.fillRect(0, 0, width, height)
+    } else if (bg.type === 'gradient') {
+      const g = bg.gradient === 'horizontal' ? ctx.createLinearGradient(0, 0, width, 0) : ctx.createLinearGradient(0, 0, 0, height)
+      g.addColorStop(0, cssColor(bg.color))
+      g.addColorStop(1, cssColor(bg.endColor))
+      ctx.fillStyle = g
+      ctx.fillRect(0, 0, width, height)
+    } else {
+      ctx.fillStyle = cssColor(bg.color)
+      ctx.fillRect(0, 0, width, height)
+      const source = bg.type === 'image' ? assets.backgroundImage : assets.backgroundVideo
+      if (source && (bg.type === 'image' || (source as HTMLVideoElement).readyState >= 2)) {
+        const sw = bg.type === 'image' ? (source as HTMLImageElement).naturalWidth : (source as HTMLVideoElement).videoWidth
+        const sh = bg.type === 'image' ? (source as HTMLImageElement).naturalHeight : (source as HTMLVideoElement).videoHeight
+        if (sw > 0 && sh > 0) {
+          const scale = bg.fit === 'cover' ? Math.max(width / sw, height / sh) : Math.min(width / sw, height / sh)
+          const dw = sw * scale
+          const dh = sh * scale
+          ctx.drawImage(source as CanvasImageSource, (width - dw) / 2, (height - dh) / 2, dw, dh)
+        }
+      }
+    }
+    ctx.restore()
+  }
   drawWaterfall(
     ctx: CanvasRenderingContext2D, width: number, height: number, song: ParsedMidi,
-    time: number, settings: VisualSettings, assets: StageAssets = {},
+    time: number, settings: VisualSettings, assets: StageAssets = {}, options: RenderOptions = {},
   ): void {
     const keys = this.getLayout(settings)
-    const keyByPitch = new Map(keys.map((k) => [k.pitch, k]))
     const kb = this.keyboardRect(settings.keyboard, width, height)
     const contactY = kb.y
     const topY = Math.max(height * 0.015, contactY * 0.02)
     const range = Math.max(1, contactY - topY)
     const look = Math.max(0.1, settings.lookAheadSeconds)
     const scale = height / 1080
+    this.ensureColorCache(settings)
+    const particleLife = Math.max(0, settings.particles.lifetime)
 
-    this.drawBackground(ctx, width, height, settings.background, assets)
-
-    // Active and hit notes feed the keyboard / contact lighting.
+    const notes = this.ensureSongIndex(song)
+    const lookback = Math.max(this.maxNoteDuration, particleLife)
+    const horizon = time + look
     const active: MidiNoteEvent[] = []
     const recent: MidiNoteEvent[] = []
     const upcoming: MidiNoteEvent[] = []
-    const particleLife = settings.particles.lifetime
-    for (const note of song.notes) {
-      if (note.start <= time && note.end > time) active.push(note)
-      if (note.start <= time && time - note.start < particleLife) recent.push(note)
-      if (note.start > time && note.start <= time + look) upcoming.push(note)
-      if (note.start > time + look) break
+    const visible: MidiNoteEvent[] = []
+    const first = lowerBoundStart(notes, time - lookback - 1e-6)
+    for (let index = first; index < notes.length; index += 1) {
+      const note = notes[index]
+      if (note.start > horizon) break
+      if (note.start <= time) {
+        if (time - note.start < particleLife) recent.push(note)
+        if (note.end > time) {
+          active.push(note)
+          visible.push(note)
+        }
+      } else {
+        upcoming.push(note)
+        visible.push(note)
+      }
     }
 
-    // Waterfall layer. Additive drawing reproduces Trifle's HDR glow feel without needing float textures.
-    ctx.save()
-    ctx.globalCompositeOperation = settings.glow.enabled ? 'screen' : 'source-over'
-    ctx.globalAlpha = settings.note.opacity
-    for (const note of song.notes) {
-      if (note.end <= time) continue
-      if (note.start > time + look) break
-      if (note.start < time - Math.max(0, look) && note.end <= time) continue
-      const key = keyByPitch.get(note.pitch)
+    this.drawBackground(ctx, width, height, settings.background, assets)
+    this.drawNotesLayer(ctx, visible, time, look, contactY, topY, range, kb, settings, scale)
+    if (settings.particles.enabled) {
+      this.drawParticles(ctx, width, height, kb, contactY, recent, settings, scale, time, options)
+    }
+    this.drawContactLine(ctx, width, contactY, kb, active, settings, scale)
+    this.drawKeyboard(ctx, kb, keys, active, recent, upcoming, time, settings, scale)
+  }
+
+  private drawNotesLayer(
+    ctx: CanvasRenderingContext2D, notes: MidiNoteEvent[], time: number, look: number,
+    contactY: number, topY: number, range: number, kb: { x: number; y: number; w: number; h: number },
+    settings: VisualSettings, scale: number,
+  ): void {
+    if (!notes.length) return
+    interface NoteGroup { color: Rgb; active: boolean; brightness: number; rects: number[] }
+    const groups = new Map<string, NoteGroup>()
+    const invLook = 1 / look
+    for (const note of notes) {
+      const key = this.keyByPitch.get(note.pitch)
       if (!key) continue
       const x = this.keyX(key, kb)
       const keyW = key.width * kb.w
-      const yForTime = (t: number) => contactY - ((t - time) / look) * range
-      const bottom = Math.min(contactY, yForTime(note.start))
-      const top = Math.max(topY, yForTime(note.end))
+      const bottom = Math.min(contactY, contactY - ((note.start - time) * invLook) * range)
+      const top = Math.max(topY, contactY - ((note.end - time) * invLook) * range)
       const noteH = bottom - top
       if (noteH <= 0.5 || bottom <= topY) continue
       const pad = key.black ? keyW * 0.12 : keyW * 0.14
       const nx = x + pad
       const nw = Math.max(1, keyW - pad * 2)
       const activeNow = note.start <= time && note.end > time
-      const brightness = settings.note.brightness * (activeNow ? 1.35 : 1)
-      const color = this.noteColor(note, settings, 1)
-      ctx.save()
-      ctx.fillStyle = color
-      ctx.globalAlpha = Math.max(0, Math.min(1, settings.note.opacity * (activeNow ? 1 : 0.94)))
-      if (settings.glow.enabled && settings.glow.intensity > 0) {
-        ctx.shadowColor = color
-        ctx.shadowBlur = (settings.glow.intensity * 26 + (settings.note.emissionEnabled ? settings.note.emission * 4 : 0)) * scale
+      const color = this.noteRgb(note, settings)
+      const groupKey = `${color.r},${color.g},${color.b},${color.a}|${activeNow ? 1 : 0}`
+      let group = groups.get(groupKey)
+      if (!group) {
+        group = { color, active: activeNow, brightness: settings.note.brightness * (activeNow ? 1.35 : 1), rects: [] }
+        groups.set(groupKey, group)
       }
       const radius = settings.note.shape === 'rounded'
         ? Math.min(settings.note.cornerRadius * scale, nw / 2, noteH / 2)
         : Math.min(3 * scale, nw / 2, noteH / 2)
+      group.rects.push(nx, top, nw, noteH, radius)
+    }
+    if (!groups.size) return
+
+    const glowBlur = settings.glow.enabled && settings.glow.intensity > 0
+      ? (settings.glow.intensity * 26 + (settings.note.emissionEnabled ? settings.note.emission * 4 : 0)) * scale
+      : 0
+    ctx.save()
+    ctx.globalCompositeOperation = settings.glow.enabled ? 'screen' : 'source-over'
+    ctx.shadowBlur = 0
+    for (const group of groups.values()) {
       ctx.beginPath()
-      ctx.roundRect(nx, top, nw, noteH, radius)
+      for (let index = 0; index < group.rects.length; index += 5) {
+        ctx.roundRect(group.rects[index], group.rects[index + 1], group.rects[index + 2], group.rects[index + 3], group.rects[index + 4])
+      }
+      const fill = rgbCss(group.color)
+      ctx.fillStyle = fill
+      ctx.globalAlpha = Math.max(0, Math.min(1, settings.note.opacity * (group.active ? 1 : 0.94)))
+      if (glowBlur > 0) {
+        ctx.shadowColor = fill
+        ctx.shadowBlur = glowBlur
+      } else {
+        ctx.shadowBlur = 0
+      }
       ctx.fill()
-      if (brightness > 1.01) {
-        ctx.globalAlpha = Math.min(0.5, (brightness - 1) * 0.5)
+      if (group.brightness > 1.01) {
+        ctx.globalAlpha = Math.min(0.5, (group.brightness - 1) * 0.5)
         ctx.fillStyle = '#ffffff'
+        ctx.shadowBlur = 0
         ctx.fill()
       }
-      ctx.restore()
     }
     ctx.restore()
+  }
 
-    if (settings.particles.enabled) {
-      this.drawParticles(ctx, width, height, kb, contactY, recent, keyByPitch, settings, scale, time)
+  private createParticleBuckets(): Array<Map<string, number[]>> {
+    return Array.from({ length: PARTICLE_ALPHA_STEPS + 1 }, () => new Map<string, number[]>())
+  }
+
+  private pushParticleCircle(buckets: Array<Map<string, number[]>>, alpha: number, color: string, x: number, y: number, radius: number): void {
+    if (!(alpha > 0) || !(radius > 0)) return
+    const bucket = Math.max(1, Math.min(PARTICLE_ALPHA_STEPS, Math.round(alpha * PARTICLE_ALPHA_STEPS)))
+    let data = buckets[bucket].get(color)
+    if (!data) { data = []; buckets[bucket].set(color, data) }
+    data.push(x, y, radius)
+  }
+
+  private pushParticleCurve(buckets: Array<Map<string, number[]>>, alpha: number, color: string, sx: number, sy: number, cx: number, cy: number, x: number, y: number): void {
+    if (!(alpha > 0)) return
+    const bucket = Math.max(1, Math.min(PARTICLE_ALPHA_STEPS, Math.round(alpha * PARTICLE_ALPHA_STEPS)))
+    let data = buckets[bucket].get(color)
+    if (!data) { data = []; buckets[bucket].set(color, data) }
+    data.push(sx, sy, cx, cy, x, y)
+  }
+
+  private drawParticleCircles(ctx: CanvasRenderingContext2D, buckets: Array<Map<string, number[]>>): void {
+    for (let bucket = 1; bucket <= PARTICLE_ALPHA_STEPS; bucket += 1) {
+      const entries = buckets[bucket]
+      if (!entries.size) continue
+      ctx.globalAlpha = bucket / PARTICLE_ALPHA_STEPS
+      for (const [color, data] of entries) {
+        ctx.fillStyle = color
+        ctx.beginPath()
+        for (let index = 0; index < data.length; index += 3) {
+          const x = data[index], y = data[index + 1], radius = Math.max(0.2, data[index + 2])
+          ctx.moveTo(x + radius, y)
+          ctx.arc(x, y, radius, 0, TAU)
+        }
+        ctx.fill()
+      }
     }
+  }
 
-    this.drawContactLine(ctx, width, contactY, kb, active, settings, scale)
-    this.drawKeyboard(ctx, width, height, kb, keys, active, recent, upcoming, upcoming.length ? time : time, settings, scale)
+  private drawParticleCurves(ctx: CanvasRenderingContext2D, buckets: Array<Map<string, number[]>>, width: number, alphaScale = 1): void {
+    ctx.lineWidth = width
+    for (let bucket = 1; bucket <= PARTICLE_ALPHA_STEPS; bucket += 1) {
+      const entries = buckets[bucket]
+      if (!entries.size) continue
+      ctx.globalAlpha = Math.min(1, (bucket / PARTICLE_ALPHA_STEPS) * alphaScale)
+      for (const [color, data] of entries) {
+        ctx.strokeStyle = color
+        ctx.beginPath()
+        for (let index = 0; index < data.length; index += 6) {
+          ctx.moveTo(data[index], data[index + 1])
+          ctx.quadraticCurveTo(data[index + 2], data[index + 3], data[index + 4], data[index + 5])
+        }
+        ctx.stroke()
+      }
+    }
   }
 
   private drawParticles(
-    ctx: CanvasRenderingContext2D, _width: number, _height: number,
+    ctx: CanvasRenderingContext2D, width: number, height: number,
     kb: { x: number; y: number; w: number; h: number }, contactY: number,
-    recent: MidiNoteEvent[], keyByPitch: Map<number, KeyGeometry>,
-    settings: VisualSettings, scale: number, time: number,
+    recent: MidiNoteEvent[], settings: VisualSettings, scale: number, time: number,
+    options: RenderOptions = {},
   ): void {
     const p = settings.particles
     const countPerNote = Math.max(8, Math.min(128, Math.round(p.amount)))
-    const maxNotes = Math.min(recent.length, Math.max(1, Math.floor(3000 / countPerNote)))
+    const dpr = Math.abs(ctx.getTransform().a) || 1
+    const pixelArea = width * height * dpr * dpr
+    const liveBudget = pixelArea > 4_200_000 ? 700 : LIVE_PARTICLE_BUDGET
+    const budget = Math.max(1, options.maxParticles ?? (options.live ? liveBudget : EXPORT_PARTICLE_BUDGET))
+    const maxNotes = Math.max(1, Math.floor(budget / countPerNote))
     const selected = recent.slice(-maxNotes)
-    ctx.save()
-    ctx.globalCompositeOperation = p.beam || p.curves ? 'screen' : 'source-over'
-    for (let ni = 0; ni < selected.length; ni++) {
-      const note = selected[ni]
-      const key = keyByPitch.get(note.pitch)
+    if (!selected.length) return
+
+    const core = this.createParticleBuckets()
+    const glow = p.glow > 0 ? [this.createParticleBuckets(), this.createParticleBuckets(), this.createParticleBuckets()] : null
+    const curves = p.curves ? this.createParticleBuckets() : null
+    const blurRadius = p.glow * p.glowRadius * 4 * scale
+    const curveLength = p.curveLength * 20 * scale
+
+    for (let noteIndex = 0; noteIndex < selected.length; noteIndex += 1) {
+      const note = selected[noteIndex]
+      const key = this.keyByPitch.get(note.pitch)
       if (!key) continue
       const age = Math.max(0, Math.min(p.lifetime, time - note.start))
       const baseX = kb.x + (key.left + key.width * 0.5) * kb.w
-      const color = this.noteColor(note, settings, 1)
-      const seed = note.sourceId ?? (parseInt(note.id.replace(/\D/g, ''), 10) || ni)
-      for (let i = 0; i < countPerNote; i++) {
-        const r1 = hash01(seed, i, 1), r2 = hash01(seed, i, 2), r3 = hash01(seed, i, 3)
+      const color = rgbCss(this.noteRgb(note, settings))
+      const seed = note.sourceId ?? (parseInt(note.id.replace(/\D/g, ''), 10) || noteIndex)
+      const seeds = this.getParticleSeeds(seed, countPerNote)
+      for (let index = 0, offset = 0; index < countPerNote; index += 1, offset += 3) {
+        const r1 = seeds[offset], r2 = seeds[offset + 1], r3 = seeds[offset + 2]
         const life = p.lifetime * (0.55 + r3 * 0.45)
+        if (!(life > 0)) continue
         const t = Math.min(life, age + r1 * 0.02)
         const spread = (r2 - 0.5) * p.lateralSpread * (40 + t * p.speed * 0.3) * scale
-        const up = t * p.speed * (1 - p.densityVariation * 0.2) * (0.65 + r1 * 0.65) + Math.sin(t * (2 + p.turbulence * 3) + i) * p.turbulence * 16 * scale
+        const up = t * p.speed * (1 - p.densityVariation * 0.2) * (0.65 + r1 * 0.65) + Math.sin(t * (2 + p.turbulence * 3) + index) * p.turbulence * 16 * scale
         const x = baseX + spread
         const y = contactY - up * scale * 0.65
         const fade = Math.max(0, 1 - t / life) * p.emission
-        const size = p.size * scale * (0.6 + r1 * 0.7)
-        ctx.globalAlpha = Math.max(0, Math.min(0.85, fade))
-        ctx.fillStyle = color
-        if (p.glow > 0) {
-          ctx.shadowColor = color
-          ctx.shadowBlur = p.glow * p.glowRadius * 4 * scale
+        if (fade <= 0.002) continue
+        const size = Math.max(0.25, p.size * scale * (0.6 + r1 * 0.7))
+        const radius = size * 0.5
+        this.pushParticleCircle(core, Math.min(0.85, fade), color, x, y, radius)
+        if (glow) {
+          this.pushParticleCircle(glow[0], Math.min(0.18, fade * 0.08 * p.glow), color, x, y, radius + blurRadius)
+          this.pushParticleCircle(glow[1], Math.min(0.26, fade * 0.14 * p.glow), color, x, y, radius + blurRadius * 0.5)
+          this.pushParticleCircle(glow[2], Math.min(0.36, fade * 0.22 * p.glow), color, x, y, radius * 1.45)
         }
-        ctx.beginPath()
-        ctx.arc(x, y, size * 0.5, 0, Math.PI * 2)
-        ctx.fill()
-        if (p.curves && r3 < p.curveChance) {
-          ctx.globalAlpha *= 0.4 * p.curveStrength
-          ctx.lineWidth = Math.max(1, p.curveWidth * p.curveStrength * scale * 0.35)
-          ctx.strokeStyle = color
-          ctx.beginPath()
-          ctx.moveTo(baseX + (r2 - 0.5) * 20 * scale, contactY - (p.curveLength * 20 + r3 * 40) * scale)
-          ctx.quadraticCurveTo(x + Math.sin(t * 6 + i) * p.curveDeformation * 18 * scale, y + 26 * scale, x, y)
-          ctx.stroke()
+        if (curves && r3 < p.curveChance) {
+          const curveAlpha = Math.min(0.9, fade * 0.4 * p.curveStrength)
+          const sx = baseX + (r2 - 0.5) * 20 * scale
+          const sy = contactY - (curveLength + r3 * 40 * scale)
+          const cx = x + Math.sin(t * 6 + index) * p.curveDeformation * 18 * scale
+          const cy = y + 26 * scale
+          this.pushParticleCurve(curves, curveAlpha, color, sx, sy, cx, cy, x, y)
         }
       }
     }
+
+    ctx.save()
+    ctx.globalCompositeOperation = p.beam || p.curves ? 'screen' : 'source-over'
+    ctx.lineCap = 'round'
+    if (curves) {
+      const curveWidth = Math.max(1, p.curveWidth * p.curveStrength * scale * 0.35)
+      if (p.curveGlow > 0) this.drawParticleCurves(ctx, curves, curveWidth * (1 + p.curveGlow * 1.6), Math.min(0.4, 0.22 * p.curveGlow))
+      this.drawParticleCurves(ctx, curves, curveWidth)
+    }
+    if (glow) {
+      this.drawParticleCircles(ctx, glow[0])
+      this.drawParticleCircles(ctx, glow[1])
+      this.drawParticleCircles(ctx, glow[2])
+    }
+    this.drawParticleCircles(ctx, core)
     ctx.restore()
   }
-
   private drawContactLine(
     ctx: CanvasRenderingContext2D, _width: number, contactY: number,
     kb: { x: number; w: number }, active: MidiNoteEvent[], settings: VisualSettings, scale: number,
@@ -264,15 +495,17 @@ export class TrifleRenderer {
     if (line.haloEnabled) {
       const baseHalo = cssColor(line.haloColor, 1)
       const halo = line.haloFollowsLine && line.tintWithNotes && noteColor ? noteColor : baseHalo
-      const grad = ctx.createLinearGradient(0, contactY - line.lineWidth * scale * 1.7, 0, contactY + line.lineWidth * scale * 0.7)
+      const haloTop = contactY - line.lineWidth * scale * 1.7
+      const haloHeight = line.lineWidth * scale * 2.4
+      const grad = ctx.createLinearGradient(0, haloTop, 0, haloTop + haloHeight)
       grad.addColorStop(0, 'rgba(0,0,0,0)')
+      grad.addColorStop(0.28, halo)
       grad.addColorStop(0.55, halo)
+      grad.addColorStop(0.78, halo)
       grad.addColorStop(1, 'rgba(0,0,0,0)')
       ctx.globalAlpha = Math.min(1, (line.haloEmission + boost * 0.35))
       ctx.fillStyle = grad
-      ctx.filter = `blur(${Math.max(1, line.lineWidth * 0.22 * scale)}px)`
-      ctx.fillRect(x0, contactY - line.lineWidth * scale * 1.7, x1 - x0, line.lineWidth * scale * 2.4)
-      ctx.filter = 'none'
+      ctx.fillRect(x0, haloTop, x1 - x0, haloHeight)
     }
     const core = line.tintWithNotes && noteColor ? noteColor : cssColor(line.lineColor, 1)
     ctx.globalAlpha = Math.min(1, line.lineEmission + boost * 0.45)
@@ -292,58 +525,104 @@ export class TrifleRenderer {
     ctx.restore()
   }
 
+  private ensureKeyboardCaches(keys: KeyGeometry[], kb: { x: number; y: number; w: number; h: number }, scale: number, pixelRatio: number): void {
+    if (typeof document === 'undefined') return
+    const cacheKey = `${kb.w.toFixed(2)}|${kb.h.toFixed(2)}|${scale.toFixed(4)}|${pixelRatio.toFixed(3)}|${this.layoutFirstPitch}|${this.layoutLastPitch}|${this.whiteKeyRgb.r},${this.whiteKeyRgb.g},${this.whiteKeyRgb.b},${this.whiteKeyRgb.a}|${this.blackKeyRgb.r},${this.blackKeyRgb.g},${this.blackKeyRgb.b},${this.blackKeyRgb.a}`
+    if (this.keyboardCacheKey === cacheKey && this.whiteKeyCache && this.blackKeyCache) return
+    const makeLayer = (black: boolean) => {
+      const canvas = document.createElement('canvas')
+      canvas.width = Math.max(1, Math.ceil(kb.w * pixelRatio))
+      canvas.height = Math.max(1, Math.ceil(kb.h * pixelRatio))
+      const layer = canvas.getContext('2d')
+      if (!layer) return null
+      layer.setTransform(pixelRatio, 0, 0, pixelRatio, 0, 0)
+      for (const key of keys) {
+        if (key.black !== black) continue
+        const x = key.left * kb.w
+        const kw = Math.max(1, key.width * kb.w)
+        const kh = black ? kb.h * 0.62 : kb.h
+        const base = black ? this.blackKeyRgb : this.whiteKeyRgb
+        layer.fillStyle = rgbCss(base)
+        layer.strokeStyle = black ? 'rgba(0,0,0,0.65)' : 'rgba(20,30,40,0.45)'
+        layer.lineWidth = Math.max(0.7, 1.1 * scale)
+        layer.beginPath()
+        layer.roundRect(x, 0, kw, kh, black ? Math.min(3 * scale, kw * 0.18) : Math.min(2 * scale, kw * 0.1))
+        layer.fill()
+        layer.stroke()
+      }
+      return canvas
+    }
+    this.whiteKeyCache = makeLayer(false)
+    this.blackKeyCache = makeLayer(true)
+    this.keyboardCacheKey = cacheKey
+  }
+
   private drawKeyboard(
-    ctx: CanvasRenderingContext2D, _width: number, _height: number,
+    ctx: CanvasRenderingContext2D,
     kb: { x: number; y: number; w: number; h: number }, keys: KeyGeometry[],
     active: MidiNoteEvent[], recent: MidiNoteEvent[], upcoming: MidiNoteEvent[], time: number,
     settings: VisualSettings, scale: number,
   ): void {
-    const app = settings.keyboard
     const lights = settings.keyboardLights
-    const activeByPitch = new Map<number, MidiNoteEvent[]>()
-    for (const n of active) activeByPitch.set(n.pitch, [...(activeByPitch.get(n.pitch) ?? []), n])
+    const activeByPitch = new Map<number, MidiNoteEvent>()
+    for (const note of active) if (!activeByPitch.has(note.pitch)) activeByPitch.set(note.pitch, note)
     const hitByPitch = new Map<number, { note: MidiNoteEvent; age: number }>()
-    for (const n of recent) {
-      const age = time - n.start
-      if (age >= 0 && age < Math.max(lights.hitDecay, lights.releaseDecay) * 4) hitByPitch.set(n.pitch, { note: n, age })
+    const hitWindow = Math.max(lights.hitDecay, lights.releaseDecay) * 4
+    for (const note of recent) {
+      const age = time - note.start
+      if (age >= 0 && age < hitWindow) hitByPitch.set(note.pitch, { note, age })
     }
     const nearPitch = new Set<number>()
-    for (const n of upcoming) {
-      if (n.start - time <= Math.max(0.1, settings.lookAheadSeconds * 0.25)) nearPitch.add(n.pitch)
+    const nearWindow = Math.max(0.1, settings.lookAheadSeconds * 0.25)
+    for (const note of upcoming) if (note.start - time <= nearWindow) nearPitch.add(note.pitch)
+
+    const pixelRatio = Math.abs(ctx.getTransform().a) || 1
+    this.ensureKeyboardCaches(keys, kb, scale, pixelRatio)
+
+    ctx.save()
+    if (this.whiteKeyCache) ctx.drawImage(this.whiteKeyCache, kb.x, kb.y, kb.w, kb.h)
+
+    const litKeys: KeyGeometry[] = []
+    if (lights.keyboardEnabled) {
+      const seen = new Set<number>()
+      const addPitch = (pitch: number) => {
+        if (seen.has(pitch)) return
+        const key = this.keyByPitch.get(pitch)
+        if (key) { seen.add(pitch); litKeys.push(key) }
+      }
+      for (const pitch of activeByPitch.keys()) addPitch(pitch)
+      if (lights.hitEnabled) for (const pitch of hitByPitch.keys()) addPitch(pitch)
+      if (lights.nearEnabled) for (const pitch of nearPitch) addPitch(pitch)
     }
 
-    const drawKey = (key: KeyGeometry) => {
-      const x = this.keyX(key, kb)
-      const kw = Math.max(1, key.width * kb.w)
-      const base = key.black ? app.blackColor : app.whiteColor
-      const c = parseHexColor(base)
+    const drawLitKey = (key: KeyGeometry) => {
       const isActive = activeByPitch.has(key.pitch)
       const hit = hitByPitch.get(key.pitch)
-      const lightNote = activeByPitch.get(key.pitch)?.[0] ?? hit?.note
+      const lightNote = activeByPitch.get(key.pitch) ?? hit?.note
       const hitDecay = hit ? Math.exp(-hit.age / Math.max(0.05, lights.hitDecay)) : 0
       const near = lights.nearEnabled && nearPitch.has(key.pitch) ? 1 : 0
       const activeBoost = isActive && lights.activeNoteEnabled ? lights.activeNoteStrength : 0
-      const lightStrength = lights.keyboardEnabled
-        ? Math.min(1.8, (isActive && lights.keyLightEnabled ? lights.keyLightStrength : 0) + activeBoost + (lights.hitEnabled ? hitDecay * 0.9 : 0) + near * (lights.nearStrength * 0.3))
-        : 0
-      let fill = `rgb(${c.r},${c.g},${c.b})`
-      if (lightStrength > 0 && lightNote) {
-        const lc = parseHexColor(settings.colorMode === 'track'
-          ? (settings.trackColors[lightNote.track] ?? TRIFLE_CHANNEL_COLORS[lightNote.track % TRIFLE_CHANNEL_COLORS.length])
-          : (settings.channelColors[lightNote.channel] ?? TRIFLE_CHANNEL_COLORS[lightNote.channel % TRIFLE_CHANNEL_COLORS.length]))
+      const lightStrength = Math.min(1.8, (isActive && lights.keyLightEnabled ? lights.keyLightStrength : 0) + activeBoost + (lights.hitEnabled ? hitDecay * 0.9 : 0) + near * (lights.nearStrength * 0.3))
+      if (lightStrength <= 0.02) return
+      const base = key.black ? this.blackKeyRgb : this.whiteKeyRgb
+      let fill = rgbCss(base)
+      let shadowColor = '#9ad9ff'
+      if (lightNote) {
+        const lightColor = this.noteRgb(lightNote, settings)
         const t = Math.min(0.86, lightStrength * 0.7)
         const mix = (a: number, b: number) => Math.round(a * (1 - t) + b * t)
-        fill = `rgb(${mix(c.r, lc.r)},${mix(c.g, lc.g)},${mix(c.b, lc.b)})`
+        fill = `rgb(${mix(base.r, lightColor.r)},${mix(base.g, lightColor.g)},${mix(base.b, lightColor.b)})`
+        shadowColor = rgbaCss(lightColor, 1)
       }
+      const x = this.keyX(key, kb)
+      const kw = Math.max(1, key.width * kb.w)
+      const kh = key.black ? kb.h * 0.62 : kb.h
       ctx.save()
       ctx.fillStyle = fill
       ctx.strokeStyle = key.black ? 'rgba(0,0,0,0.65)' : 'rgba(20,30,40,0.45)'
       ctx.lineWidth = Math.max(0.7, 1.1 * scale)
-      if (lightStrength > 0.02) {
-        ctx.shadowColor = lightNote ? this.noteColor(lightNote, settings, 1) : '#9ad9ff'
-        ctx.shadowBlur = (lights.keyboardEmission * 3 + lightStrength * 16) * scale
-      }
-      const kh = key.black ? kb.h * 0.62 : kb.h
+      ctx.shadowColor = shadowColor
+      ctx.shadowBlur = (lights.keyboardEmission * 3 + lightStrength * 16) * scale
       ctx.beginPath()
       ctx.roundRect(x, kb.y, kw, kh, key.black ? Math.min(3 * scale, kw * 0.18) : Math.min(2 * scale, kw * 0.1))
       ctx.fill()
@@ -352,9 +631,10 @@ export class TrifleRenderer {
       ctx.restore()
     }
 
-    ctx.save()
-    for (const key of keys) if (!key.black) drawKey(key)
-    for (const key of keys) if (key.black) drawKey(key)
+    for (const key of litKeys) if (!key.black) drawLitKey(key)
+    if (this.blackKeyCache) ctx.drawImage(this.blackKeyCache, kb.x, kb.y, kb.w, kb.h)
+    for (const key of litKeys) if (key.black) drawLitKey(key)
+
     // C labels, matching Trifle's KeyboardLayout.PitchName labels.
     ctx.fillStyle = 'rgba(30,42,52,0.62)'
     ctx.font = `${Math.max(9, 11 * scale)}px "IBM Plex Mono", monospace`
@@ -368,4 +648,3 @@ export class TrifleRenderer {
     ctx.restore()
   }
 }
-

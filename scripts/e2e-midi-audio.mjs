@@ -410,6 +410,40 @@ if (!(waterfall.maxPeak > 0.004) || !(waterfall.maxRms > 0.001)) throw new Error
 if (waterfallStats.bufferSources < 4) throw new Error(`Waterfall did not schedule sampled piano voices: ${waterfallStats.bufferSources}`)
 if (waterfallStats.oscillators > 100) throw new Error(`Waterfall fell back to oscillators instead of using ready samples: ${waterfallStats.oscillators}`)
 if (!(waterfallTime > 0.6)) throw new Error(`Waterfall clock did not advance: ${waterfallTime}`)
+// Long 3144-note waterfall with particles enabled must stay smooth (no old per-particle shadow/filter bottleneck).
+await page.getByRole('button', { name: '打开画面设置' }).click()
+await page.locator('.waterfall-inspector.is-open').waitFor({ state: 'visible', timeout: 5000 })
+const glowControl = page.locator('.waterfall-inspector .mantine-Accordion-control', { hasText: 'HDR 发光与粒子' })
+if ((await glowControl.getAttribute('aria-expanded')) !== 'true') await glowControl.click()
+const particlesSwitch = page.getByRole('switch', { name: '启用粒子 / 流线' })
+if (!(await particlesSwitch.isChecked())) await particlesSwitch.check({ force: true })
+await page.getByRole('button', { name: '关闭画面设置' }).click()
+await page.locator('.waterfall-inspector.is-open').waitFor({ state: 'hidden', timeout: 5000 })
+await page.locator('.waterfall-transport button[aria-label="回到开头"]').click()
+await page.waitForTimeout(350)
+const waterfallPerf = await page.evaluate(async () => {
+  const intervals = []
+  let longMs = 0
+  const observer = new PerformanceObserver((list) => { for (const entry of list.getEntries()) longMs += entry.duration })
+  try { observer.observe({ entryTypes: ['longtask'] }) } catch { /* unsupported */ }
+  const start = performance.now()
+  let last = start
+  await new Promise((resolve) => {
+    const tick = (now) => {
+      intervals.push(now - last)
+      last = now
+      if (now - start < 2000) requestAnimationFrame(tick)
+      else resolve()
+    }
+    requestAnimationFrame(tick)
+  })
+  observer.disconnect()
+  const sorted = intervals.slice(1).sort((a, b) => a - b)
+  const avg = sorted.reduce((sum, value) => sum + value, 0) / Math.max(1, sorted.length)
+  return { frames: sorted.length, fps: +(1000 / avg).toFixed(1), avgMs: +avg.toFixed(2), p95Ms: +(sorted[Math.floor(sorted.length * 0.95)] ?? 0).toFixed(2), longMs: +longMs.toFixed(0) }
+})
+console.log('waterfall performance (particles on, 3144 notes):', waterfallPerf)
+if (waterfallPerf.avgMs > 40 || waterfallPerf.longMs > 400) throw new Error(`Long MIDI waterfall regressed: ${JSON.stringify(waterfallPerf)}`)
 
 await page.locator('.waterfall-transport input[type=range]').evaluate((element) => {
   const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set

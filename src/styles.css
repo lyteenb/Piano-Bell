@@ -214,20 +214,22 @@ p { color: var(--muted); line-height: 1.7; }
 .piano-app.mode-perform .floating-mode-nav,
 .piano-app.mode-perform .floating-utility-dock {
   border-color: rgba(255, 255, 255, 0.12);
-  background: rgba(10, 21, 29, 0.72);
+  background: rgba(10, 21, 29, 0.92);
+  backdrop-filter: none;
   box-shadow: 0 10px 30px rgba(0, 0, 0, 0.28);
 }
 .piano-app.mode-perform .floating-mode-tabs button, .piano-app.mode-perform .floating-nav-tool { color: #a9bec6; }
 .piano-app.mode-perform .floating-mode-tabs button:hover:not(:disabled):not(.active), .piano-app.mode-perform .floating-nav-tool:hover { background: rgba(255, 255, 255, 0.08); color: #fff; }
 .piano-app.mode-perform .floating-mode-tabs button.active { background: #eef4f4; color: var(--stage); box-shadow: 0 4px 12px rgba(0, 0, 0, 0.25); }
-.waterfall-layout { flex: 1; display: flex; min-height: 0; height: 100%; max-height: 100%; background: var(--stage); color: #eaf1f2; overflow: hidden; }
+.piano-app.mode-perform .waterfall-layout { position: fixed; inset: 0; z-index: 0; width: 100vw; height: 100vh; }
+.waterfall-layout { display: block; width: 100%; height: 100%; max-height: 100%; background: var(--stage); color: #eaf1f2; overflow: clip; }
 .waterfall-layout.ui-hidden { height: 100vh; }
-.waterfall-main { flex: 1; min-width: 0; min-height: 0; height: 100%; display: flex; }
-.waterfall-stage { position: relative; flex: 1; min-width: 0; height: 100%; min-height: 0; overflow: hidden; background: var(--stage); isolation: isolate; }
+.waterfall-main { width: 100%; height: 100%; min-width: 0; min-height: 0; }
+.waterfall-stage { position: relative; width: 100%; height: 100%; min-width: 0; min-height: 0; overflow: clip; background: var(--stage); isolation: isolate; }
 .waterfall-canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
 .media-proxy, .bg-assets-proxy { position: absolute; width: 1px; height: 1px; opacity: 0; pointer-events: none; overflow: hidden; }
-.waterfall-score { position: absolute; z-index: 5; height: clamp(180px, 24vh, 232px); max-height: 34%; overflow: hidden; padding: 8px 10px 4px; border: 1px solid rgba(255, 255, 255, 0.12); border-radius: 10px; background: linear-gradient(180deg, rgba(6, 14, 20, 0.86), rgba(6, 14, 20, 0.36)); backdrop-filter: blur(4px); pointer-events: none; }
-.waterfall-score.transparent { border-color: transparent; background: transparent; backdrop-filter: none; }
+.waterfall-score { position: absolute; z-index: 5; height: clamp(180px, 24vh, 232px); max-height: 34%; overflow: hidden; padding: 8px 10px 4px; border: 1px solid rgba(255, 255, 255, 0.12); border-radius: 10px; background: linear-gradient(180deg, rgba(6, 14, 20, 0.92), rgba(6, 14, 20, 0.72)); pointer-events: none; }
+.waterfall-score.transparent { border-color: transparent; background: transparent; }
 .waterfall-score .score-osmd-host { height: 100%; overflow: hidden; padding: 0; }
 .waterfall-score .score-osmd-host svg { min-width: 0; }
 .waterfall-score .score-osmd-host svg path,
@@ -239,14 +241,19 @@ p { color: var(--muted); line-height: 1.7; }
 .waterfall-score .score-empty, .waterfall-score .score-error { display: none; }
 .stage-top-actions { position: absolute; z-index: 8; top: 64px; left: 16px; right: 16px; display: flex; align-items: center; justify-content: space-between; pointer-events: none; }
 .stage-top-actions > * { pointer-events: auto; }
-.stage-top-actions .mantine-Badge-root { background: rgba(12, 24, 32, 0.68); color: #d9f2f4; border: 1px solid rgba(255,255,255,0.12); backdrop-filter: blur(6px); }
+.stage-top-actions .mantine-ActionIcon-root { background: rgba(10, 22, 30, 0.82); color: #eaf4f5; border: 1px solid rgba(255, 255, 255, 0.16); }
+.stage-top-actions .mantine-ActionIcon-root:hover { background: rgba(255, 255, 255, 0.16); color: #fff; }
+.stage-top-actions .mantine-Badge-root { background: rgba(10, 22, 30, 0.86); color: #d9f2f4; border: 1px solid rgba(255, 255, 255, 0.12); }
 .show-ui-fab { position: absolute; z-index: 9; top: 64px; right: 16px; opacity: 0.55; }
 .show-ui-fab:hover { opacity: 1; }
-.waterfall-transport { position: absolute; z-index: 8; left: 50%; bottom: 14px; transform: translateX(-50%); width: min(780px, calc(100% - 28px)); padding: 8px 12px; border: 1px solid rgba(255,255,255,0.14); border-radius: 14px; background: rgba(10, 21, 29, 0.82); backdrop-filter: blur(12px); box-shadow: 0 10px 32px rgba(0,0,0,0.28); }
+.waterfall-transport { position: absolute; z-index: 8; left: 50%; bottom: 14px; transform: translateX(-50%); width: min(780px, calc(100% - 28px)); padding: 8px 12px; border: 1px solid rgba(255, 255, 255, 0.14); border-radius: 14px; background: rgba(8, 18, 26, 0.94); box-shadow: 0 10px 32px rgba(0, 0, 0, 0.28); }
 .waterfall-layout.ui-hidden .waterfall-stage { height: 100vh; }
-.waterfall-inspector { width: 336px; flex: 0 0 336px; height: 100%; overflow-y: auto; padding: 18px 14px 50px; border-left: 1px solid #263946; background: #f7f8f5; color: var(--ink); }
+.waterfall-inspector { position: absolute; z-index: 30; top: 66px; right: 12px; bottom: 12px; width: min(356px, calc(100vw - 24px)); height: auto; overflow-y: auto; overscroll-behavior: contain; padding: 16px 14px 64px; border: 1px solid rgba(206, 216, 218, 0.85); border-radius: 16px; background: #f7f8f5; color: var(--ink); box-shadow: -18px 0 44px rgba(0, 0, 0, 0.34), 0 18px 44px rgba(0, 0, 0, 0.25); transform: translateX(calc(100% + 28px)); opacity: 0; visibility: hidden; pointer-events: none; transition: transform 0.24s cubic-bezier(0.2, 0.75, 0.25, 1), opacity 0.18s ease, visibility 0s linear 0.24s; will-change: transform; }
+.waterfall-inspector.is-open { transform: translateX(0); opacity: 1; visibility: visible; pointer-events: auto; transition: transform 0.24s cubic-bezier(0.2, 0.75, 0.25, 1), opacity 0.18s ease; }
 .inspector-title-row { display: flex; flex-direction: column; gap: 9px; padding: 2px 4px 12px; }
-.inspector-title-row h2 { margin: 0; }
+.inspector-title-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.inspector-title-head h2 { margin: 0; }
+.inspector-reset-row { display: flex; justify-content: flex-end; margin: -4px 0 6px; }
 .inspector-accordion { background: transparent; }
 .inspector-accordion .mantine-Accordion-control:disabled { opacity: 0.42; cursor: not-allowed; }
 .inspector-slider { padding: 2px 0; }
@@ -331,7 +338,7 @@ p { color: var(--muted); line-height: 1.7; }
   .floating-nav-tool { padding: 7px 8px; font-size: 11px; }
   .input-hero { grid-template-columns: 0.9fr 1.1fr; gap: 18px; }
   .hero-copy h1 { font-size: 44px; }
-  .waterfall-inspector { width: 310px; flex-basis: 310px; }
+  .waterfall-inspector { width: min(336px, calc(100vw - 24px)); }
 }
 @media (max-width: 1120px) {
   .piano-app.mode-perform .floating-nav-tool { padding: 7px 7px; }
@@ -343,12 +350,7 @@ p { color: var(--muted); line-height: 1.7; }
   .input-hero { grid-template-columns: 1fr; }
   .hero-copy { padding-bottom: 0; }
   .drop-panel { min-height: 330px; }
-  .piano-app.mode-perform { height: auto; overflow: visible; }
-  .piano-app.mode-perform .app-body, .piano-app.mode-perform .app-main { height: auto; overflow: visible; }
-  .waterfall-layout { height: auto; max-height: none; flex-direction: column; overflow: visible; }
-  .waterfall-main { height: auto; }
-  .waterfall-stage { height: 58vh; min-height: 440px; }
-  .waterfall-inspector { width: 100%; flex-basis: auto; height: auto; border-left: 0; border-top: 1px solid var(--line); }
+  .waterfall-inspector { top: 58px; right: 8px; bottom: 8px; width: min(340px, calc(100vw - 16px)); }
   .waterfall-transport { bottom: 8px; }
 }
 @media (max-width: 680px) {
@@ -362,7 +364,7 @@ p { color: var(--muted); line-height: 1.7; }
   .stage-header { flex-direction: column; }
   .option-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .waveform-bars { height: 130px; }
-  .waterfall-stage { min-height: 52vh; }
+  .waterfall-inspector { top: 54px; }
   .waterfall-score { max-height: 40%; padding: 4px 6px; }
   .waterfall-transport { gap: 6px; padding: 6px 8px; }
   .waterfall-transport .mantine-Badge-root { display: none; }
