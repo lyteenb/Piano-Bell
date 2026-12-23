@@ -1,12 +1,25 @@
 import { jsPDF } from 'jspdf'
 import { OpenSheetMusicDisplay } from 'opensheetmusicdisplay'
 import { safeDownloadBase, downloadBlob } from './projectStore'
+import {
+  A4_H_MM,
+  CONTENT_H_MM,
+  CONTENT_W_MM,
+  MARGIN_TOP_MM,
+  MARGIN_X_MM,
+  planVerticalSlices,
+  type PlannedSlice,
+  type SystemBounds,
+} from './scorePdfLayout'
+
+export { planVerticalSlices, type PlannedSlice, type SystemBounds }
 
 export interface ExportScorePdfOptions {
   musicxml: string
   title: string
   totalMeasures: number
-  measuresPerPage: number
+  /** Kept optional for backwards compatibility; PDF export packs systems continuously onto A4 pages. */
+  measuresPerPage?: number
   showMeasureNumbers: boolean
   zoom: number
   onProgress?: (current: number, total: number, message: string) => void
@@ -17,29 +30,62 @@ export interface ExportScorePdfResult {
   filename: string
 }
 
-interface SystemBounds {
-  top: number
-  bottom: number
-}
-
-// A4 portrait dimensions in mm
-const A4_W_MM = 210
-const A4_H_MM = 297
-const MARGIN_X_MM = 10
-const MARGIN_TOP_MM = 10
-const MARGIN_BOTTOM_MM = 14
-const CONTENT_W_MM = A4_W_MM - MARGIN_X_MM * 2 // 190 mm
-const CONTENT_H_MM = A4_H_MM - MARGIN_TOP_MM - MARGIN_BOTTOM_MM // 273 mm
-const MAX_ASPECT = CONTENT_H_MM / CONTENT_W_MM // ~1.4368
 const RENDER_WIDTH_PX = 1060
 const CANVAS_SCALE = 2.4
 
-function extractSystemBounds(osmd: OpenSheetMusicDisplay, svgEl: SVGSVGElement, svgH: number): SystemBounds[] {
+function measureNumberFromSystem(sys: any): { fromMeasure?: number; toMeasure?: number } {
+  let minNum = Infinity
+  let maxNum = -Infinity
+  const record = (gm: any) => {
+    const num = Number(gm?.MeasureNumber ?? gm?.parentSourceMeasure?.MeasureNumber)
+    if (Number.isFinite(num) && num > 0) {
+      if (num < minNum) minNum = num
+      if (num > maxNum) maxNum = num
+    }
+  }
+  const gms = sys?.GraphicalMeasures
+  if (Array.isArray(gms)) {
+    for (const row of gms) {
+      if (Array.isArray(row)) {
+        for (const gm of row) record(gm)
+      } else {
+        record(row)
+      }
+    }
+  }
+  const staffLines = sys?.StaffLines
+  if (Array.isArray(staffLines)) {
+    for (const sl of staffLines) {
+      if (Array.isArray(sl?.Measures)) {
+        for (const gm of sl.Measures) record(gm)
+      }
+    }
+  }
+  return Number.isFinite(minNum) && Number.isFinite(maxNum)
+    ? { fromMeasure: minNum, toMeasure: maxNum }
+    : {}
+}
+
+function extractSystemBounds(osmd: OpenSheetMusicDisplay, svgEl: SVGSVGElement, svgW: number, svgH: number): SystemBounds[] {
   // Prefer OSMD's exact MusicSystems bounding boxes (never splits a grand staff brace/pedal line!).
   const bounds: SystemBounds[] = []
   try {
-    const pages = (osmd as any).graphic?.MusicPages ?? []
-    const scale = 10 * (osmd.Zoom || 1)
+    const graphic = (osmd as any).GraphicSheet ?? (osmd as any).graphic
+    const pages = graphic?.MusicPages ?? []
+    const firstPage = pages[0]
+    const baseUnitPx = 10 * (osmd.Zoom || 1)
+    const pageWidthUnits = Number(firstPage?.PositionAndShape?.Size?.width ?? 0)
+    let unitPx = baseUnitPx
+    if (pageWidthUnits > 0 && svgW > 0) {
+      const inferred = svgW / pageWidthUnits
+      if (inferred > baseUnitPx * 0.5 && inferred < baseUnitPx * 2.0) {
+        unitPx = inferred
+      }
+    }
+    const pageTop = Number(firstPage?.PositionAndShape?.AbsolutePosition?.y ?? 0)
+    const vb = svgEl.viewBox?.baseVal
+    const vbY = vb && Number.isFinite(vb.y) ? vb.y : 0
+
     for (const mp of pages) {
       for (const sys of mp?.MusicSystems ?? []) {
         const bb = sys?.PositionAndShape
@@ -47,14 +93,16 @@ function extractSystemBounds(osmd: OpenSheetMusicDisplay, svgEl: SVGSVGElement, 
         const absY = bb.AbsolutePosition.y
         const bTop = Number.isFinite(bb.BorderTop) ? bb.BorderTop : -2
         const bBot = Number.isFinite(bb.BorderBottom) ? bb.BorderBottom : 12
-        const top = Math.max(0, (absY + bTop) * scale - 6)
-        const bottom = Math.min(svgH, (absY + bBot) * scale + 10)
-        if (bottom - top > 12) bounds.push({ top, bottom })
+        const top = Math.max(0, (absY + bTop - pageTop) * unitPx - vbY - 6)
+        const bottom = Math.min(svgH, (absY + bBot - pageTop) * unitPx - vbY + 10)
+        if (bottom - top > 12) {
+          bounds.push({ top, bottom, ...measureNumberFromSystem(sys) })
+        }
       }
     }
   } catch { /* fall through to DOM fallback */ }
 
-  if (bounds.length >= 2) {
+  if (bounds.length >= 1) {
     bounds.sort((a, b) => a.top - b.top)
     return bounds
   }
@@ -90,37 +138,6 @@ function extractSystemBounds(osmd: OpenSheetMusicDisplay, svgEl: SVGSVGElement, 
   return [{ top: 0, bottom: svgH }]
 }
 
-/**
- * Group consecutive complete grand-staff systems into vertical slices that fit A4 portrait
- * without ever slicing through a staff, treble/bass brace, or pedal line.
- */
-function planVerticalSlices(svgW: number, svgH: number, systems: SystemBounds[]): Array<{ y0: number; y1: number }> {
-  if (svgW <= 0 || svgH <= 0) return [{ y0: 0, y1: Math.max(1, svgH) }]
-  const maxSliceH = svgW * MAX_ASPECT
-  if (svgH <= maxSliceH * 1.06 || systems.length <= 1) {
-    return [{ y0: 0, y1: svgH }]
-  }
-
-  // Compute safe cut lines strictly at the midpoint of empty gaps between complete grand-staff systems.
-  const slices: Array<{ y0: number; y1: number }> = []
-  let startY = 0
-  let lastEndIdx = 0
-  for (let i = 1; i < systems.length; i++) {
-    const prev = systems[i - 1]
-    const cur = systems[i]
-    const midY = (prev.bottom + cur.top) * 0.5
-    if (midY - startY > maxSliceH && i - 1 >= lastEndIdx) {
-      // Cut before system i (or after system lastEndIdx if a single system is taller than maxSliceH)
-      const cutY = Math.max(prev.bottom, Math.min(cur.top, midY))
-      slices.push({ y0: startY, y1: cutY > startY + 20 ? cutY : cur.top })
-      startY = slices[slices.length - 1].y1
-      lastEndIdx = i
-    }
-  }
-  if (svgH > startY + 10) slices.push({ y0: startY, y1: svgH })
-  return slices.length ? slices : [{ y0: 0, y1: svgH }]
-}
-
 function loadSvgImage(svgMarkup: string): Promise<HTMLImageElement> {
   return new Promise((resolve, reject) => {
     const blob = new Blob([svgMarkup], { type: 'image/svg+xml;charset=utf-8' })
@@ -138,24 +155,31 @@ function loadSvgImage(svgMarkup: string): Promise<HTMLImageElement> {
   })
 }
 
+function replaceSvgOpeningAttr(openingTag: string, attr: string, value: string): string {
+  const re = new RegExp(`\\s${attr}="[^"]*"`)
+  return re.test(openingTag)
+    ? openingTag.replace(re, ` ${attr}="${value}"`)
+    : openingTag.replace(/>$/, ` ${attr}="${value}">`)
+}
+
 async function svgSliceToPngDataUrl(
-  svgEl: SVGSVGElement,
+  baseSvgMarkup: string,
+  vbX: number,
   svgW: number,
   y0: number,
   y1: number,
 ): Promise<{ dataUrl: string; widthPx: number; heightPx: number }> {
   const sliceH = Math.max(1, y1 - y0)
-  const clone = svgEl.cloneNode(true) as SVGSVGElement
-  clone.setAttribute('xmlns', 'http://www.w3.org/2000/svg')
-  clone.setAttribute('xmlns:xlink', 'http://www.w3.org/1999/xlink')
-  clone.setAttribute('viewBox', `0 ${y0.toFixed(2)} ${svgW.toFixed(2)} ${sliceH.toFixed(2)}`)
   const targetW = Math.max(1, Math.round(svgW * CANVAS_SCALE))
   const targetH = Math.max(1, Math.round(sliceH * CANVAS_SCALE))
-  clone.setAttribute('width', String(targetW))
-  clone.setAttribute('height', String(targetH))
-  clone.style.background = '#ffffff'
+  const viewBox = `${vbX.toFixed(2)} ${y0.toFixed(2)} ${svgW.toFixed(2)} ${sliceH.toFixed(2)}`
+  const markup = baseSvgMarkup.replace(/<svg\b[^>]*>/, (tag) => {
+    let next = replaceSvgOpeningAttr(tag, 'viewBox', viewBox)
+    next = replaceSvgOpeningAttr(next, 'width', String(targetW))
+    next = replaceSvgOpeningAttr(next, 'height', String(targetH))
+    return next
+  })
 
-  const markup = new XMLSerializer().serializeToString(clone)
   const img = await loadSvgImage(markup)
   const canvas = document.createElement('canvas')
   canvas.width = targetW
@@ -188,76 +212,88 @@ function drawFooterDataUrl(text: string): { dataUrl: string; wMm: number; hMm: n
 
 /**
  * Directly generate & download a crisp multi-page A4 PDF from DuET MusicXML without browser printing.
- * Guarantees no browser header/footer URLs and never splits a grand staff system across two pages.
+ * Renders the full score continuously once and greedily packs complete grand-staff systems onto A4 pages.
  */
 export async function exportScoreToPdf(opts: ExportScorePdfOptions): Promise<ExportScorePdfResult> {
-  const { musicxml, title, totalMeasures, measuresPerPage, showMeasureNumbers, zoom, onProgress } = opts
-  const logicalPages = Math.max(1, Math.ceil(totalMeasures / Math.max(1, measuresPerPage)))
+  const { musicxml, title, totalMeasures, showMeasureNumbers, zoom, onProgress } = opts
+  void totalMeasures
 
   const sandbox = document.createElement('div')
   sandbox.style.cssText =
     `position:fixed;left:-12000px;top:0;width:${RENDER_WIDTH_PX}px;background:#ffffff;pointer-events:none;z-index:-1;`
   document.body.appendChild(sandbox)
 
-  const renderedPages: Array<{ dataUrl: string; widthPx: number; heightPx: number; from: number; to: number }> = []
+  const renderedPages: Array<{ dataUrl: string; widthPx: number; heightPx: number; fromMeasure?: number; toMeasure?: number }> = []
   try {
-    for (let p = 1; p <= logicalPages; p++) {
-      const from = (p - 1) * measuresPerPage + 1
-      const to = Math.min(totalMeasures, p * measuresPerPage)
-      onProgress?.(p, logicalPages, `正在排版第 ${p} / ${logicalPages} 页（小节 ${from}–${to}）`)
+    onProgress?.(0, 1, '正在排版完整乐谱…')
+    const host = document.createElement('div')
+    host.style.cssText = `width:${RENDER_WIDTH_PX}px;background:#ffffff;`
+    sandbox.appendChild(host)
 
-      const host = document.createElement('div')
-      host.style.cssText = `width:${RENDER_WIDTH_PX}px;background:#ffffff;`
-      sandbox.innerHTML = ''
-      sandbox.appendChild(host)
+    const osmd = new OpenSheetMusicDisplay(host, {
+      backend: 'svg',
+      autoResize: false,
+      drawTitle: true,
+      drawSubtitle: false,
+      drawComposer: false,
+      drawLyricist: false,
+      drawPartNames: false,
+      drawCredits: false,
+      drawMeasureNumbers: showMeasureNumbers,
+      drawMeasureNumbersOnlyAtSystemStart: false,
+      followCursor: false,
+      renderSingleHorizontalStaffline: false,
+      drawFromMeasureNumber: 1,
+      drawUpToMeasureNumber: Math.max(1, totalMeasures),
+      defaultColorMusic: '#111820',
+      defaultColorTitle: '#111820',
+      defaultColorLabel: '#111820',
+      defaultColorRest: '#111820',
+      defaultColorNotehead: '#111820',
+      defaultColorStem: '#111820',
+    } as any)
+    osmd.EngravingRules.RenderSingleHorizontalStaffline = false
+    osmd.EngravingRules.PageTopMargin = 2
+    osmd.EngravingRules.PageBottomMargin = 2
+    osmd.EngravingRules.PageLeftMargin = 2
+    osmd.EngravingRules.PageRightMargin = 2
+    osmd.Zoom = Math.max(0.55, Math.min(1.15, zoom * 0.9))
+    await osmd.load(musicxml)
+    osmd.render()
 
-      const osmd = new OpenSheetMusicDisplay(host, {
-        backend: 'svg',
-        autoResize: false,
-        drawTitle: p === 1,
-        drawSubtitle: false,
-        drawComposer: false,
-        drawLyricist: false,
-        drawPartNames: false,
-        drawCredits: false,
-        drawMeasureNumbers: showMeasureNumbers,
-        drawMeasureNumbersOnlyAtSystemStart: false,
-        followCursor: false,
-        renderSingleHorizontalStaffline: false,
-        drawFromMeasureNumber: from,
-        drawUpToMeasureNumber: to,
-        defaultColorMusic: '#111820',
-        defaultColorTitle: '#111820',
-        defaultColorLabel: '#111820',
-        defaultColorRest: '#111820',
-        defaultColorNotehead: '#111820',
-        defaultColorStem: '#111820',
-      } as any)
-      osmd.EngravingRules.RenderSingleHorizontalStaffline = false
-      osmd.EngravingRules.PageTopMargin = 2
-      osmd.EngravingRules.PageBottomMargin = 2
-      osmd.EngravingRules.PageLeftMargin = 2
-      osmd.EngravingRules.PageRightMargin = 2
-      osmd.Zoom = Math.max(0.55, Math.min(1.15, zoom * 0.9))
-      await osmd.load(musicxml)
-      osmd.render()
+    const svgEl = host.querySelector('svg') as SVGSVGElement | null
+    if (!svgEl) {
+      throw new Error('未能生成任何乐谱页面。')
+    }
+    const vb = svgEl.viewBox?.baseVal
+    const vbX = vb && Number.isFinite(vb.x) ? vb.x : 0
+    const svgW = (vb && vb.width > 0)
+      ? vb.width
+      : (Number.parseFloat(svgEl.getAttribute('width') || '0') || RENDER_WIDTH_PX)
+    const svgH = (vb && vb.height > 0)
+      ? vb.height
+      : (Number.parseFloat(svgEl.getAttribute('height') || '0') || svgEl.getBoundingClientRect().height || 600)
 
-      const svgEl = host.querySelector('svg') as SVGSVGElement | null
-      if (!svgEl) continue
-      const viewBox = svgEl.getAttribute('viewBox')?.split(/\s+/).map(Number)
-      const svgW = (viewBox && viewBox.length === 4 && viewBox[2] > 0)
-        ? viewBox[2]
-        : (Number.parseFloat(svgEl.getAttribute('width') || '0') || RENDER_WIDTH_PX)
-      const svgH = (viewBox && viewBox.length === 4 && viewBox[3] > 0)
-        ? viewBox[3]
-        : (Number.parseFloat(svgEl.getAttribute('height') || '0') || svgEl.getBoundingClientRect().height || 600)
+    const systems = extractSystemBounds(osmd, svgEl, svgW, svgH)
+    const slices = planVerticalSlices(svgW, svgH, systems)
 
-      const systems = extractSystemBounds(osmd, svgEl, svgH)
-      const slices = planVerticalSlices(svgW, svgH, systems)
-      for (const slice of slices) {
-        const png = await svgSliceToPngDataUrl(svgEl, svgW, slice.y0, slice.y1)
-        renderedPages.push({ ...png, from, to })
-      }
+    // Serialize SVG once and slice via viewBox swaps
+    const clone = svgEl.cloneNode(true) as SVGSVGElement
+    clone.setAttribute('xmlns', 'http://www.w3.org/2000/svg')
+    clone.setAttribute('xmlns:xlink', 'http://www.w3.org/1999/xlink')
+    clone.style.background = '#ffffff'
+    const baseSvgMarkup = new XMLSerializer().serializeToString(clone)
+
+    for (let idx = 0; idx < slices.length; idx++) {
+      const slice = slices[idx]
+      const rangeText = slice.fromMeasure && slice.toMeasure ? `（小节 ${slice.fromMeasure}–${slice.toMeasure}）` : ''
+      onProgress?.(idx + 1, slices.length, `正在生成 PDF 第 ${idx + 1} / ${slices.length} 页${rangeText}`)
+      const png = await svgSliceToPngDataUrl(baseSvgMarkup, vbX, svgW, slice.y0, slice.y1)
+      renderedPages.push({
+        ...png,
+        fromMeasure: slice.fromMeasure,
+        toMeasure: slice.toMeasure,
+      })
       // Yield to main thread so progress spinner/label stays responsive
       await new Promise((r) => window.setTimeout(r, 0))
     }
@@ -280,7 +316,8 @@ export async function exportScoreToPdf(opts: ExportScorePdfOptions): Promise<Exp
     const x = MARGIN_X_MM + (CONTENT_W_MM - drawW) / 2
     const y = MARGIN_TOP_MM
     pdf.addImage(pg.dataUrl, 'PNG', x, y, drawW, drawH, undefined, 'FAST')
-    const footer = drawFooterDataUrl(`第 ${i + 1} / ${totalPdfPages} 页 · 小节 ${pg.from}–${pg.to}`)
+    const rangeLabel = pg.fromMeasure && pg.toMeasure ? ` · 小节 ${pg.fromMeasure}–${pg.toMeasure}` : ''
+    const footer = drawFooterDataUrl(`第 ${i + 1} / ${totalPdfPages} 页${rangeLabel}`)
     pdf.addImage(footer.dataUrl, 'PNG', MARGIN_X_MM, A4_H_MM - 11, footer.wMm, footer.hMm, undefined, 'FAST')
   }
 

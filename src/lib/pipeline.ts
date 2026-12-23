@@ -30,7 +30,9 @@ export function performanceFromTranskun(result: TranskunResult, name: string): P
     const tick = Math.max(0, Math.round(timeSec * TICKS_PER_SEC))
     return { time: tick / TICKS_PER_SEC, value: p.on ? 127 : 0 }
   }).sort((a, b) => a.time - b.time)
-  const duration = Math.max(notes[notes.length - 1]?.end ?? 0, pedal[pedal.length - 1]?.time ?? 0)
+  let duration = 0
+  for (const note of notes) if (Number.isFinite(note.end) && note.end > duration) duration = note.end
+  for (const ev of pedal) if (Number.isFinite(ev.time) && ev.time > duration) duration = ev.time
   return {
     name, format: 0, ppq: PERF_PPQ,
     tracks: [{ index: 0, name: 'Transkun performance', noteCount: notes.length, channels: [0] }],

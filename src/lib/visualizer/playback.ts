@@ -1,7 +1,7 @@
 import { DEFAULT_PIANO_QUALITY, type MidiNoteEvent, type ParsedMidi, type PianoQuality } from '../types'
 import { pianoSampleBank } from './pianoSamples'
 import { SampledPiano } from './sampledPiano'
-import { buildPianoSpans, type PianoNoteSpan } from './pianoTimeline'
+import { buildPianoSpans, effectiveSongDuration, type PianoNoteSpan } from './pianoTimeline'
 
 const SYNTH_LOOKAHEAD_SECONDS = 0.75
 const MIN_SYNTH_NOTE_SECONDS = 0.04
@@ -289,13 +289,13 @@ export class PlaybackEngine {
   setSong(song: ParsedMidi): void {
     this.pause()
     this.song = song
-    this.duration = Math.max(0, song.duration)
+    this.duration = effectiveSongDuration(song)
     this.stop()
     pianoSampleBank.retainSong(song, this.pianoQuality)
   }
 
   setDuration(seconds: number): void {
-    this.duration = Math.max(this.song?.duration ?? 0, seconds)
+    this.duration = Math.max(effectiveSongDuration(this.song), Number.isFinite(seconds) ? seconds : 0)
     if (this.baseTime >= this.duration) this.seek(this.duration)
   }
 

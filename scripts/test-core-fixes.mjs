@@ -567,3 +567,66 @@ console.log('\nAll core fix unit tests passed!')
   assert.equal(rspans.get('r1').repedalDip, undefined, 'clamping before repedalDip.downTime must clear repedalDip')
   console.log('✓ 960-PPQ Transkun quantization & rapid pedal-switch repedalDip OK')
 }
+
+// 10. Effective song duration & held final note regression
+{
+  const { effectiveSongDuration, buildPianoSpans } = await import('../src/lib/visualizer/pianoTimeline.ts')
+  const { performanceFromTranskun } = await import('../src/lib/pipeline.ts')
+  const heldPerf = performanceFromTranskun({
+    sampleRate: 44100,
+    noteCount: 2,
+    notes: [
+      { pitch: 48, onsetSample: 4410, durationSample: 44100 * 10, velocity: 80, startSeconds: 0.1, endSeconds: 10.1 },
+      { pitch: 60, onsetSample: 88200, durationSample: 22050, velocity: 80, startSeconds: 2.0, endSeconds: 2.5 },
+    ],
+    pedal: [{ sample: 4410, on: true, timeSeconds: 0.1 }],
+  }, 'held-final-note')
+  assert.ok(heldPerf.duration >= 10.09, `performanceFromTranskun must cover earlier-starting held note, got ${heldPerf.duration}`)
+
+  const staleSong = {
+    ...heldPerf,
+    duration: 2.5,
+    endTime: 2.5,
+  }
+  assert.ok(effectiveSongDuration(staleSong) >= 10.09, `effectiveSongDuration must heal truncated duration, got ${effectiveSongDuration(staleSong)}`)
+  const healedSpans = buildPianoSpans(staleSong)
+  const heldSpan = healedSpans.find((s) => s.note.pitch === 48)
+  assert.ok(heldSpan && heldSpan.end >= 10.09, `buildPianoSpans must keep held note to true song end, got ${heldSpan?.end}`)
+  console.log('✓ effectiveSongDuration & held final note regression OK')
+}
+
+// 11. Continuous A4 PDF greedy system packing
+{
+  const { planVerticalSlices } = await import('../src/lib/scorePdfLayout.ts')
+  const svgW = 1000
+  const maxSliceH = svgW * (273 / 190) // ~1436.84
+  // 12 evenly spaced systems, each 220px tall with 40px gap (pitch 260px, bottom = 20 + i*260 + 220)
+  const systems = Array.from({ length: 12 }, (_, i) => ({
+    top: 20 + i * 260,
+    bottom: 240 + i * 260,
+    fromMeasure: i * 4 + 1,
+    toMeasure: (i + 1) * 4,
+  }))
+  const svgH = systems[systems.length - 1].bottom + 40
+  const slices = planVerticalSlices(svgW, svgH, systems)
+  // Expected:
+  // Page 1: systems 0..4 (bottom=1280 <= 1436.84; sys 5 bottom=1540 > 1436.84) -> measures 1..20
+  // Cut at (1280 + 1320)/2 = 1300
+  // Page 2: systems 5..9 (bottom=2580, height=1280 <= 1436.84; sys 10 bottom=2840, height=1540 > 1436.84) -> measures 21..40
+  // Cut at (2580 + 2620)/2 = 2600
+  // Page 3: systems 10..11 (bottom=3100) -> measures 41..48
+  assert.equal(slices.length, 3, `expected 3 packed pages, got ${slices.length}: ${JSON.stringify(slices)}`)
+  assert.equal(slices[0].fromMeasure, 1)
+  assert.equal(slices[0].toMeasure, 20)
+  assert.equal(slices[1].fromMeasure, 21)
+  assert.equal(slices[1].toMeasure, 40)
+  assert.equal(slices[2].fromMeasure, 41)
+  assert.equal(slices[2].toMeasure, 48)
+  for (let i = 0; i < slices.length; i++) {
+    assert.ok(slices[i].y1 - slices[i].y0 <= maxSliceH + 1e-6, `slice ${i} overflowed maxSliceH`)
+    if (i > 0) assert.equal(slices[i].y0, slices[i - 1].y1, 'slices must be contiguous')
+  }
+  assert.ok(slices[0].y1 > systems[4].bottom && slices[0].y1 < systems[5].top, 'cut 0 must lie inside gap')
+  assert.ok(slices[1].y1 > systems[9].bottom && slices[1].y1 < systems[10].top, 'cut 1 must lie inside gap')
+  console.log('✓ planVerticalSlices greedy A4 packing & measure ranges OK')
+}

@@ -242,13 +242,16 @@ export function projectMidiForPlayback(project: ProjectRecord): ParsedMidi | nul
 }
 
 export function notesToPerformance(notes: MidiNoteEvent[], name: string, duration: number, pedal: Array<{ time: number; value: number }> = []): ParsedMidi {
+  let resolvedDuration = Number.isFinite(duration) ? Math.max(0, duration) : 0
+  for (const note of notes) if (Number.isFinite(note.end) && note.end > resolvedDuration) resolvedDuration = note.end
+  for (const ev of pedal) if (Number.isFinite(ev.time) && ev.time > resolvedDuration) resolvedDuration = ev.time
   return {
     name, format: 0, ppq: 480,
     tracks: [{ index: 0, name: 'Performance', noteCount: notes.length, channels: [0] }],
     notes, pedal,
     tempos: [{ time: 0, bpm: 120, microsecondsPerBeat: 500000 }],
     timeSignatures: [{ tick: 0, time: 0, numerator: 4, denominator: 4 }],
-    keySignatures: [], channelEvents: [], duration, endTime: duration,
+    keySignatures: [], channelEvents: [], duration: resolvedDuration, endTime: resolvedDuration,
     cleanup: { inputNoteOnEvents: notes.length, retainedNotes: notes.length, unmatchedNoteOffEvents: 0, nonpositiveDurationNotes: 0, unclosedNoteOnEvents: 0 },
   }
 }

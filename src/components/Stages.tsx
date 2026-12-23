@@ -21,6 +21,7 @@ import { ScoreView, type ScorePageInfo, type ScoreViewHandle } from './ScoreView
 import { exportScoreToPdf } from '../lib/scorePdf'
 import { resolveScoreBars, scoreBeatToPerformanceTime } from '../lib/scoreSync'
 import { PlaybackEngine } from '../lib/visualizer/playback'
+import { effectiveSongDuration } from '../lib/visualizer/pianoTimeline'
 import type { ScoreSettings } from '../lib/visualizer/settings'
 
 function formatDuration(seconds: number): string {
@@ -637,7 +638,7 @@ export function ScoreStage({ duet, song, sourceUrl, sourceKind, audioSource, onA
   const autoPageTurn = scoreSettings.autoPageTurn !== false
 
   const bars = duet ? resolveScoreBars(duet.sync, duet.musicxml) : []
-  const totalDuration = Math.max(song?.duration ?? 0, duet?.sync.duration ?? 0)
+  const totalDuration = Math.max(effectiveSongDuration(song), duet?.sync.duration ?? 0)
   const canUseOriginal = canUseOriginalAudio(sourceKind, sourceUrl)
   const effectiveAudioSource = normalizeAudioSource(audioSource, sourceKind, sourceUrl)
   const setScore = (patch: Partial<ScoreSettings>) => onScoreSettingsChange({ ...scoreSettings, ...patch })
@@ -705,7 +706,7 @@ export function ScoreStage({ duet, song, sourceUrl, sourceKind, audioSource, onA
     if (song) {
       engine.setSong(song)
       engine.setMedia(mediaRef.current, sourceUrl, 0, normalizeAudioSource(audioSourceRef.current, sourceKind, sourceUrl) === 'original', clipStart, clipEnd)
-      engine.setDuration(Math.max(song.duration, duet?.sync.duration ?? 0))
+      engine.setDuration(Math.max(effectiveSongDuration(song), duet?.sync.duration ?? 0))
     }
     appliedAudioSourceRef.current = audioSourceRef.current
     setPlayingState(false)
@@ -721,7 +722,7 @@ export function ScoreStage({ duet, song, sourceUrl, sourceKind, audioSource, onA
     const wasPlaying = engine.isPlaying()
     const position = engine.getTime()
     engine.setMedia(mediaRef.current, sourceUrl, 0, normalizeAudioSource(audioSource, sourceKind, sourceUrl) === 'original', clipStart, clipEnd)
-    engine.setDuration(Math.max(song.duration, duet?.sync.duration ?? 0))
+    engine.setDuration(Math.max(effectiveSongDuration(song), duet?.sync.duration ?? 0))
     engine.seek(position)
     if (wasPlaying) { engine.play(); startLoop() }
     setPlayingState(wasPlaying)
@@ -958,7 +959,7 @@ export function ScoreStage({ duet, song, sourceUrl, sourceKind, audioSource, onA
               leftSection={<IconFileTypePdf size={22} />}
               onClick={handleExportPdf}
             >
-              {preparingPdf ? (pdfStatus || '正在生成 PDF…') : `导出 PDF（${pageInfo.totalPages} 页）`}
+              {preparingPdf ? (pdfStatus || '正在生成 PDF…') : '导出 A4 乐谱 PDF'}
             </Button>
             <Button
               variant="default"

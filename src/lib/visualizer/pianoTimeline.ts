@@ -8,6 +8,19 @@ export const PIANO_VELOCITY_LAYER_SETS: Record<PianoQuality, readonly number[]> 
   high: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16],
 }
 export const pianoVelocitySampleKey = (layer: number, root: number): string => `v:${layer}:${root}`
+
+/** Return the true playback duration covering stored duration, every note end, and every pedal event. */
+export function effectiveSongDuration(song: ParsedMidi | null | undefined): number {
+  if (!song) return 0
+  let max = Number.isFinite(song.duration) ? Math.max(0, song.duration) : 0
+  for (const note of song.notes ?? []) {
+    if (Number.isFinite(note.end) && note.end > max) max = note.end
+  }
+  for (const ev of song.pedal ?? []) {
+    if (Number.isFinite(ev.time) && ev.time > max) max = ev.time
+  }
+  return max
+}
 export const pianoReleaseSampleKey = (pitch: number): string => `r:${pitch}`
 export const pianoHarmonicSampleKey = (root: number): string => `h:${root}`
 export const pianoPedalSampleKey = (name: string): string => `p:${name}`
@@ -88,7 +101,7 @@ export function buildPianoSpans(song: ParsedMidi): PianoNoteSpan[] {
     if (!pedal[index].down) upcomingUp = index
     nextUp[index] = upcomingUp
   }
-  const songEnd = Number.isFinite(song.duration) ? Math.max(0, song.duration) : Infinity
+  const songEnd = effectiveSongDuration(song)
 
   const applyPedalExtension = (span: PianoNoteSpan, releaseIndex: number, damperSec: number): void => {
     const pedalUp = releaseIndex >= 0 ? pedal[releaseIndex].time : songEnd

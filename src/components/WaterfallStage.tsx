@@ -16,6 +16,7 @@ import {
 } from '../lib/visualizer/settings'
 import { TrifleRenderer, type StageAssets } from '../lib/visualizer/renderer'
 import { PlaybackEngine } from '../lib/visualizer/playback'
+import { effectiveSongDuration } from '../lib/visualizer/pianoTimeline'
 import { WebMidiOut } from '../lib/visualizer/webMidi'
 import { decodeAudioBufferForExport, encoderSupport, exportFrameCount, exportWaterfallVideo, sliceAudioBuffer } from '../lib/visualizer/export'
 import { PianoSampleStatusLine } from './PianoSampleStatusLine'
@@ -116,12 +117,13 @@ export function WaterfallStage({
   const renderOnceRef = useRef<() => void>(() => undefined)
   const startLoopRef = useRef<() => void>(() => undefined)
   const stopLoopRef = useRef<() => void>(() => undefined)
-  const songDurationRef = useRef(song.duration)
-  songDurationRef.current = song.duration
+  const totalDuration = useMemo(() => Math.max(effectiveSongDuration(song), sync?.duration ?? 0), [song, sync?.duration])
+  const songDurationRef = useRef(totalDuration)
+  songDurationRef.current = totalDuration
   const [exporting, setExporting] = useState(false)
   const [exportProgress, setExportProgress] = useState(0)
   const [exportMessage, setExportMessage] = useState('')
-  const [exportSettings, setExportSettings] = useState<ExportSettings>(() => ({ ...DEFAULT_EXPORT_SETTINGS, startSeconds: 0, endSeconds: Math.min(song.duration, 30) }))
+  const [exportSettings, setExportSettings] = useState<ExportSettings>(() => ({ ...DEFAULT_EXPORT_SETTINGS, startSeconds: 0, endSeconds: Math.min(totalDuration, 30) }))
   const [bgImageUrl, setBgImageUrl] = useState('')
   const [bgVideoUrl, setBgVideoUrl] = useState('')
   const [midiEnabled, setMidiEnabled] = useState(false)
@@ -153,6 +155,7 @@ export function WaterfallStage({
     const useOriginal = normalizeAudioSource(audioSourceRef.current, sourceKind, sourceUrl) === 'original'
     engine.setSong(song)
     engine.setMedia(mediaRef.current, sourceUrl, settingsRef.current.audio.offsetSeconds, useOriginal, clipStart, clipEnd)
+    engine.setDuration(totalDuration)
     webMidiRef.current.setSong(song)
     appliedAudioSourceRef.current = audioSourceRef.current
     stopLoopRef.current()
@@ -160,8 +163,13 @@ export function WaterfallStage({
     syncTimeDom(0)
     dirtyCanvasRef.current = true
     renderOnceRef.current()
-    setExportSettings((e) => ({ ...e, startSeconds: 0, endSeconds: Math.min(song.duration, 30) }))
+    setExportSettings((e) => ({ ...e, startSeconds: 0, endSeconds: Math.min(totalDuration, 30) }))
   }, [song, sourceUrl, sourceKind, clipStart, clipEnd])
+
+  useEffect(() => {
+    engineRef.current?.setDuration(totalDuration)
+    syncTimeDom(engineRef.current?.getTime() ?? 0)
+  }, [totalDuration])
 
   useEffect(() => {
     engineRef.current?.setMediaOffset(settings.audio.offsetSeconds)
@@ -175,6 +183,7 @@ export function WaterfallStage({
     const position = engine.getTime()
     const useOriginal = normalizeAudioSource(audioSource, sourceKind, sourceUrl) === 'original'
     engine.setMedia(mediaRef.current, sourceUrl, settingsRef.current.audio.offsetSeconds, useOriginal, clipStart, clipEnd)
+    engine.setDuration(totalDuration)
     engine.seek(position)
     if (wasPlaying) { engine.play(); startLoopRef.current() }
     setPlayingState(wasPlaying)
@@ -399,7 +408,7 @@ export function WaterfallStage({
     webMidiRef.current.reset(song, 0)
   }
   const seek = (value: number) => {
-    const clamped = Math.max(0, Math.min(song.duration, value))
+    const clamped = Math.max(0, Math.min(totalDuration, value))
     engineRef.current?.seek(clamped)
     dirtyCanvasRef.current = true
     lastScoreSyncRef.current = 0
@@ -440,7 +449,7 @@ export function WaterfallStage({
 
   const resetSection = (section: InspectorSection) => {
     if (section === 'export') {
-      setExportSettings({ ...DEFAULT_EXPORT_SETTINGS, startSeconds: 0, endSeconds: Math.min(song.duration, 30) })
+      setExportSettings({ ...DEFAULT_EXPORT_SETTINGS, startSeconds: 0, endSeconds: Math.min(totalDuration, 30) })
       return
     }
     const next = cloneSettings(settings)
@@ -499,7 +508,7 @@ export function WaterfallStage({
         const decoded = await decodeAudioBufferForExport(sourceFile instanceof File ? sourceFile : new File([sourceFile], sourceName))
         if (decoded) {
           const origin = Number.isFinite(clipStart) ? Math.max(0, clipStart) : 0
-          const clipLimit = clipEnd !== null && Number.isFinite(clipEnd) ? clipEnd : origin + song.duration
+          const clipLimit = clipEnd !== null && Number.isFinite(clipEnd) ? clipEnd : origin + totalDuration
           const from = Math.min(clipLimit, Math.max(origin, origin + exportSettings.startSeconds))
           const to = Math.min(clipLimit, Math.max(from, origin + exportSettings.endSeconds))
           audioBuffer = sliceAudioBuffer(decoded, from, to)
@@ -597,7 +606,7 @@ export function WaterfallStage({
                   className="time-range waterfall-time-range"
                   type="range"
                   min={0}
-                  max={Math.max(0.01, song.duration)}
+                  max={Math.max(0.01, totalDuration)}
                   step={0.01}
                   defaultValue={0}
                   onPointerDown={() => setScrubbing(true)}
@@ -606,7 +615,7 @@ export function WaterfallStage({
                   onChange={(e) => seek(Number(e.currentTarget.value))}
                   aria-label="播放时间"
                 />
-                <span className="mono time-label time-duration">{formatTime(song.duration)}</span>
+                <span className="mono time-label time-duration">{formatTime(totalDuration)}</span>
                 <Badge variant="outline" color="gray" size="sm" className="waterfall-transport-bpm">{tempoBpm} BPM</Badge>
                 <Tooltip label={dockPinned ? '取消固定控制栏' : '固定控制栏'}>
                   <ActionIcon size="md" radius="xl" variant="subtle" color={dockPinned ? 'teal' : 'gray'} className="transport-secondary" aria-label={dockPinned ? '取消固定控制栏' : '固定控制栏'} onClick={() => setDockPinned((v) => !v)}>
@@ -814,7 +823,7 @@ export function WaterfallStage({
                     <Select size="xs" label="预设" value={exportSettings.preset} onChange={(v) => setExportSettings((e) => ({ ...e, preset: (v as any) || 'fast' }))} data={['ultrafast', 'superfast', 'veryfast', 'faster', 'fast', 'medium', 'slow', 'slower', 'veryslow'].map((x) => ({ label: x, value: x }))} />
                   </Group>
                   <Group grow><NumberInput size="xs" label="CRF" min={0} max={51} value={exportSettings.crf} onChange={(v) => setExportSettings((e) => ({ ...e, crf: Number(v) }))} /><Select size="xs" label="音频码率" value={String(exportSettings.audioBitrateKbps)} onChange={(v) => setExportSettings((e) => ({ ...e, audioBitrateKbps: Number(v) as any }))} data={[128, 192, 256, 320].map((x) => ({ label: `${x} kbps`, value: String(x) }))} /></Group>
-                  <Group grow><NumberInput size="xs" label="开始秒" min={0} max={song.duration} value={exportSettings.startSeconds} onChange={(v) => setExportSettings((e) => ({ ...e, startSeconds: Number(v) || 0 }))} /><NumberInput size="xs" label="结束秒" min={0} max={song.duration} value={exportSettings.endSeconds} onChange={(v) => setExportSettings((e) => ({ ...e, endSeconds: Number(v) || 0 }))} /></Group>
+                  <Group grow><NumberInput size="xs" label="开始秒" min={0} max={totalDuration} value={exportSettings.startSeconds} onChange={(v) => setExportSettings((e) => ({ ...e, startSeconds: Number(v) || 0 }))} /><NumberInput size="xs" label="结束秒" min={0} max={totalDuration} value={exportSettings.endSeconds} onChange={(v) => setExportSettings((e) => ({ ...e, endSeconds: Number(v) || 0 }))} /></Group>
                   {exporting && <div><Progress value={exportProgress * 100} color="felt" size="sm" /><Text size="xs" mt={4}>{exportMessage}</Text></div>}
                   <Button color="felt" size="sm" leftSection={<IconDownload size={15} />} loading={exporting} onClick={runExport}>导出 {exportFrameCount(exportSettings)} 帧</Button>
                   {exporting && <Button size="xs" variant="subtle" color="gray" onClick={() => exportAbort?.abort()}>取消导出</Button>}
