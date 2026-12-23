@@ -238,25 +238,19 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
     const y = located.y * scaleInfo.scaleY
     const h = Math.max(24, located.height * scaleInfo.scaleY)
     const s = current.scoreSettings
-    const isTypewriter = s?.displayEffect === 'typewriter'
     const cursorColor = s ? `#${s.cursorColor.slice(0, 6)}` : '#00a8cf'
     const cursorOpacity = s ? Math.max(0.15, Math.min(1, s.cursorBrightness)) : 0.9
 
     if (cursorEl) {
-      if (isTypewriter && current.effectiveMode === 'strip') {
-        cursorEl.style.opacity = '0'
-      } else {
-        cursorEl.style.opacity = String(cursorOpacity)
-        cursorEl.style.backgroundColor = cursorColor
-        cursorEl.style.height = `${h.toFixed(1)}px`
-        cursorEl.style.transform = `translate3d(${x.toFixed(1)}px, ${y.toFixed(1)}px, 0)`
-      }
+      cursorEl.style.opacity = String(cursorOpacity)
+      cursorEl.style.backgroundColor = cursorColor
+      cursorEl.style.height = `${h.toFixed(1)}px`
+      cursorEl.style.transform = `translate3d(${(x - 1.5).toFixed(1)}px, ${y.toFixed(1)}px, 0)`
     }
 
     if (current.effectiveMode === 'strip') {
       const viewport = viewportRef.current
       const track = trackRef.current
-      const host = hostRef.current
       if (viewport && track) {
         const vw = viewport.clientWidth
         const totalW = scaleInfo.rect.width
@@ -264,16 +258,9 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
         const maxScroll = Math.max(0, totalW - vw)
         const scrollX = Math.max(0, Math.min(maxScroll, x - anchor))
         track.style.transform = `translate3d(${(-scrollX).toFixed(1)}px, 0, 0)`
-        if (host) {
-          if (isTypewriter) {
-            const revealRight = Math.max(0, totalW - Math.min(totalW, x + 6))
-            host.style.clipPath = `inset(0 ${revealRight.toFixed(1)}px 0 0)`
-          } else {
-            host.style.clipPath = ''
-          }
-        }
       }
-    } else if (hostRef.current) {
+    }
+    if (hostRef.current) {
       hostRef.current.style.clipPath = ''
     }
   }
@@ -414,10 +401,10 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
     updateCursorAtTime(lastTimeRef.current, false)
   }, [ready, effectiveMode, scoreSettings?.mainColor])
 
-  // Re-position cursor immediately on displayEffect / cursorColor / measureOffset changes
+  // Re-position cursor immediately on cursorColor / cursorBrightness / measureOffset changes
   useEffect(() => {
     if (ready) updateCursorAtTime(lastTimeRef.current, false)
-  }, [ready, scoreSettings?.displayEffect, scoreSettings?.cursorColor, scoreSettings?.cursorBrightness, measureOffset])
+  }, [ready, scoreSettings?.cursorColor, scoreSettings?.cursorBrightness, measureOffset])
 
   const handleClick = (event: React.MouseEvent<HTMLDivElement>) => {
     if (!onSeekTime || effectiveMode !== 'page') return

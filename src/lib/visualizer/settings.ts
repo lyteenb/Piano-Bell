@@ -3,7 +3,7 @@ export type NoteShape = 'rectangle' | 'rounded'
 export type BackgroundType = 'solid' | 'gradient' | 'image' | 'video'
 export type BackgroundGradient = 'solid' | 'vertical' | 'horizontal'
 export type BackgroundFit = 'contain' | 'cover'
-export type ScoreDisplayEffect = 'cursorLine' | 'typewriter'
+export type ScoreDisplayEffect = 'cursorLine'
 
 export interface KeyboardAppearance {
   x: number
@@ -253,6 +253,7 @@ export function normalizeVisualSettings(saved?: Record<string, unknown> | Partia
   visual.effectControlsVersion = 2
   visual.keyboard.x = 0
   visual.keyboard.width = 1
+  visual.score.displayEffect = 'cursorLine'
   return visual
 }
 

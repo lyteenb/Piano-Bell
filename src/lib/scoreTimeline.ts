@@ -146,8 +146,16 @@ export function buildScoreTimeline(
     }
 
     // Collect every non-grace vertical staff entry relative to this measure's startBeat.
-    // Use median x across staves at the same beat so accidentals/grace offsets don't skew left.
-    const xsByBeatKey = new Map<number, number[]>()
+    // Prefer rendered notehead horizontal centers (gve.noteHeadsCenterX / gn.PositionAndShape.AbsolutePosition.x)
+    // so the playhead passes through the middle of the notehead rather than the staff-entry right shift.
+    const noteXsByBeatKey = new Map<number, number[]>()
+    const fallbackXsByBeatKey = new Map<number, number[]>()
+    const pushMedian = (map: Map<number, number[]>, key: number, values: number[]) => {
+      if (!values.length) return
+      let list = map.get(key)
+      if (!list) { list = []; map.set(key, list) }
+      list.push(...values)
+    }
     for (const gm of row) {
       if (!gm || !gm.staffEntries) continue
       for (const se of gm.staffEntries) {
@@ -178,18 +186,49 @@ export function buildScoreTimeline(
         if (relBeat === null || !Number.isFinite(relBeat)) continue
         const beat = Math.max(startBeat, Math.min(endBeat - 1e-4, startBeat + relBeat))
         const roundedKey = Math.round(beat * 48)
-        const seX = (se.PositionAndShape.AbsolutePosition?.x ?? 0) * unitPx - vbX
-        if (!Number.isFinite(seX)) continue
-        let list = xsByBeatKey.get(roundedKey)
-        if (!list) { list = []; xsByBeatKey.set(roundedKey, list) }
-        list.push(seX)
+        const seAbsX = se.PositionAndShape.AbsolutePosition?.x
+        const noteXs: number[] = []
+        if (Array.isArray(gves)) {
+          for (const gve of gves) {
+            if (!gve || gve?.parentVoiceEntry?.IsGrace) continue
+            const notes = Array.isArray(gve.notes) ? gve.notes : []
+            if (notes.length > 0 && notes.every((gn: any) => Boolean(gn?.sourceNote?.isGraceNote))) continue
+            const hasNonRestNote = notes.some((gn: any) => !gn?.sourceNote?.isGraceNote && !gn?.sourceNote?.isRest?.())
+            if (hasNonRestNote && typeof gve.noteHeadsCenterX === 'number' && Number.isFinite(gve.noteHeadsCenterX) && Number.isFinite(seAbsX)) {
+              const gveRelX = Number.isFinite(gve.PositionAndShape?.RelativePosition?.x) ? gve.PositionAndShape.RelativePosition.x : 0
+              const centerX = (seAbsX + gveRelX + gve.noteHeadsCenterX) * unitPx - vbX
+              if (Number.isFinite(centerX)) {
+                noteXs.push(centerX)
+                continue
+              }
+            }
+            for (const gn of notes) {
+              if (!gn || gn?.sourceNote?.isGraceNote || gn?.sourceNote?.isRest?.()) continue
+              const gnAbsX = gn?.PositionAndShape?.AbsolutePosition?.x
+              if (typeof gnAbsX === 'number' && Number.isFinite(gnAbsX)) {
+                const centerX = gnAbsX * unitPx - vbX
+                if (Number.isFinite(centerX)) noteXs.push(centerX)
+              }
+            }
+          }
+        }
+        if (noteXs.length > 0) {
+          noteXs.sort((a, b) => a - b)
+          const med = noteXs.length % 2 === 1 ? noteXs[noteXs.length >>> 1] : (noteXs[(noteXs.length >>> 1) - 1] + noteXs[noteXs.length >>> 1]) * 0.5
+          pushMedian(noteXsByBeatKey, roundedKey, [med])
+        } else if (typeof seAbsX === 'number' && Number.isFinite(seAbsX)) {
+          const seX = seAbsX * unitPx - vbX
+          if (Number.isFinite(seX)) pushMedian(fallbackXsByBeatKey, roundedKey, [seX])
+        }
       }
     }
 
     const mEntries: TimelineEntry[] = []
-    const sortedKeys = [...xsByBeatKey.keys()].sort((a, b) => a - b)
+    const allKeys = new Set<number>([...noteXsByBeatKey.keys(), ...fallbackXsByBeatKey.keys()])
+    const sortedKeys = [...allKeys].sort((a, b) => a - b)
     for (const key of sortedKeys) {
-      const xs = xsByBeatKey.get(key)!.sort((a, b) => a - b)
+      const preferred = noteXsByBeatKey.get(key)
+      const xs = (preferred && preferred.length > 0 ? preferred : fallbackXsByBeatKey.get(key)!).slice().sort((a, b) => a - b)
       const x = xs.length % 2 === 1 ? xs[xs.length >>> 1] : (xs[(xs.length >>> 1) - 1] + xs[xs.length >>> 1]) * 0.5
       mEntries.push({
         beat: Math.max(startBeat, Math.min(endBeat - 1e-4, key / 48)),
@@ -499,12 +538,9 @@ export class ScoreStripRasterizer {
       ctx.stroke()
     }
 
-    // Clip to score viewport (or up to cursor in typewriter mode)
-    const clipW = scoreSettings.displayEffect === 'typewriter'
-      ? Math.max(0, Math.min(innerW, cursorLocalX + 4))
-      : innerW
+    // Clip to score viewport
     ctx.beginPath()
-    ctx.rect(boxX + padX, boxY + padY, clipW, innerH)
+    ctx.rect(boxX + padX, boxY + padY, innerW, innerH)
     ctx.clip()
 
     for (let t = firstTile; t <= lastTile; t++) {
@@ -517,15 +553,13 @@ export class ScoreStripRasterizer {
     }
     ctx.restore()
 
-    if (scoreSettings.displayEffect !== 'typewriter') {
-      ctx.save()
-      ctx.fillStyle = cssColor(scoreSettings.cursorColor, Math.max(0.15, Math.min(1, scoreSettings.cursorBrightness)))
-      const cx = boxX + padX + Math.max(0, Math.min(innerW, cursorLocalX))
-      const cy = boxY + padY + Math.max(0, located.y * scale)
-      const ch = Math.max(20, Math.min(innerH, located.height * scale))
-      ctx.fillRect(cx - 1.5, cy, 3, ch)
-      ctx.restore()
-    }
+    ctx.save()
+    ctx.fillStyle = cssColor(scoreSettings.cursorColor, Math.max(0.15, Math.min(1, scoreSettings.cursorBrightness)))
+    const cx = boxX + padX + Math.max(0, Math.min(innerW, cursorLocalX))
+    const cy = boxY + padY + Math.max(0, located.y * scale)
+    const ch = Math.max(20, Math.min(innerH, located.height * scale))
+    ctx.fillRect(cx - 1.5, cy, 3, ch)
+    ctx.restore()
   }
 
   dispose(): void {

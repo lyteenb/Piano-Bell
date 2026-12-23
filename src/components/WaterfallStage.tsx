@@ -748,7 +748,6 @@ export function WaterfallStage({
                 {resetButton('score', '曲谱同步')}
                 <Stack gap="sm">
                   <SwitchSetting label="显示曲谱" checked={settings.score.enabled} onChange={(v) => update((d) => { d.score.enabled = v })} />
-                  <SegmentedControl fullWidth size="xs" value={settings.score.displayEffect} onChange={(v) => update((d) => { d.score.displayEffect = v as any })} data={[{ label: '光标线', value: 'cursorLine' }, { label: '打字机', value: 'typewriter' }]} />
                   <SliderSetting label="曲谱宽度" value={settings.score.width} min={0.3} max={1} step={0.01} onChange={(v) => update((d) => { d.score.width = v })} />
                   <SliderSetting label="垂直位置" value={settings.score.y} min={0} max={0.55} step={0.005} onChange={(v) => update((d) => { d.score.y = v })} />
                   <SwitchSetting label="移除曲谱背景" checked={settings.score.removeBackground} onChange={(v) => update((d) => { d.score.removeBackground = v })} />

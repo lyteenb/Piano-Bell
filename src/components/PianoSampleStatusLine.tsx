@@ -5,7 +5,7 @@ export function PianoSampleStatusLine({ compact = false }: { compact?: boolean }
   const status = usePianoSampleStatus()
   if (status.state === 'idle') return null
   if (status.state === 'loading') {
-    const qualityLabel = status.quality === 'high' ? '高质量 · 8 层' : '快速 · 4 层'
+    const qualityLabel = status.quality === 'high' ? '高质量 · 16 层' : '快速 · 8 层'
     const percent = status.bytesTotal > 0
       ? Math.min(100, Math.round((status.bytesLoaded / status.bytesTotal) * 100))
       : status.total > 0 ? Math.round((status.loaded / status.total) * 100) : 0
@@ -20,7 +20,7 @@ export function PianoSampleStatusLine({ compact = false }: { compact?: boolean }
     )
   }
   if (status.state === 'ready') {
-    const qualityLabel = status.quality === 'high' ? '8 层' : '4 层'
+    const qualityLabel = status.quality === 'high' ? '16 层' : '8 层'
     return (
       <Text size="xs" c="dimmed" className="piano-sample-status" aria-label="钢琴采样已就绪">
         {compact ? `Salamander Grand Piano V3 · ${qualityLabel}已就绪` : `MIDI 合成 · Salamander Grand Piano V3 ${qualityLabel}力度采样已就绪`}

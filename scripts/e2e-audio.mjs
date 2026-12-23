@@ -283,9 +283,9 @@ const qualityInputs = await scoreQuality.locator('input').evaluateAll((els) => e
 console.log('score source default:', scoreInputs, 'quality default:', qualityInputs)
 if (!scoreInputs.find((item) => item.value === 'synth')?.checked) throw new Error('Default audio source should be MIDI 合成')
 if (!scoreInputs.find((item) => item.value === 'original' && !item.disabled)) throw new Error('Audio project should allow 原音频')
-if (!qualityInputs.find((item) => item.value === 'fast')?.checked) throw new Error('Default piano quality should be fast 4 layers')
-if (!qualityInputs.find((item) => item.value === 'high' && !item.disabled)) throw new Error('High quality 8 layers should be selectable')
-await page.waitForFunction(() => document.querySelector('[aria-label="钢琴采样已就绪"]')?.textContent?.includes('4 层'), null, { timeout: 20000 })
+if (!qualityInputs.find((item) => item.value === 'fast')?.checked) throw new Error('Default piano quality should be fast 8 layers')
+if (!qualityInputs.find((item) => item.value === 'high' && !item.disabled)) throw new Error('High quality 16 layers should be selectable')
+await page.waitForFunction(() => document.querySelector('[aria-label="钢琴采样已就绪"]')?.textContent?.includes('8 层'), null, { timeout: 20000 })
 await page.evaluate(() => window.__pianoBellAudio.reset())
 await page.locator('.score-transport button').first().click()
 await page.waitForTimeout(500)
@@ -296,9 +296,9 @@ if (synthPlay.stat.bufferSources < 1) throw new Error('Default MIDI synth mode d
 if (!(synthPlay.measure.peak > 0.002)) throw new Error(`Default MIDI synth mode produced no audio signal: ${JSON.stringify(synthPlay.measure)}`)
 const clockBeforeSwitch = parseClock(synthPlay.clock)
 
-// Switch to high quality 8 layers while playing: keep playing and continue from the same position.
-await scoreQuality.getByText('高质量 · 8 层', { exact: true }).click()
-await page.waitForFunction(() => document.querySelector('[aria-label="钢琴采样已就绪"]')?.textContent?.includes('8 层'), null, { timeout: 20000 })
+// Switch to high quality 16 layers while playing: keep playing and continue from the same position.
+await scoreQuality.getByText('高质量 · 16 层', { exact: true }).click()
+await page.waitForFunction(() => document.querySelector('[aria-label="钢琴采样已就绪"]')?.textContent?.includes('16 层'), null, { timeout: 20000 })
 await page.waitForTimeout(250)
 const highQualityPlay = await page.evaluate(() => ({
   stat: { ...window.__pianoBellAudio.stat, probe: undefined },

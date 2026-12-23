@@ -396,7 +396,7 @@ export class TrifleRenderer {
     }
 
     this.drawBackground(ctx, width, height, settings.background, assets)
-    this.drawNotesLayer(ctx, visible, time, look, contactY, topY, range, kb, settings, scale)
+    this.drawNotesLayer(ctx, visible, time, look, contactY, topY, range, kb, settings, scale, width)
     if (settings.particles.enabled) {
       this.drawParticles(ctx, width, height, kb, contactY, recent, settings, scale, time, options)
     }
@@ -407,7 +407,7 @@ export class TrifleRenderer {
   private drawNotesLayer(
     ctx: CanvasRenderingContext2D, notes: MidiNoteEvent[], time: number, look: number,
     contactY: number, topY: number, range: number, kb: { x: number; y: number; w: number; h: number },
-    settings: VisualSettings, scale: number,
+    settings: VisualSettings, scale: number, stageWidth: number,
   ): void {
     if (!notes.length) return
     interface NoteGroup { color: Rgb; active: boolean; brightness: number; rects: number[] }
@@ -447,62 +447,80 @@ export class TrifleRenderer {
       ? (settings.glow.intensity * 10 + (settings.note.emissionEnabled ? settings.note.emission * 2.2 : 0)) * scale
       : 0
 
-    // Fast single-pass 1/8-res bilinear bloom with tight bounding-box blit (no per-note shadowBlur)
+    // Smooth rounded Gaussian glow on 1/4-res offscreen buffer with full clear (no boxy halo or stale smear)
     if (glowStrength > 0.01 && typeof document !== 'undefined') {
-      const bloomScale = 0.125
+      const bloomScale = 0.25
       const invScale = 1 / bloomScale
-      const stageW = Math.max(64, Math.ceil(ctx.canvas.width / Math.max(1, Math.abs(ctx.getTransform().a))))
-      const stageH = Math.max(64, Math.ceil(kb.y))
-      const tw = Math.max(16, Math.ceil(stageW * bloomScale))
-      const th = Math.max(12, Math.ceil(stageH * bloomScale))
+      const stageW = Math.max(64, Math.ceil(stageWidth))
+      const stageH = Math.max(64, Math.ceil(contactY))
+      const tw = Math.max(32, Math.ceil(stageW * bloomScale))
+      const th = Math.max(24, Math.ceil(stageH * bloomScale))
       const tCanvas = this.bloomTinyCanvas ?? document.createElement('canvas')
       if (tCanvas.width !== tw || tCanvas.height !== th) { tCanvas.width = tw; tCanvas.height = th }
       this.bloomTinyCanvas = tCanvas
       const tctx = tCanvas.getContext('2d')
-      if (tctx) {
-        const pad = Math.max(3, glowSpread * 0.65)
-        let minX = stageW, minY = stageH, maxX = 0, maxY = 0
+      if (tctx && 'filter' in tctx) {
+        tctx.filter = 'none'
+        tctx.clearRect(0, 0, tw, th)
+        tctx.save()
+        const blurPx = Math.max(1.2, Math.min(14, glowSpread * bloomScale * 0.9))
+        tctx.filter = `blur(${blurPx.toFixed(2)}px)`
+        tctx.scale(bloomScale, bloomScale)
         for (const group of groups.values()) {
+          tctx.fillStyle = rgbCss(group.color)
+          tctx.globalAlpha = group.active ? 0.92 : 0.65
+          tctx.beginPath()
           const r = group.rects
           for (let index = 0; index < r.length; index += 5) {
-            const x0 = r[index] - pad
-            const y0 = r[index + 1] - pad
-            const x1 = r[index] + r[index + 2] + pad
-            const y1 = r[index + 1] + r[index + 3] + pad
-            if (x0 < minX) minX = x0
-            if (y0 < minY) minY = y0
-            if (x1 > maxX) maxX = x1
-            if (y1 > maxY) maxY = y1
+            tctx.roundRect(r[index], r[index + 1], r[index + 2], r[index + 3], r[index + 4])
           }
+          tctx.fill()
         }
-        const sx = Math.max(0, Math.floor(minX * bloomScale) - 2)
-        const sy = Math.max(0, Math.floor(minY * bloomScale) - 2)
-        const sx2 = Math.min(tw, Math.ceil(maxX * bloomScale) + 2)
-        const sy2 = Math.min(th, Math.ceil(maxY * bloomScale) + 2)
-        const sw = sx2 - sx
-        const sh = sy2 - sy
-        if (sw > 0 && sh > 0) {
-          tctx.clearRect(sx, sy, sw, sh)
-          tctx.save()
-          tctx.scale(bloomScale, bloomScale)
+        tctx.restore()
+        tctx.filter = 'none'
+
+        ctx.save()
+        ctx.beginPath()
+        ctx.rect(0, 0, stageW, contactY)
+        ctx.clip()
+        ctx.globalCompositeOperation = 'screen'
+        ctx.globalAlpha = Math.min(0.75, glowStrength * settings.note.opacity)
+        ctx.imageSmoothingEnabled = true
+        ctx.imageSmoothingQuality = 'high'
+        ctx.drawImage(tCanvas, 0, 0, tw, th, 0, 0, tw * invScale, th * invScale)
+        ctx.restore()
+      } else {
+        // Fallback soft concentric rounded glow layers if ctx.filter is unavailable
+        const layers: Array<[number, number]> = [
+          [glowSpread * 0.45, 0.14],
+          [glowSpread * 0.85, 0.08],
+          [glowSpread * 1.35, 0.04],
+        ]
+        ctx.save()
+        ctx.beginPath()
+        ctx.rect(0, 0, stageW, contactY)
+        ctx.clip()
+        ctx.globalCompositeOperation = 'screen'
+        const baseAlpha = Math.min(1, glowStrength * settings.note.opacity)
+        for (const [expand, layerAlpha] of layers) {
           for (const group of groups.values()) {
-            tctx.fillStyle = rgbCss(group.color)
-            tctx.globalAlpha = group.active ? 0.92 : 0.68
-            tctx.beginPath()
+            ctx.fillStyle = rgbCss(group.color)
+            ctx.globalAlpha = baseAlpha * layerAlpha * (group.active ? 1.2 : 0.9)
+            ctx.beginPath()
             const r = group.rects
             for (let index = 0; index < r.length; index += 5) {
-              tctx.rect(r[index] - pad, r[index + 1] - pad, r[index + 2] + pad * 2, r[index + 3] + pad * 2)
+              ctx.roundRect(
+                r[index] - expand,
+                r[index + 1] - expand,
+                r[index + 2] + expand * 2,
+                r[index + 3] + expand * 2,
+                r[index + 4] + expand,
+              )
             }
-            tctx.fill()
+            ctx.fill()
           }
-          tctx.restore()
-          ctx.save()
-          ctx.globalCompositeOperation = 'screen'
-          ctx.globalAlpha = Math.min(0.85, glowStrength * settings.note.opacity)
-          ctx.imageSmoothingEnabled = true
-          ctx.drawImage(tCanvas, sx, sy, sw, sh, sx * invScale, sy * invScale, sw * invScale, sh * invScale)
-          ctx.restore()
         }
+        ctx.restore()
       }
     }
 

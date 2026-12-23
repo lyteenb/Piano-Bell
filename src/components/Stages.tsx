@@ -1050,7 +1050,7 @@ export function ScoreStage({ duet, song, sourceUrl, sourceKind, audioSource, onA
               {canUseOriginal && effectiveAudioSource === 'original' && <Text size="xs" c="dimmed">正在播放项目导入的音频/视频原声。</Text>}
               {effectiveAudioSource === 'synth' && (
                 <>
-                  <div className="inspector-slider-head"><span>钢琴音质</span><span className="mono">{pianoQuality === 'high' ? '8 层' : '4 层'}</span></div>
+                  <div className="inspector-slider-head"><span>钢琴音质</span><span className="mono">{pianoQuality === 'high' ? '16 层' : '8 层'}</span></div>
                   <SegmentedControl
                     fullWidth size="xs" color="felt" aria-label="钢琴音质"
                     value={pianoQuality}
