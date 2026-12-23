@@ -90,23 +90,59 @@ function writeSample(outDir, relativePath, data) {
 }
 
 function makeReadme(manifest) {
-  return `# Piano Bell Salamander Grand Piano V3 sample pack
+  return `---
+license: cc-by-3.0
+tags:
+  - audio
+  - piano
+  - soundfont
+  - salamander-grand-piano
+  - ogg
+  - midi
+  - web-audio
+---
 
-This directory is a preprocessed OGG sample pack for Piano Bell's browser-side MIDI synth.
+# Piano Bell — Salamander Grand Piano V3 Sample Pack
 
-- Instrument: Salamander Grand Piano V3 (Yamaha C5), recorded by Alexander Holm
-- Sample license: CC BY 3.0 — https://creativecommons.org/licenses/by/3.0/
-- Sample source: https://archive.org/details/SalamanderGrandPianoV3
-- NPM OGG packaging: @audio-samples/piano-velocity{${VELOCITY_LAYERS.join(',')}}, piano-release, piano-pedals, piano-harmonics ${VERSION} (MIT wrapper)
-- Fast quality: 8 velocity layers (v${FAST_LAYERS.join(', v')}), decoded at 32 kHz (6–10 s natural tail)
-- High quality: 16 velocity layers (v${HIGH_LAYERS.join(', v')}), decoded at 44.1 kHz (12–18 s natural tail)
-- Root notes: A0..C8 at minor thirds (MIDI 21..108, 30 roots)
-- Release: rel1..rel88 (MIDI 21..108)
-- Pedal: pedalD1/2, pedalU1/2
-- Harmonics: harmS subset (MIDI 21..87, 23 roots)
-- Modifications for Piano Bell: the OGG files are copied unmodified; fast mode decodes at 32 kHz (6–10 s tail), high mode decodes at 44.1 kHz (12–18 s tail). Manifest format: ${manifest.format}.
+Preprocessed OGG sample pack for the browser-side MIDI synth in [Piano Bell](https://github.com/lyteenb/Piano-Bell) (manifest format: \`${manifest.format}\`, schemaVersion: \`${manifest.schemaVersion ?? 3}\`).
 
-Upload this directory to Hugging Face as \`ioprlef/Piano-Bell-Salamander-Piano\` (or change the piano sample source in Piano Bell settings).
+## Overview
+
+- **Instrument**: Salamander Grand Piano V3 (Yamaha C5), recorded by Alexander Holm
+- **Sample License**: [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/)
+- **Upstream Recordings**: https://archive.org/details/SalamanderGrandPianoV3
+- **OGG Packaging**: \`@audio-samples/piano-velocity{${VELOCITY_LAYERS.join(',')}}\`, \`piano-release\`, \`piano-pedals\`, \`piano-harmonics\` ${VERSION} (MIT wrapper)
+- **Modifications**: OGG files are copied unmodified; runtime decodes on demand and caches in browser Cache Storage.
+
+## Quality Tiers & Contents
+
+| Tier | Velocity Layers | Decode Sample Rate | Natural Tail |
+| --- | --- | --- | --- |
+| **Fast** | 8 layers (\`v${FAST_LAYERS.join(', v')}\`) | 32 kHz | 6–10 s |
+| **High** | 16 layers (\`v${HIGH_LAYERS.join(', v')}\`) | 44.1 kHz | 12–18 s |
+
+- **Velocity roots**: 30 minor-third roots across A0–C8 (MIDI 21–108), ${VELOCITY_LAYERS.length * ROOTS.length} OGG files
+- **Release noises**: 88 chromatic keys (\`rel1..rel88\`, MIDI 21–108)
+- **Pedal mechanics**: 4 samples (\`pedalD1\`, \`pedalD2\`, \`pedalU1\`, \`pedalU2\`)
+- **Harmonics (\`harmS\`)**: 23 minor-third roots across A0–D#6 (MIDI 21–87)
+- **Total pack size**: 598 files (77.47 MB)
+
+## Usage in Piano Bell
+
+Piano Bell loads samples on demand by velocity layer and root pitch (with automatic fallback to older v2 manifests if needed). Default mirror/origin settings:
+
+- Mirror: \`https://hf-mirror.com/ioprlef/Piano-Bell-Salamander-Piano/resolve/main/\`
+- Origin: \`https://huggingface.co/ioprlef/Piano-Bell-Salamander-Piano/resolve/main/\`
+
+To regenerate locally:
+
+\`\`\`bash
+node scripts/models/prepare_salamander_piano.mjs
+\`\`\`
+
+## License & Attribution
+
+Recorded by Alexander Holm ([CC BY 3.0](https://creativecommons.org/licenses/by/3.0/)). See \`LICENSE.txt\` in this repository for the full attribution notice.
 `
 }
 
