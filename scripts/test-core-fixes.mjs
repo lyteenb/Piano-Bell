@@ -597,7 +597,7 @@ console.log('\nAll core fix unit tests passed!')
 
 // 11. Continuous A4 PDF greedy system packing
 {
-  const { planVerticalSlices } = await import('../src/lib/scorePdfLayout.ts')
+  const { planVerticalSlices, findPageForMeasure } = await import('../src/lib/scorePdfLayout.ts')
   const svgW = 1000
   const maxSliceH = svgW * (273 / 190) // ~1436.84
   // 12 evenly spaced systems, each 220px tall with 40px gap (pitch 260px, bottom = 20 + i*260 + 220)
@@ -628,5 +628,12 @@ console.log('\nAll core fix unit tests passed!')
   }
   assert.ok(slices[0].y1 > systems[4].bottom && slices[0].y1 < systems[5].top, 'cut 0 must lie inside gap')
   assert.ok(slices[1].y1 > systems[9].bottom && slices[1].y1 < systems[10].top, 'cut 1 must lie inside gap')
-  console.log('✓ planVerticalSlices greedy A4 packing & measure ranges OK')
+  assert.equal(findPageForMeasure(slices, 1), 1)
+  assert.equal(findPageForMeasure(slices, 20), 1)
+  assert.equal(findPageForMeasure(slices, 21), 2)
+  assert.equal(findPageForMeasure(slices, 40), 2)
+  assert.equal(findPageForMeasure(slices, 41), 3)
+  assert.equal(findPageForMeasure(slices, 99), 3)
+  assert.equal(findPageForMeasure([], 5), 1)
+  console.log('✓ planVerticalSlices greedy A4 packing & findPageForMeasure OK')
 }

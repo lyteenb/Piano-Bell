@@ -219,7 +219,7 @@ p { color: var(--muted); line-height: 1.7; }
 .score-view-strip { height: 100%; overflow: hidden; }
 .score-view-strip .score-strip-track { display: inline-block; width: max-content; height: 100%; }
 .score-osmd-host { width: 100%; overflow: visible; padding: 0; }
-.score-osmd-host svg { display: block; max-width: 100%; height: auto; }
+.score-osmd-host svg { display: block; width: 100%; max-width: 100%; height: auto; }
 .score-view-strip .score-osmd-host { width: max-content; height: 100%; }
 .score-view-strip .score-osmd-host > div { height: 100% !important; display: flex; align-items: center; }
 .score-view-strip .score-osmd-host svg { display: block; max-width: none !important; height: 100% !important; width: auto !important; }

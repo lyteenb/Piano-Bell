@@ -7,7 +7,11 @@ import {
   CONTENT_W_MM,
   MARGIN_TOP_MM,
   MARGIN_X_MM,
+  PDF_PAGE_MARGINS,
+  PDF_RENDER_WIDTH_PX,
+  extractSystemBounds,
   planVerticalSlices,
+  resolveScorePageZoom,
   type PlannedSlice,
   type SystemBounds,
 } from './scorePdfLayout'
@@ -30,113 +34,7 @@ export interface ExportScorePdfResult {
   filename: string
 }
 
-const RENDER_WIDTH_PX = 1060
 const CANVAS_SCALE = 2.4
-
-function measureNumberFromSystem(sys: any): { fromMeasure?: number; toMeasure?: number } {
-  let minNum = Infinity
-  let maxNum = -Infinity
-  const record = (gm: any) => {
-    const num = Number(gm?.MeasureNumber ?? gm?.parentSourceMeasure?.MeasureNumber)
-    if (Number.isFinite(num) && num > 0) {
-      if (num < minNum) minNum = num
-      if (num > maxNum) maxNum = num
-    }
-  }
-  const gms = sys?.GraphicalMeasures
-  if (Array.isArray(gms)) {
-    for (const row of gms) {
-      if (Array.isArray(row)) {
-        for (const gm of row) record(gm)
-      } else {
-        record(row)
-      }
-    }
-  }
-  const staffLines = sys?.StaffLines
-  if (Array.isArray(staffLines)) {
-    for (const sl of staffLines) {
-      if (Array.isArray(sl?.Measures)) {
-        for (const gm of sl.Measures) record(gm)
-      }
-    }
-  }
-  return Number.isFinite(minNum) && Number.isFinite(maxNum)
-    ? { fromMeasure: minNum, toMeasure: maxNum }
-    : {}
-}
-
-function extractSystemBounds(osmd: OpenSheetMusicDisplay, svgEl: SVGSVGElement, svgW: number, svgH: number): SystemBounds[] {
-  // Prefer OSMD's exact MusicSystems bounding boxes (never splits a grand staff brace/pedal line!).
-  const bounds: SystemBounds[] = []
-  try {
-    const graphic = (osmd as any).GraphicSheet ?? (osmd as any).graphic
-    const pages = graphic?.MusicPages ?? []
-    const firstPage = pages[0]
-    const baseUnitPx = 10 * (osmd.Zoom || 1)
-    const pageWidthUnits = Number(firstPage?.PositionAndShape?.Size?.width ?? 0)
-    let unitPx = baseUnitPx
-    if (pageWidthUnits > 0 && svgW > 0) {
-      const inferred = svgW / pageWidthUnits
-      if (inferred > baseUnitPx * 0.5 && inferred < baseUnitPx * 2.0) {
-        unitPx = inferred
-      }
-    }
-    const pageTop = Number(firstPage?.PositionAndShape?.AbsolutePosition?.y ?? 0)
-    const vb = svgEl.viewBox?.baseVal
-    const vbY = vb && Number.isFinite(vb.y) ? vb.y : 0
-
-    for (const mp of pages) {
-      for (const sys of mp?.MusicSystems ?? []) {
-        const bb = sys?.PositionAndShape
-        if (!bb || !Number.isFinite(bb.AbsolutePosition?.y)) continue
-        const absY = bb.AbsolutePosition.y
-        const bTop = Number.isFinite(bb.BorderTop) ? bb.BorderTop : -2
-        const bBot = Number.isFinite(bb.BorderBottom) ? bb.BorderBottom : 12
-        const top = Math.max(0, (absY + bTop - pageTop) * unitPx - vbY - 6)
-        const bottom = Math.min(svgH, (absY + bBot - pageTop) * unitPx - vbY + 10)
-        if (bottom - top > 12) {
-          bounds.push({ top, bottom, ...measureNumberFromSystem(sys) })
-        }
-      }
-    }
-  } catch { /* fall through to DOM fallback */ }
-
-  if (bounds.length >= 1) {
-    bounds.sort((a, b) => a.top - b.top)
-    return bounds
-  }
-
-  // Fallback: measure DOM grand-staff vertical groups inside SVG (VexFlow staves grouped by Y gap).
-  try {
-    const staves = [...svgEl.querySelectorAll('g.vf-stavenote, g.vf-measure, g.vf-clef')]
-    if (staves.length > 0) {
-      const svgRect = svgEl.getBoundingClientRect()
-      const ys: Array<{ top: number; bottom: number }> = []
-      for (const el of staves) {
-        const r = el.getBoundingClientRect()
-        if (r.height < 8) continue
-        ys.push({ top: r.top - svgRect.top, bottom: r.bottom - svgRect.top })
-      }
-      if (ys.length > 0) {
-        ys.sort((a, b) => a.top - b.top)
-        const merged: SystemBounds[] = [ys[0]]
-        for (let i = 1; i < ys.length; i++) {
-          const cur = ys[i]
-          const prev = merged[merged.length - 1]
-          if (cur.top <= prev.bottom + 26) {
-            prev.bottom = Math.max(prev.bottom, cur.bottom)
-          } else {
-            merged.push({ ...cur })
-          }
-        }
-        return merged.filter((m) => m.bottom - m.top > 18)
-      }
-    }
-  } catch { /* fall through */ }
-
-  return [{ top: 0, bottom: svgH }]
-}
 
 function loadSvgImage(svgMarkup: string): Promise<HTMLImageElement> {
   return new Promise((resolve, reject) => {
@@ -220,14 +118,14 @@ export async function exportScoreToPdf(opts: ExportScorePdfOptions): Promise<Exp
 
   const sandbox = document.createElement('div')
   sandbox.style.cssText =
-    `position:fixed;left:-12000px;top:0;width:${RENDER_WIDTH_PX}px;background:#ffffff;pointer-events:none;z-index:-1;`
+    `position:fixed;left:-12000px;top:0;width:${PDF_RENDER_WIDTH_PX}px;background:#ffffff;pointer-events:none;z-index:-1;`
   document.body.appendChild(sandbox)
 
   const renderedPages: Array<{ dataUrl: string; widthPx: number; heightPx: number; fromMeasure?: number; toMeasure?: number }> = []
   try {
     onProgress?.(0, 1, '正在排版完整乐谱…')
     const host = document.createElement('div')
-    host.style.cssText = `width:${RENDER_WIDTH_PX}px;background:#ffffff;`
+    host.style.cssText = `width:${PDF_RENDER_WIDTH_PX}px;background:#ffffff;`
     sandbox.appendChild(host)
 
     const osmd = new OpenSheetMusicDisplay(host, {
@@ -253,11 +151,11 @@ export async function exportScoreToPdf(opts: ExportScorePdfOptions): Promise<Exp
       defaultColorStem: '#111820',
     } as any)
     osmd.EngravingRules.RenderSingleHorizontalStaffline = false
-    osmd.EngravingRules.PageTopMargin = 2
-    osmd.EngravingRules.PageBottomMargin = 2
-    osmd.EngravingRules.PageLeftMargin = 2
-    osmd.EngravingRules.PageRightMargin = 2
-    osmd.Zoom = Math.max(0.55, Math.min(1.15, zoom * 0.9))
+    osmd.EngravingRules.PageTopMargin = PDF_PAGE_MARGINS.top
+    osmd.EngravingRules.PageBottomMargin = PDF_PAGE_MARGINS.bottom
+    osmd.EngravingRules.PageLeftMargin = PDF_PAGE_MARGINS.left
+    osmd.EngravingRules.PageRightMargin = PDF_PAGE_MARGINS.right
+    osmd.Zoom = resolveScorePageZoom(zoom)
     await osmd.load(musicxml)
     osmd.render()
 
@@ -269,7 +167,7 @@ export async function exportScoreToPdf(opts: ExportScorePdfOptions): Promise<Exp
     const vbX = vb && Number.isFinite(vb.x) ? vb.x : 0
     const svgW = (vb && vb.width > 0)
       ? vb.width
-      : (Number.parseFloat(svgEl.getAttribute('width') || '0') || RENDER_WIDTH_PX)
+      : (Number.parseFloat(svgEl.getAttribute('width') || '0') || PDF_RENDER_WIDTH_PX)
     const svgH = (vb && vb.height > 0)
       ? vb.height
       : (Number.parseFloat(svgEl.getAttribute('height') || '0') || svgEl.getBoundingClientRect().height || 600)

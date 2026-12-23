@@ -102,14 +102,12 @@ try {
   const initialPager = await page.locator('.score-sheet-head').innerText()
   console.log('SCORE_STATS_16:', initialPager)
 
-  // Switch measuresPerPage preset to 8
-  await page.locator('[aria-label="每页小节数预设"]').getByText('8', { exact: true }).click()
-  await page.waitForTimeout(900)
-  const pager8 = await page.locator('.score-sheet-head').innerText()
-  console.log('SCORE_STATS_8:', pager8)
-  if (!pager8.includes('第 1 / 2 页') && !/第 1 \/ [2-9]\d* 页/.test(pager8)) {
-    throw new Error(`Changing measuresPerPage to 8 should create multiple pages: ${pager8}`)
+  // Verify legacy 每页小节数预设 control is removed and continuous A4 pagination is active
+  if (await page.locator('[aria-label="每页小节数预设"]').count() !== 0) {
+    throw new Error('Expected legacy 每页小节数预设 control to be removed')
   }
+  const pagerAuto = await page.locator('.score-sheet-head').innerText()
+  console.log('SCORE_STATS_AUTO_A4:', pagerAuto)
 
   // Flip to page 2
   await page.getByRole('button', { name: '下一页' }).click()

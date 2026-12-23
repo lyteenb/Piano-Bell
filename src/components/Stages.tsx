@@ -19,6 +19,7 @@ import { OfflineDinoGame } from './OfflineDinoGame'
 import { PianoSampleStatusLine } from './PianoSampleStatusLine'
 import { ScoreView, type ScorePageInfo, type ScoreViewHandle } from './ScoreView'
 import { exportScoreToPdf } from '../lib/scorePdf'
+import { findPageForMeasure } from '../lib/scorePdfLayout'
 import { resolveScoreBars, scoreBeatToPerformanceTime } from '../lib/scoreSync'
 import { PlaybackEngine } from '../lib/visualizer/playback'
 import { effectiveSongDuration } from '../lib/visualizer/pianoTimeline'
@@ -630,9 +631,8 @@ export function ScoreStage({ duet, song, sourceUrl, sourceKind, audioSource, onA
   const [playbackRate, setPlaybackRate] = useState(1)
   const [preparingPdf, setPreparingPdf] = useState(false)
   const [pdfStatus, setPdfStatus] = useState('')
-  const [pageInfo, setPageInfo] = useState<ScorePageInfo>({ totalMeasures: 1, totalPages: 1, fromMeasure: 1, toMeasure: 1 })
+  const [pageInfo, setPageInfo] = useState<ScorePageInfo>({ totalMeasures: 1, totalPages: 1, fromMeasure: 1, toMeasure: 1, pages: [{ fromMeasure: 1, toMeasure: 1 }] })
 
-  const measuresPerPage = Math.max(4, Math.min(64, Math.round(scoreSettings.measuresPerPage ?? 16)))
   const zoom = Math.max(0.55, Math.min(1.6, scoreSettings.zoom ?? 0.9))
   const showMeasureNumbers = scoreSettings.showMeasureNumbers !== false
   const autoPageTurn = scoreSettings.autoPageTurn !== false
@@ -730,11 +730,10 @@ export function ScoreStage({ duet, song, sourceUrl, sourceKind, audioSource, onA
     syncTimeDom(position)
   }, [audioSource, song, sourceKind, sourceUrl, clipStart, clipEnd, duet?.sync.duration])
 
-  // Clamp current page when measuresPerPage changes
+  // Clamp current page when continuous A4 page count changes
   useEffect(() => {
-    const maxPages = Math.max(1, Math.ceil(Math.max(1, bars.length) / measuresPerPage))
-    setPage((prev) => Math.max(1, Math.min(maxPages, prev)))
-  }, [measuresPerPage, bars.length])
+    setPage((prev) => Math.max(1, Math.min(Math.max(1, pageInfo.totalPages), prev)))
+  }, [pageInfo.totalPages])
 
   // Cleanup print DOM after printing
 
@@ -777,7 +776,7 @@ export function ScoreStage({ duet, song, sourceUrl, sourceKind, audioSource, onA
     if (!duet || !bars.length) return
     const targetBar = bars.find((b) => b.number === measureNum) ?? bars[Math.max(0, Math.min(bars.length - 1, measureNum - 1))]
     if (!targetBar) return
-    const targetPage = Math.max(1, Math.min(pageInfo.totalPages, Math.floor(targetBar.index / measuresPerPage) + 1))
+    const targetPage = findPageForMeasure(pageInfo.pages, targetBar.number)
     setPage(targetPage)
     seek(scoreBeatToPerformanceTime(duet.sync, targetBar.startBeat, 0, bars))
   }
@@ -794,7 +793,6 @@ export function ScoreStage({ duet, song, sourceUrl, sourceKind, audioSource, onA
         musicxml: duet.musicxml,
         title,
         totalMeasures: pageInfo.totalMeasures,
-        measuresPerPage,
         showMeasureNumbers,
         zoom,
         onProgress: (cur, total) => setPdfStatus(`正在生成 PDF（${cur}/${total} 页）…`),
@@ -876,7 +874,6 @@ export function ScoreStage({ duet, song, sourceUrl, sourceKind, audioSource, onA
               sync={duet.sync}
               scoreSettings={scoreSettings}
               page={page}
-              measuresPerPage={measuresPerPage}
               zoom={zoom}
               showMeasureNumbers={showMeasureNumbers}
               autoPageTurn={autoPageTurn}
@@ -959,7 +956,7 @@ export function ScoreStage({ duet, song, sourceUrl, sourceKind, audioSource, onA
               leftSection={<IconFileTypePdf size={22} />}
               onClick={handleExportPdf}
             >
-              {preparingPdf ? (pdfStatus || '正在生成 PDF…') : '导出 A4 乐谱 PDF'}
+              {preparingPdf ? (pdfStatus || '正在生成 PDF…') : `导出 A4 乐谱 PDF（${pageInfo.totalPages} 页）`}
             </Button>
             <Button
               variant="default"
@@ -972,32 +969,9 @@ export function ScoreStage({ duet, song, sourceUrl, sourceKind, audioSource, onA
             </Button>
           </div>
           <Paper radius="md" p="lg" className="review-side-card">
-            <h3>分页与版式</h3>
+            <h3>版式</h3>
             <Stack gap="sm" mt="md">
-              <div className="inspector-slider-head"><span>每页小节数</span><span className="mono">{measuresPerPage} 小节/页</span></div>
-              <SegmentedControl
-                fullWidth size="xs" color="felt" aria-label="每页小节数预设"
-                value={['8', '12', '16', '24'].includes(String(measuresPerPage)) ? String(measuresPerPage) : ''}
-                onChange={(v) => { if (v) setScore({ measuresPerPage: Number(v) }) }}
-                data={[
-                  { label: '8', value: '8' },
-                  { label: '12', value: '12' },
-                  { label: '16', value: '16' },
-                  { label: '24', value: '24' },
-                ]}
-              />
-              <NumberInput
-                size="xs"
-                label="自定义每页小节数"
-                min={4}
-                max={64}
-                step={1}
-                value={measuresPerPage}
-                onChange={(v) => {
-                  const n = Number(v)
-                  if (Number.isFinite(n)) setScore({ measuresPerPage: Math.max(4, Math.min(64, Math.round(n))) })
-                }}
-              />
+              <Text size="xs" c="dimmed">按 A4 连续排版并自动分页，与导出 PDF 完全一致。</Text>
               <div className="inspector-slider">
                 <div className="inspector-slider-head"><span>谱面缩放</span><span className="mono">{Math.round(zoom * 100)}%</span></div>
                 <Slider size="xs" color="felt" min={0.6} max={1.4} step={0.05} value={zoom} onChange={(v) => setScore({ zoom: v })} />

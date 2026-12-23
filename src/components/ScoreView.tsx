@@ -3,6 +3,15 @@ import { OpenSheetMusicDisplay } from 'opensheetmusicdisplay'
 import type { EngravedBar, SyncMap } from '../lib/types'
 import { measureIndexAtBeat, performanceTimeToScoreBeat, resolveScoreBars, scoreBeatToPerformanceTime } from '../lib/scoreSync'
 import { beatAtSvgPoint, buildScoreTimeline, locateBeatOnTimeline, type ScoreTimelineIndex } from '../lib/scoreTimeline'
+import {
+  PDF_PAGE_MARGINS,
+  PDF_RENDER_WIDTH_PX,
+  extractSystemBounds,
+  findPageForMeasure,
+  planVerticalSlices,
+  resolveScorePageZoom,
+  type PlannedSlice,
+} from '../lib/scorePdfLayout'
 import type { ScoreSettings } from '../lib/visualizer/settings'
 
 export interface ScorePageInfo {
@@ -10,6 +19,7 @@ export interface ScorePageInfo {
   totalPages: number
   fromMeasure: number
   toMeasure: number
+  pages: Array<{ fromMeasure: number; toMeasure: number }>
 }
 
 export interface ScoreExportSource {
@@ -33,7 +43,6 @@ interface ScoreViewProps {
   /** Kept for backwards compatibility; `mode` takes precedence. */
   compact?: boolean
   page?: number
-  measuresPerPage?: number
   zoom?: number
   showMeasureNumbers?: boolean
   measureOffset?: number
@@ -116,7 +125,6 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
     mode,
     compact = false,
     page = 1,
-    measuresPerPage = 16,
     zoom = 0.9,
     showMeasureNumbers = true,
     measureOffset = 0,
@@ -135,8 +143,9 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
   const cursorRef = useRef<HTMLDivElement>(null)
   const osmdRef = useRef<OpenSheetMusicDisplay | null>(null)
   const timelineRef = useRef<ScoreTimelineIndex | null>(null)
+  const pageLayoutRef = useRef<{ vbX: number; svgW: number; svgH: number; slices: PlannedSlice[] } | null>(null)
+  const activeSliceRef = useRef<{ y0: number; y1: number }>({ y0: 0, y1: 0 })
   const lastTimeRef = useRef(0)
-  const lastWidthRef = useRef(0)
   const lastReportedMeasureRef = useRef(-1)
   const resizeTimerRef = useRef<number | null>(null)
 
@@ -145,44 +154,40 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
 
   const bars = useMemo(() => resolveScoreBars(sync, musicxml), [sync, musicxml])
   const totalMeasures = Math.max(1, bars.length)
-  const safePerPage = Math.max(4, Math.min(64, Math.round(measuresPerPage || 16)))
-  const totalPages = effectiveMode === 'page' ? Math.max(1, Math.ceil(totalMeasures / safePerPage)) : 1
-  const safePage = effectiveMode === 'page' ? Math.max(1, Math.min(totalPages, Math.round(page || 1))) : 1
-  const startIdx = effectiveMode === 'page' ? (safePage - 1) * safePerPage : 0
-  const endIdx = effectiveMode === 'page' ? Math.min(bars.length - 1, safePage * safePerPage - 1) : Math.max(0, bars.length - 1)
-  const fromMeasure = effectiveMode === 'page' ? (bars[startIdx]?.number ?? (startIdx + 1)) : (bars[0]?.number ?? 1)
-  const toMeasure = effectiveMode === 'page' ? (bars[endIdx]?.number ?? (endIdx + 1)) : (bars[endIdx]?.number ?? totalMeasures)
+  const firstBarNum = bars[0]?.number ?? 1
+  const lastBarNum = bars[bars.length - 1]?.number ?? totalMeasures
+  const safePage = effectiveMode === 'page' ? Math.max(1, Math.round(page || 1)) : 1
 
   const refs = useRef({
     sync,
     bars,
+    totalMeasures,
+    firstBarNum,
+    lastBarNum,
     scoreSettings,
     effectiveMode,
     safePage,
-    safePerPage,
-    totalPages,
     measureOffset,
     autoPageTurn,
+    onPageInfo,
     onAutoPageChange,
     onActiveMeasureChange,
   })
   refs.current = {
     sync,
     bars,
+    totalMeasures,
+    firstBarNum,
+    lastBarNum,
     scoreSettings,
     effectiveMode,
     safePage,
-    safePerPage,
-    totalPages,
     measureOffset,
     autoPageTurn,
+    onPageInfo,
     onAutoPageChange,
     onActiveMeasureChange,
   }
-
-  useEffect(() => {
-    onPageInfo?.({ totalMeasures, totalPages, fromMeasure, toMeasure })
-  }, [totalMeasures, totalPages, fromMeasure, toMeasure, onPageInfo])
 
   const getScaleInfo = () => {
     const svg = hostRef.current?.querySelector('svg') ?? null
@@ -190,11 +195,18 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
     if (!svg || !timeline || timeline.svgWidth <= 0) return null
     const rect = svg.getBoundingClientRect()
     if (rect.width <= 0 || rect.height <= 0) return null
+    const layout = refs.current.effectiveMode === 'page' ? pageLayoutRef.current : null
+    const sliceY0 = layout ? activeSliceRef.current.y0 : 0
+    const viewW = layout ? layout.svgW : timeline.svgWidth
+    const viewH = layout
+      ? Math.max(1, activeSliceRef.current.y1 - activeSliceRef.current.y0)
+      : Math.max(1, timeline.svgHeight)
     return {
       svg,
       rect,
-      scaleX: rect.width / timeline.svgWidth,
-      scaleY: rect.height / Math.max(1, timeline.svgHeight),
+      sliceY0,
+      scaleX: rect.width / viewW,
+      scaleY: rect.height / viewH,
     }
   }
 
@@ -215,19 +227,31 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
       current.onActiveMeasureChange?.(measureNum)
     }
 
+    const located = locateBeatOnTimeline(timeline, beat)
     if (current.effectiveMode === 'page') {
-      const targetPage = Math.max(1, Math.min(current.totalPages, Math.floor(measureIdx / current.safePerPage) + 1))
-      if (allowAutoTurn && current.autoPageTurn && targetPage !== current.safePage) {
-        current.onAutoPageChange?.(targetPage)
-        return
-      }
-      if (targetPage !== current.safePage) {
-        if (cursorEl) cursorEl.style.opacity = '0'
-        return
+      const slices = pageLayoutRef.current?.slices ?? []
+      if (slices.length > 0) {
+        const clampedCurrent = Math.max(1, Math.min(slices.length, current.safePage))
+        let targetPage = findPageForMeasure(slices, measureNum)
+        if (located && slices[targetPage - 1]) {
+          const s = slices[targetPage - 1]
+          const hasMeasureBounds = typeof s.fromMeasure === 'number' && typeof s.toMeasure === 'number'
+          if (!hasMeasureBounds) {
+            const idx = slices.findIndex((sl) => located.y < sl.y1)
+            targetPage = idx >= 0 ? idx + 1 : slices.length
+          }
+        }
+        if (allowAutoTurn && current.autoPageTurn && targetPage !== clampedCurrent) {
+          current.onAutoPageChange?.(targetPage)
+          return
+        }
+        if (targetPage !== clampedCurrent) {
+          if (cursorEl) cursorEl.style.opacity = '0'
+          return
+        }
       }
     }
 
-    const located = locateBeatOnTimeline(timeline, beat)
     const scaleInfo = getScaleInfo()
     if (!located || !scaleInfo) {
       if (cursorEl) cursorEl.style.opacity = '0'
@@ -235,7 +259,7 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
     }
 
     const x = located.x * scaleInfo.scaleX
-    const y = located.y * scaleInfo.scaleY
+    const y = (located.y - scaleInfo.sliceY0) * scaleInfo.scaleY
     const h = Math.max(24, located.height * scaleInfo.scaleY)
     const s = current.scoreSettings
     const cursorColor = s ? `#${s.cursorColor.slice(0, 6)}` : '#00a8cf'
@@ -265,17 +289,41 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
     }
   }
 
-  const rebuildTimeline = () => {
-    const osmd = osmdRef.current
+  const applyPageSlice = (requestedPage: number) => {
+    const layout = pageLayoutRef.current
     const host = hostRef.current
-    if (!osmd || !host) return
-    const svg = host.querySelector('svg') as SVGSVGElement | null
-    if (!svg) return
-    if (refs.current.effectiveMode === 'strip') {
-      applySafeSvgColors(host, refs.current.scoreSettings?.mainColor ?? 'ffffffff')
-      cropAndFitStripSvg(host)
+    const svg = host?.querySelector('svg') as SVGSVGElement | null
+    const current = refs.current
+    if (!layout || !host || !svg || !layout.slices.length) return
+    const clampedPage = Math.max(1, Math.min(layout.slices.length, Math.round(requestedPage || 1)))
+    const slice = layout.slices[clampedPage - 1]
+    const sliceH = Math.max(1, slice.y1 - slice.y0)
+    activeSliceRef.current = { y0: slice.y0, y1: slice.y1 }
+
+    const wrapper = host.firstElementChild as HTMLElement | null
+    if (wrapper && wrapper.tagName.toLowerCase() !== 'svg') {
+      wrapper.style.width = '100%'
+      wrapper.style.height = 'auto'
     }
-    timelineRef.current = buildScoreTimeline(osmd, svg, refs.current.bars)
+    svg.setAttribute('viewBox', `${layout.vbX.toFixed(2)} ${slice.y0.toFixed(2)} ${layout.svgW.toFixed(2)} ${sliceH.toFixed(2)}`)
+    svg.setAttribute('width', String(Math.round(layout.svgW)))
+    svg.setAttribute('height', String(Math.round(sliceH)))
+    svg.style.width = '100%'
+    svg.style.maxWidth = '100%'
+    svg.style.height = 'auto'
+
+    const pages = layout.slices.map((s) => ({
+      fromMeasure: typeof s.fromMeasure === 'number' ? s.fromMeasure : current.firstBarNum,
+      toMeasure: typeof s.toMeasure === 'number' ? s.toMeasure : current.lastBarNum,
+    }))
+    const active = pages[clampedPage - 1]
+    current.onPageInfo?.({
+      totalMeasures: current.totalMeasures,
+      totalPages: layout.slices.length,
+      fromMeasure: active.fromMeasure,
+      toMeasure: active.toMeasure,
+      pages,
+    })
     updateCursorAtTime(lastTimeRef.current, false)
   }
 
@@ -285,24 +333,8 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
       if (resizeTimerRef.current !== null) window.clearTimeout(resizeTimerRef.current)
       resizeTimerRef.current = window.setTimeout(() => {
         resizeTimerRef.current = null
-        const osmd = osmdRef.current
-        const host = hostRef.current
-        if (!osmd || !host) return
-        if (refs.current.effectiveMode === 'page') {
-          const w = viewportRef.current?.clientWidth ?? 0
-          if (w <= 0 || Math.abs(w - lastWidthRef.current) < 6) {
-            updateCursorAtTime(lastTimeRef.current, false)
-            return
-          }
-          lastWidthRef.current = w
-          try {
-            osmd.render()
-            rebuildTimeline()
-          } catch { /* noop */ }
-        } else {
-          updateCursorAtTime(lastTimeRef.current, false)
-        }
-      }, 120)
+        updateCursorAtTime(lastTimeRef.current, false)
+      }, 60)
     },
     getExportSource: () => {
       const svg = hostRef.current?.querySelector('svg') as SVGSVGElement | null
@@ -321,17 +353,19 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
     if (trackRef.current) trackRef.current.style.transform = ''
     if (cursorRef.current) cursorRef.current.style.opacity = '0'
     timelineRef.current = null
+    pageLayoutRef.current = null
+    activeSliceRef.current = { y0: 0, y1: 0 }
     setReady(false)
     setError('')
     if (!musicxml) return
 
     try {
       const isStrip = effectiveMode === 'strip'
-      const mainHex = isStrip ? `#${(scoreSettings?.mainColor ?? 'ffffffff').replace('#', '').slice(0, 6)}` : '#16232d'
+      const mainHex = isStrip ? `#${(scoreSettings?.mainColor ?? 'ffffffff').replace('#', '').slice(0, 6)}` : '#111820'
       const osmd = new OpenSheetMusicDisplay(host, {
         backend: 'svg',
         autoResize: false,
-        drawTitle: !isStrip && safePage === 1,
+        drawTitle: !isStrip,
         drawSubtitle: false,
         drawComposer: false,
         drawLyricist: false,
@@ -341,8 +375,8 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
         drawMeasureNumbersOnlyAtSystemStart: false,
         followCursor: false,
         renderSingleHorizontalStaffline: isStrip,
-        drawFromMeasureNumber: isStrip ? 0 : fromMeasure,
-        drawUpToMeasureNumber: isStrip ? Number.MAX_SAFE_INTEGER : toMeasure,
+        drawFromMeasureNumber: isStrip ? 0 : 1,
+        drawUpToMeasureNumber: Number.MAX_SAFE_INTEGER,
         defaultColorMusic: mainHex,
         defaultColorTitle: mainHex,
         defaultColorLabel: mainHex,
@@ -351,30 +385,54 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
         defaultColorStem: mainHex,
       } as any)
       osmd.EngravingRules.RenderSingleHorizontalStaffline = isStrip
-      osmd.EngravingRules.PageTopMargin = isStrip ? 0.2 : 3
-      osmd.EngravingRules.PageBottomMargin = isStrip ? 0.2 : 3
-      osmd.EngravingRules.PageLeftMargin = isStrip ? 0.8 : 2.5
-      osmd.EngravingRules.PageRightMargin = isStrip ? 0.8 : 2.5
+      osmd.EngravingRules.PageTopMargin = isStrip ? 0.2 : PDF_PAGE_MARGINS.top
+      osmd.EngravingRules.PageBottomMargin = isStrip ? 0.2 : PDF_PAGE_MARGINS.bottom
+      osmd.EngravingRules.PageLeftMargin = isStrip ? 0.8 : PDF_PAGE_MARGINS.left
+      osmd.EngravingRules.PageRightMargin = isStrip ? 0.8 : PDF_PAGE_MARGINS.right
       if (isStrip) {
         if ('StaffDistance' in osmd.EngravingRules) osmd.EngravingRules.StaffDistance = 6.0
         if ('BetweenStaffDistance' in osmd.EngravingRules) osmd.EngravingRules.BetweenStaffDistance = 5.5
         osmd.Zoom = 0.58
       } else {
-        osmd.Zoom = Math.max(0.5, Math.min(1.8, zoom || 0.9))
+        osmd.Zoom = resolveScorePageZoom(zoom)
       }
       osmdRef.current = osmd
-      lastWidthRef.current = viewportRef.current?.clientWidth ?? 0
 
       osmd.load(musicxml).then(() => {
         if (disposed) return
-        osmd.render()
-        if (isStrip) {
+        if (!isStrip) {
+          host.style.width = `${PDF_RENDER_WIDTH_PX}px`
+          try {
+            osmd.render()
+          } finally {
+            host.style.width = ''
+          }
+          const svgEl = host.querySelector('svg') as SVGSVGElement | null
+          if (svgEl) {
+            const vb = svgEl.viewBox?.baseVal
+            const vbX = vb && Number.isFinite(vb.x) ? vb.x : 0
+            const svgW = (vb && vb.width > 0)
+              ? vb.width
+              : (Number.parseFloat(svgEl.getAttribute('width') || '0') || PDF_RENDER_WIDTH_PX)
+            const svgH = (vb && vb.height > 0)
+              ? vb.height
+              : (Number.parseFloat(svgEl.getAttribute('height') || '0') || svgEl.getBoundingClientRect().height || 600)
+            // Build timeline against full un-sliced SVG coordinates before applying page viewBox slice
+            timelineRef.current = buildScoreTimeline(osmd, svgEl, refs.current.bars)
+            const systems = extractSystemBounds(osmd, svgEl, svgW, svgH)
+            const slices = planVerticalSlices(svgW, svgH, systems)
+            pageLayoutRef.current = { vbX, svgW, svgH, slices }
+            applyPageSlice(refs.current.safePage)
+          }
+          setReady(true)
+        } else {
+          osmd.render()
           applySafeSvgColors(host, scoreSettings?.mainColor ?? 'ffffffff')
           cropAndFitStripSvg(host)
+          timelineRef.current = buildScoreTimeline(osmd, host.querySelector('svg') as SVGSVGElement | null, refs.current.bars)
+          setReady(true)
+          updateCursorAtTime(lastTimeRef.current, false)
         }
-        timelineRef.current = buildScoreTimeline(osmd, host.querySelector('svg') as SVGSVGElement | null, refs.current.bars)
-        setReady(true)
-        updateCursorAtTime(lastTimeRef.current, false)
       }).catch((err) => {
         if (!disposed) setError(err instanceof Error ? err.message : String(err))
       })
@@ -388,11 +446,19 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
         window.clearTimeout(resizeTimerRef.current)
         resizeTimerRef.current = null
       }
+      host.style.width = ''
       osmdRef.current = null
       timelineRef.current = null
+      pageLayoutRef.current = null
       host.innerHTML = ''
     }
-  }, [musicxml, effectiveMode, fromMeasure, toMeasure, safePage, showMeasureNumbers, zoom])
+  }, [musicxml, effectiveMode, showMeasureNumbers, zoom])
+
+  // Switch page slice instantaneously without reloading MusicXML or re-rendering OSMD
+  useEffect(() => {
+    if (!ready || effectiveMode !== 'page') return
+    applyPageSlice(safePage)
+  }, [ready, effectiveMode, safePage])
 
   // Re-apply strip color without reloading MusicXML
   useEffect(() => {
@@ -412,7 +478,7 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
     const scaleInfo = getScaleInfo()
     if (!timeline || !scaleInfo) return
     const localX = (event.clientX - scaleInfo.rect.left) / scaleInfo.scaleX
-    const localY = (event.clientY - scaleInfo.rect.top) / scaleInfo.scaleY
+    const localY = scaleInfo.sliceY0 + (event.clientY - scaleInfo.rect.top) / scaleInfo.scaleY
     const beat = beatAtSvgPoint(timeline, localX, localY)
     if (beat === null) return
     const time = scoreBeatToPerformanceTime(sync, beat, measureOffset, bars)
