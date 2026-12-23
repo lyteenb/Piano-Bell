@@ -1,7 +1,9 @@
 import {
   AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output, WebMOutputFormat,
 } from 'mediabunny'
-import type { ParsedMidi } from '../types'
+import type { EngravedBar, ParsedMidi, SyncMap } from '../types'
+import { extractMonoAudio } from '../media'
+import { ScoreStripRasterizer, type ScoreTimelineIndex } from '../scoreTimeline'
 import type { ExportSettings, VisualSettings } from './settings'
 import { TrifleRenderer, type StageAssets } from './renderer'
 
@@ -12,10 +14,18 @@ export interface ExportProgress {
   message: string
 }
 
+export interface ExportScoreOverlay {
+  sync: SyncMap
+  svg: SVGSVGElement
+  timeline: ScoreTimelineIndex
+  bars: EngravedBar[]
+}
+
 export interface ExportVideoOptions {
   song: ParsedMidi
   settings: VisualSettings
   assets?: StageAssets
+  scoreOverlay?: ExportScoreOverlay | null
   exportSettings: ExportSettings
   audioBuffer?: AudioBuffer | null
   onProgress?: (progress: ExportProgress) => void
@@ -48,7 +58,7 @@ export async function encoderSupport(kind: ExportSettings['encoder'], width: num
 
 /** Render every frame deterministically from the same Trifle renderer and mux with WebCodecs/MediaBunny. */
 export async function exportWaterfallVideo(options: ExportVideoOptions): Promise<Blob> {
-  const { song, settings, assets = {}, exportSettings, audioBuffer, onProgress, signal } = options
+  const { song, settings, assets = {}, scoreOverlay = null, exportSettings, audioBuffer, onProgress, signal } = options
   const totalFrames = exportFrameCount(exportSettings)
   if (totalFrames <= 0) throw new Error('导出区间必须至少包含一帧。')
   if (exportSettings.width % 2 || exportSettings.height % 2) throw new Error('视频宽高必须是偶数。')
@@ -74,6 +84,12 @@ export async function exportWaterfallVideo(options: ExportVideoOptions): Promise
     output.addAudioTrack(audioSource)
   }
   const renderer = new TrifleRenderer()
+  let rasterizer: ScoreStripRasterizer | null = null
+  if (settings.score.enabled && scoreOverlay) {
+    rasterizer = new ScoreStripRasterizer(scoreOverlay.svg, scoreOverlay.timeline, scoreOverlay.bars, settings.score.mainColor)
+    onProgress?.({ stage: 'preflight', frame: 0, totalFrames, message: '准备叠加曲谱渲染缓存' })
+    await rasterizer.prepare()
+  }
   onProgress?.({ stage: 'preflight', frame: 0, totalFrames, message: '检查编码器' })
   await output.start()
   try {
@@ -86,6 +102,9 @@ export async function exportWaterfallVideo(options: ExportVideoOptions): Promise
       if (signal?.aborted) throw new DOMException('导出已取消', 'AbortError')
       const t = exportSettings.startSeconds + frame / exportSettings.fps
       renderer.drawWaterfall(ctx, canvas.width, canvas.height, song, t, settings, assets)
+      if (rasterizer && scoreOverlay) {
+        await rasterizer.drawOverlay(ctx, canvas.width, canvas.height, t, scoreOverlay.sync, settings.score, settings.scoreMeasureOffset)
+      }
       await videoSource.add(frame / exportSettings.fps, 1 / exportSettings.fps)
       if (frame % 3 === 0 || frame === totalFrames - 1) {
         onProgress?.({ stage: 'rendering', frame: frame + 1, totalFrames, message: `渲染 ${frame + 1}/${totalFrames}` })
@@ -102,6 +121,8 @@ export async function exportWaterfallVideo(options: ExportVideoOptions): Promise
   } catch (error) {
     try { await output.cancel() } catch { /* noop */ }
     throw error
+  } finally {
+    rasterizer?.dispose()
   }
 }
 
@@ -121,13 +142,24 @@ export function sliceAudioBuffer(buffer: AudioBuffer, startSeconds: number, endS
 }
 
 export async function decodeAudioBufferForExport(file: File): Promise<AudioBuffer | null> {
-  if (file.type.startsWith('video/')) return null
   try {
     const ctx = new AudioContext({ sampleRate: 44100 })
-    const buffer = await ctx.decodeAudioData(await file.arrayBuffer())
-    await ctx.close().catch(() => undefined)
-    return buffer
+    try {
+      return await ctx.decodeAudioData(await file.arrayBuffer())
+    } finally {
+      await ctx.close().catch(() => undefined)
+    }
   } catch {
-    return null
+    try {
+      const mono = await extractMonoAudio(file, 44100)
+      if (!mono.pcm.length) return null
+      const buffer = new AudioBuffer({ numberOfChannels: 1, length: mono.pcm.length, sampleRate: mono.targetSampleRate })
+      const copy = new Float32Array(mono.pcm.length)
+      copy.set(mono.pcm)
+      buffer.copyToChannel(copy, 0)
+      return buffer
+    } catch {
+      return null
+    }
   }
 }

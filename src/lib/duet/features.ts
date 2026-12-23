@@ -27,7 +27,7 @@ export function dataFromNotes(notes: MidiNoteEvent[], pedal: Array<{ time: numbe
     offset: order.map((i) => notes[i].end),
     vel: order.map((i) => notes[i].velocity),
     pedalTime: pedalOrder.map((i) => pedal[i].time),
-    pedalValue: pedalOrder.map((i) => pedal[i].value),
+    pedalValue: pedalOrder.map((i) => (pedal[i].value >= 64 ? 1 : 0)),
     duration: Math.max(duration, ...notes.map((n) => n.end), ...pedal.map((p) => p.time), 0),
   }
 }

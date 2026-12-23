@@ -43,7 +43,7 @@ function RootDocument({ children }: { children: React.ReactNode }) {
       <body>
         <MantineProvider theme={theme} defaultColorScheme="light">
           <QueryClientProvider client={queryClient}>
-            <Notifications position="top-right" limit={4} />
+            <Notifications position="bottom-right" limit={4} />
             {children}
           </QueryClientProvider>
         </MantineProvider>

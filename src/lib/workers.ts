@@ -1,3 +1,4 @@
+import type { BeatMappedMidiData } from './midi'
 import type { DuetFrame, DuetRecord, EngravingConfig, MidiNoteEvent, ParsedMidi, TranskunProgress, TranskunResult } from './types'
 import { DEFAULT_MODEL_SOURCES, FALLBACK_MODEL_SOURCES, getModelSources, isLocalModelSource } from './modelSource'
 
@@ -68,15 +69,23 @@ const transkunRpc = new WorkerRpc(() => new Worker(new URL('../workers/transkun.
 const duetRpc = new WorkerRpc(() => new Worker(new URL('../workers/duet.worker.ts', import.meta.url), { type: 'module' }))
 const engravingRpc = new WorkerRpc(() => new Worker(new URL('../workers/engraving.worker.ts', import.meta.url), { type: 'module' }))
 
-export async function transcribePcm(pcm: Float32Array, onProgress: (p: TranskunProgress) => void): Promise<TranskunResult> {
+export async function transcribePcm(
+  pcm: Float32Array,
+  onProgress: (p: TranskunProgress) => void,
+  channelPcm?: Float32Array[],
+): Promise<TranskunResult> {
   const sources = getModelSources()
+  const channelsCopy = channelPcm && channelPcm.length > 1 ? channelPcm.map((ch) => ch.slice()) : undefined
   const copy = pcm.slice()
+  const transfer: Transferable[] = [copy.buffer]
+  if (channelsCopy) for (const ch of channelsCopy) transfer.push(ch.buffer)
   return transkunRpc.call<TranskunResult>('transcribe', {
     pcm: copy,
+    ...(channelsCopy ? { channels: channelsCopy } : {}),
     sourceBase: sources.transkunBase,
     fallbackBase: isLocalModelSource(sources) ? DEFAULT_MODEL_SOURCES.transkunBase : FALLBACK_MODEL_SOURCES.transkunBase,
     executionProvider: 'webgpu',
-  }, [copy.buffer], (p) => onProgress(p as unknown as TranskunProgress))
+  }, transfer, (p) => onProgress(p as unknown as TranskunProgress))
 }
 
 export interface DuetWorkerResult {
@@ -107,6 +116,21 @@ export interface EngravingWorkerResult {
   meters: string[]
   keys: number[]
   is_grace: boolean[]
+  engraved_bars?: Array<{
+    index: number
+    number: number
+    start_beat: number
+    length_beats: number
+    numerator: number
+    denominator: number
+    pickup?: boolean
+  }>
+  engraved_sync?: Array<[number, number, number, number, number, number?]>
+  beat_mapped_midi?: BeatMappedMidiData | null
+}
+
+export function preloadEngraving(): void {
+  void engravingRpc.call<{ ready: boolean }>('preload', {}).catch(() => undefined)
 }
 
 export async function runEngraving(payload: Record<string, unknown>, onProgress: ProgressHandler): Promise<EngravingWorkerResult> {

@@ -52,7 +52,16 @@ self.onmessage = (event: MessageEvent<AudioPrepWorkerRequest>) => {
       if (controller.signal.aborted) return
       const peaks = computePcmPeaks(mono.pcm, data.peakBuckets)
       const result: MonoAudio & { peaks: number[] } = { ...mono, peaks }
-      const transfer: Transferable[] = mono.pcm.buffer instanceof ArrayBuffer ? [mono.pcm.buffer] : []
+      const seen = new Set<ArrayBuffer>()
+      const transfer: Transferable[] = []
+      const pushBuf = (arr: Float32Array) => {
+        if (arr.buffer instanceof ArrayBuffer && !seen.has(arr.buffer)) {
+          seen.add(arr.buffer)
+          transfer.push(arr.buffer)
+        }
+      }
+      pushBuf(mono.pcm)
+      if (mono.channelPcm) for (const ch of mono.channelPcm) pushBuf(ch)
       self.postMessage({ type: 'done', id: data.id, result }, transfer)
     } catch (error) {
       if (!controller.signal.aborted) {

@@ -358,6 +358,182 @@ def _run(inp, out_dir, title=None, cfg=None):
                    onsets_within_0_06_beat=f"{exact}/{sum(not n['grace'] for n in notes)}",
                    playability=stats, notes_with_many_ledgers=len(worst),
                    warnings=None)
+    origin_q = ctx.bars.start(0) + ctx.pickup
+    engraved_bars = []
+    for m in range(ctx.nbars):
+        sig_m = ctx.bars.sig(m)
+        is_pickup = bool(m == 0 and ctx.pickup)
+        start_b = float(max(F(0), ctx.bars.start(m) - origin_q))
+        len_b = float(ctx.bars.length(m) - (ctx.pickup if is_pickup else F(0)))
+        engraved_bars.append(dict(
+            index=int(m),
+            number=int(m + (0 if ctx.pickup else 1)),
+            start_beat=start_b,
+            length_beats=max(0.0, len_b),
+            numerator=int(sig_m[0]),
+            denominator=int(sig_m[1]),
+            pickup=is_pickup,
+        ))
+    engraved_sync = []
+    for n in plan.notes:
+        t_val = n.get('t')
+        if t_val is None:
+            continue
+        engraved_sync.append([
+            int(n.get('i', -1)),
+            float(t_val),
+            float(max(F(0), n['on'] - origin_q)),
+            int(ctx.bar_of(n['on'])),
+            int(n['pitch']),
+            1 if n.get('grace') else 0,
+        ])
+    engraved_sync.sort(key=lambda row: (row[1], row[2], row[4]))
+    summary['engraved_bars'] = engraved_bars
+    summary['engraved_sync'] = engraved_sync
+    # Build read-only Beat-Mapped Sheet MIDI payload (Format 1, PPQ=960, staff_0 RH / staff_1 LH)
+    # matching author Space's *_score.midi: beat-by-beat tempo map on Track 0, original performance
+    # onsets mapped through the exact tempo grid inverse, original velocities, regularized durations.
+    try:
+        PPQ = 960
+        origin_f = float(origin_q)
+        g_arr = np.asarray(G, dtype=np.float64)
+        g_idx = np.arange(len(g_arr), dtype=np.float64)
+        if len(g_arr) >= 2:
+            last_step = float(np.median(np.diff(g_arr[-min(8, len(g_arr)):])))
+            last_step = max(0.15, min(2.0, last_step))
+        else:
+            last_step = 60.0 / max(30.0, min(240.0, float(plan.base_bpm or 120.0)))
+        first_step = float(np.median(np.diff(g_arr[:min(8, len(g_arr))]))) if len(g_arr) >= 2 else last_step
+        first_step = max(0.15, min(2.0, first_step))
+
+        def _grid_time(q_val):
+            if len(g_arr) == 0:
+                return max(0.0, q_val * last_step)
+            if q_val <= g_idx[0]:
+                return float(g_arr[0] + (q_val - g_idx[0]) * first_step)
+            if q_val >= g_idx[-1]:
+                return float(g_arr[-1] + (q_val - g_idx[-1]) * last_step)
+            return float(np.interp(q_val, g_idx, g_arr))
+
+        t_origin = max(0.0, _grid_time(origin_f))
+        bar0_len = float(ctx.bars.length(0)) if ctx.nbars > 0 else 4.0
+        # Insert a clean lead-in bar (or whole beats) so tick 0 always aligns to t=0.0s
+        if t_origin > 0.05:
+            if 0.15 <= (t_origin / max(1.0, bar0_len)) <= 2.5 and abs(bar0_len - round(bar0_len)) < 1e-6:
+                lead_beats = int(round(bar0_len))
+            else:
+                lead_beats = max(1, int(round(t_origin / first_step)))
+        else:
+            lead_beats = 0
+
+        max_perf_t = max([float(p[1]) for p in inp.perf] + [float(p[0]) for p in inp.pedal] + [t_origin + 1.0])
+        # Compute how many score beats after origin cover the full piece
+        score_end_b = float(max(F(0), ctx.bars.start(ctx.nbars - 1) + ctx.bars.length(ctx.nbars - 1) - origin_q)) if ctx.nbars > 0 else 4.0
+        if len(g_arr) >= 2:
+            perf_end_b = float(np.interp(max_perf_t, g_arr, g_idx)) - origin_f
+            if max_perf_t > g_arr[-1]:
+                perf_end_b = (len(g_arr) - 1 - origin_f) + (max_perf_t - g_arr[-1]) / last_step
+        else:
+            perf_end_b = max_perf_t / last_step
+        post_beats = max(4, int(np.ceil(max(score_end_b, perf_end_b))) + 2)
+
+        raw_bt = []
+        if lead_beats > 0:
+            for k in range(lead_beats):
+                raw_bt.append(t_origin * (k / lead_beats))
+            raw_bt.append(t_origin)
+        else:
+            raw_bt.append(0.0)
+        for k in range(1, post_beats + 1):
+            t_k = _grid_time(origin_f + k)
+            if t_k < raw_bt[-1] + 0.05:
+                t_k = raw_bt[-1] + 0.05
+            raw_bt.append(t_k)
+
+        tempo_us = []
+        exact_bt = [0.0]
+        for k in range(len(raw_bt) - 1):
+            us = int(round((raw_bt[k + 1] - raw_bt[k]) * 1_000_000.0))
+            us = max(100_000, min(3_000_000, us))
+            tempo_us.append(us)
+            exact_bt.append(exact_bt[-1] + us / 1_000_000.0)
+        exact_bt_arr = np.asarray(exact_bt, dtype=np.float64)
+
+        def _time_to_tick(t_sec):
+            t = max(0.0, float(t_sec))
+            if t >= exact_bt_arr[-1]:
+                extra_beats = (t - exact_bt_arr[-1]) / (tempo_us[-1] / 1_000_000.0)
+                return max(0, int(round((len(exact_bt_arr) - 1 + extra_beats) * PPQ)))
+            return max(0, int(round(float(np.interp(t, exact_bt_arr, np.arange(len(exact_bt_arr), dtype=np.float64))) * PPQ)))
+
+        time_sigs = []
+        prev_sig = None
+        for m in range(ctx.nbars):
+            sig_m = ctx.bars.sig(m)
+            sig_pair = (int(sig_m[0]), int(sig_m[1]))
+            if sig_pair != prev_sig:
+                bar_tick = 0 if m == 0 else max(0, int(round((lead_beats + float(max(F(0), ctx.bars.start(m) - origin_q))) * PPQ)))
+                time_sigs.append([bar_tick, sig_pair[0], sig_pair[1]])
+                prev_sig = sig_pair
+        if not time_sigs:
+            time_sigs.append([0, int(ctx.num), int(ctx.beat_type)])
+
+        key_sigs = []
+        prev_key = None
+        for m in range(len(ctx.keys)):
+            k_val = max(-7, min(7, int(ctx.keys[m])))
+            if k_val != prev_key:
+                bar_tick = max(0, int(round((lead_beats + float(max(F(0), ctx.bars.start(m) - origin_q))) * PPQ)))
+                key_sigs.append([bar_tick, k_val, 0])
+                prev_key = k_val
+
+        # Map input notes by original input index so every performance note is preserved
+        engraved_by_id = {}
+        for n in plan.notes:
+            idx_val = n.get('i')
+            if idx_val is not None and int(idx_val) >= 0 and int(idx_val) not in engraved_by_id:
+                engraved_by_id[int(idx_val)] = n
+        raw_score_notes = inp.score.get('notes')
+        bm_notes = []
+        for idx in range(len(inp.perf)):
+            perf_on, perf_off, perf_pitch, perf_vel = inp.perf[idx]
+            onset_tick = _time_to_tick(perf_on)
+            vel = max(1, min(127, int(round(float(perf_vel)))))
+            pitch_i = int(round(float(perf_pitch)))
+            en = engraved_by_id.get(idx)
+            if en is not None:
+                staff_i = 1 if int(en.get('staff', 0)) >= 1 else 0
+                dur_f = float(en.get('dur', 0))
+                is_grace = bool(en.get('grace')) or dur_f <= 0
+            elif raw_score_notes is not None and idx < len(raw_score_notes):
+                staff_i = 1 if int(raw_score_notes[idx, 3]) >= 1 else 0
+                dur_f = float(raw_score_notes[idx, 2])
+                is_grace = dur_f <= 0
+            else:
+                staff_i = 0 if pitch_i >= 60 else 1
+                dur_f = 0.0
+                is_grace = True
+            if is_grace:
+                dur_ticks = max(1, min(240, _time_to_tick(perf_off) - onset_tick))
+            else:
+                dur_ticks = max(1, int(round(dur_f * PPQ)))
+            bm_notes.append([staff_i, pitch_i, vel, onset_tick, dur_ticks, int(idx)])
+
+        bm_pedal = []
+        for pt, pv in inp.pedal:
+            bm_pedal.append([_time_to_tick(pt), max(0, min(127, int(round(float(pv)))))])
+
+        summary['beat_mapped_midi'] = dict(
+            ppq=PPQ,
+            lead_beats=lead_beats,
+            tempos_us=tempo_us,
+            time_signatures=time_sigs,
+            key_signatures=key_sigs,
+            notes=bm_notes,
+            pedal=bm_pedal,
+        )
+    except Exception as _bm_exc:
+        log(f"WARNING beat_mapped_midi: {_bm_exc}")
     summary['half_bar_shift'] = dict(enabled=cfg.half_bar_shift, eligible=model_bars is None, vote=vote, applied=bool(half_shift), offset_beats=half_shift)
     summary['warnings'] = [line.strip() for line in logf.getvalue().splitlines() if line.startswith('WARNING')]
     return xml_path, summary

@@ -84,6 +84,10 @@ export interface HandSplitOptions {
 }
 
 export interface CleanupOptions {
+  /** Use DuET's native two-staff Beat-Mapped MIDI (*_score.midi) for score playback & waterfall. Default true when DuET runs. */
+  useDuetMidi: boolean
+  /** When useDuetMidi is enabled, optionally apply lightweight piano-midi-cleanup rules while keeping DuET's staff split (splitHands stays off). */
+  cleanDuetMidi: boolean
   enabled: boolean
   splitHands: boolean
   /** Shared hand-split algorithm settings; playable reduction also uses window / maxFingers / hardSpan. */
@@ -182,11 +186,24 @@ export interface SyncPoint {
   pitch: number
 }
 
+export interface EngravedBar {
+  index: number
+  number: number
+  startBeat: number
+  lengthBeats: number
+  numerator: number
+  denominator: number
+  pickup?: boolean
+}
+
 export interface SyncMap {
   duration: number
   scoreDurationQuarters: number
   bpm: number
   points: SyncPoint[]
+  bars?: EngravedBar[]
+  originBeats?: number
+  engraved?: boolean
 }
 
 export interface ProjectRecord {
@@ -254,8 +271,10 @@ export const DEFAULT_HAND_SPLIT_OPTIONS: HandSplitOptions = {
 }
 
 export const DEFAULT_CLEANUP_OPTIONS: CleanupOptions = {
+  useDuetMidi: true,
+  cleanDuetMidi: false,
   enabled: false,
-  splitHands: true,
+  splitHands: false,
   handSplit: DEFAULT_HAND_SPLIT_OPTIONS,
   minDurationMs: 30,
   minVelocity: 35,
@@ -265,6 +284,13 @@ export const DEFAULT_CLEANUP_OPTIONS: CleanupOptions = {
   semitoneWindowMs: 50,
   playableReduction: false,
   trimOverlaps: false,
+}
+
+/** Build default Review options: DuET MIDI on (cleanup/split off) normally; splitHands on when skipDuet is true. */
+export function defaultCleanupOptions(skipDuet = false): CleanupOptions {
+  return skipDuet
+    ? { ...DEFAULT_CLEANUP_OPTIONS, useDuetMidi: false, cleanDuetMidi: false, enabled: false, splitHands: true }
+    : { ...DEFAULT_CLEANUP_OPTIONS }
 }
 
 function numericConfigValue(value: unknown, fallback: number): number {
@@ -319,8 +345,12 @@ type LegacyCleanupOptions = {
   maxSpan?: unknown
 }
 
-/** Fill cleanup options from older local projects / `.pianobell.zip` packages. Missing splitHands defaults on. */
-export function normalizeCleanupOptions(saved?: (Partial<CleanupOptions> & LegacyCleanupOptions) | null): CleanupOptions {
+/** Fill cleanup options from older local projects / `.pianobell.zip` packages while enforcing mutual exclusion rules. */
+export function normalizeCleanupOptions(
+  saved?: (Partial<CleanupOptions> & LegacyCleanupOptions) | null,
+  context?: { skipDuet?: boolean },
+): CleanupOptions {
+  const skipDuet = context?.skipDuet === true
   const source = saved ?? {}
   const legacyHandSplit: Partial<HandSplitOptions> = {}
   if (source.maxNotesPerHand !== undefined) legacyHandSplit.maxFingers = numericConfigValue(source.maxNotesPerHand, DEFAULT_HAND_SPLIT_OPTIONS.maxFingers)
@@ -330,9 +360,27 @@ export function normalizeCleanupOptions(saved?: (Partial<CleanupOptions> & Legac
     legacyHandSplit.comfortSpan = Math.min(DEFAULT_HAND_SPLIT_OPTIONS.comfortSpan, legacyMaxSpan)
   }
   const handSplitFallback = normalizeHandSplitOptions(legacyHandSplit)
+  const hasExplicitUseDuet = source.useDuetMidi !== undefined
+  const isLegacySaved = !!saved && !hasExplicitUseDuet
+  const useDuetMidi = skipDuet
+    ? false
+    : hasExplicitUseDuet
+      ? source.useDuetMidi === true
+      : !isLegacySaved
+  const cleanDuetMidi = useDuetMidi && source.cleanDuetMidi === true
+  const enabled = useDuetMidi ? false : source.enabled === true
+  const splitHands = useDuetMidi
+    ? false
+    : skipDuet
+      ? source.splitHands !== false
+      : isLegacySaved
+        ? source.splitHands !== false
+        : source.splitHands === true
   return {
-    enabled: source.enabled === true,
-    splitHands: source.splitHands !== false,
+    useDuetMidi,
+    cleanDuetMidi,
+    enabled,
+    splitHands,
     handSplit: normalizeHandSplitOptions(source.handSplit, handSplitFallback),
     minDurationMs: numericConfigValue(source.minDurationMs, DEFAULT_CLEANUP_OPTIONS.minDurationMs),
     minVelocity: numericConfigValue(source.minVelocity, DEFAULT_CLEANUP_OPTIONS.minVelocity),

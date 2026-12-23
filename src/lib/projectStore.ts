@@ -6,17 +6,29 @@ import type { CleanedResult, DuetArtifacts, MidiNoteEvent, ParsedMidi, ProjectRe
 const DB_NAME = 'piano-bell-local'
 const DB_VERSION = 1
 
+let dbPromise: Promise<IDBDatabase> | null = null
+
 function openDb(): Promise<IDBDatabase> {
-  return new Promise((resolve, reject) => {
+  if (dbPromise) return dbPromise
+  dbPromise = new Promise((resolve, reject) => {
     const req = indexedDB.open(DB_NAME, DB_VERSION)
     req.onupgradeneeded = () => {
       const db = req.result
       if (!db.objectStoreNames.contains('projects')) db.createObjectStore('projects', { keyPath: 'id' })
       if (!db.objectStoreNames.contains('media')) db.createObjectStore('media')
     }
-    req.onsuccess = () => resolve(req.result)
-    req.onerror = () => reject(req.error ?? new Error('无法打开本地项目数据库'))
+    req.onsuccess = () => {
+      const db = req.result
+      db.onversionchange = () => { db.close(); dbPromise = null }
+      db.onclose = () => { dbPromise = null }
+      resolve(db)
+    }
+    req.onerror = () => {
+      dbPromise = null
+      reject(req.error ?? new Error('无法打开本地项目数据库'))
+    }
   })
+  return dbPromise
 }
 
 async function tx<T>(store: string, mode: IDBTransactionMode, run: (s: IDBObjectStore) => IDBRequest<T>): Promise<T> {
@@ -26,7 +38,8 @@ async function tx<T>(store: string, mode: IDBTransactionMode, run: (s: IDBObject
     const request = run(transaction.objectStore(store))
     request.onsuccess = () => resolve(request.result)
     request.onerror = () => reject(request.error ?? new Error('本地存储失败'))
-    transaction.oncomplete = () => db.close()
+    transaction.onerror = () => reject(transaction.error ?? new Error('本地存储事务失败'))
+    transaction.onabort = () => reject(transaction.error ?? new Error('本地存储事务已中止'))
   })
 }
 
@@ -126,10 +139,7 @@ export function buildProjectBundle(input: BundleInput): Uint8Array {
     files['sync.json'] = strToU8(JSON.stringify(input.duet.sync, null, 2))
     files['frames.csv'] = strToU8(framesToCsv(input.duet.frames))
   }
-  if (input.sourceBlob && input.sourceBlob.size <= 300 * 1024 * 1024) {
-    const ext = input.project.sourceName.split('.').pop() || 'bin'
-    files[`source.${ext}`] = new Uint8Array(input.sourceBlob instanceof File ? [] : [])
-  }
+  // Source blobs are read asynchronously in buildProjectBundleWithSource.
   return zipSync(files, { level: 6 })
 }
 

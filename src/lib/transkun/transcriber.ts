@@ -103,7 +103,7 @@ export class TranskunTranscriber {
   }
 
   async transcribe(
-    audio: Float32Array,
+    audio: Float32Array | Float32Array[],
     onProgress?: (p: TranscribeProgress) => void
   ): Promise<TranscribeResult> {
     const events = await this.decodeAllSegments(audio, onProgress)
@@ -115,13 +115,18 @@ export class TranskunTranscriber {
   }
 
   private async decodeAllSegments(
-    audio: Float32Array,
+    audio: Float32Array | Float32Array[],
     onProgress?: (p: TranscribeProgress) => void
   ): Promise<TkNote[]> {
+    const inputs = Array.isArray(audio) && audio.length > 0 ? audio : [audio as Float32Array]
+    const audioLen = inputs[0].length
     const padSamples = this.padSamples
-    const n = padSamples + audio.length + padSamples
-    const x = new Float32Array(n)
-    x.set(audio, padSamples)
+    const n = padSamples + audioLen + padSamples
+    const paddedChannels = inputs.map((ch) => {
+      const buf = new Float32Array(n)
+      buf.set(ch.length === audioLen ? ch : ch.subarray(0, Math.min(ch.length, audioLen)), padSamples)
+      return buf
+    })
 
     const nSym = this.buffers.symbols.length
     const eventsByType = new Map<number, TkNote[]>()
@@ -130,20 +135,37 @@ export class TranskunTranscriber {
     const segmentsTotal = Math.max(1, Math.ceil(n / this.stepSamples))
     let segIdx = 0
 
-    const segment = new Float32Array(this.segSamples)
-    for (let i = 0; i < n; i += this.stepSamples) {
-      const len = Math.min(this.segSamples, n - i)
-      segment.fill(0)
-      segment.set(x.subarray(i, i + len))
-      const beginTime = i / this.fs - this.padSeconds
+    const segmentChannels = paddedChannels.map(() => new Float32Array(this.segSamples))
+    const computeMelAt = (offset: number) => {
+      const len = Math.min(this.segSamples, n - offset)
+      for (let c = 0; c < paddedChannels.length; c++) {
+        segmentChannels[c].fill(0)
+        segmentChannels[c].set(paddedChannels[c].subarray(offset, offset + len))
+      }
+      return this.mel.compute(segmentChannels.length === 1 ? segmentChannels[0] : segmentChannels)
+    }
 
-      onProgress?.({ segmentsDone: segIdx, segmentsTotal, stage: 'mel' })
-      const { features, nFrame } = this.mel.compute(segment)
-      // Yield to the event loop so the UI can repaint between the heavy synchronous steps.
-      await new Promise((r) => setTimeout(r, 0))
+    let nextMel: { features: Float32Array; nFrame: number } | null = null
+    for (let i = 0; i < n; i += this.stepSamples) {
+      const beginTime = i / this.fs - this.padSeconds
+      let curMel: { features: Float32Array; nFrame: number }
+      if (nextMel) {
+        curMel = nextMel
+        nextMel = null
+      } else {
+        onProgress?.({ segmentsDone: segIdx, segmentsTotal, stage: 'mel' })
+        curMel = computeMelAt(i)
+        await new Promise((r) => setTimeout(r, 0))
+      }
 
       onProgress?.({ segmentsDone: segIdx, segmentsTotal, stage: 'onnx' })
-      const { s, ctx, t } = await this.model.run(features, nFrame, this.nMels, this.nWindows)
+      const onnxPromise = this.model.run(curMel.features, curMel.nFrame, this.nMels, this.nWindows)
+      // Overlap CPU mel feature extraction of segment i+1 while GPU runs segment i.
+      const nextOffset = i + this.stepSamples
+      if (nextOffset < n) {
+        nextMel = computeMelAt(nextOffset)
+      }
+      const { s, ctx, t } = await onnxPromise
 
       onProgress?.({ segmentsDone: segIdx, segmentsTotal, stage: 'viterbi' })
       const intervals = semiCrfDecode(s, t, nSym, startPos)

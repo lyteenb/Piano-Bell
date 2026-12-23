@@ -1,6 +1,7 @@
 import { splitHandsTwoWay } from './handSplit.ts'
+import { parseDuetScoreMidiForPlayback } from './midi.ts'
 import { normalizeHandSplitOptions } from './types.ts'
-import type { CleanupOptions, CleanupReport, CleanedResult, MidiNoteEvent, ParsedMidi } from './types.ts'
+import type { CleanupOptions, CleanupReport, CleanedResult, DuetArtifacts, HandSplitStats, MidiNoteEvent, ParsedMidi } from './types.ts'
 
 function cloneNotes(notes: MidiNoteEvent[]): MidiNoteEvent[] {
   return notes.map((n) => ({ ...n }))
@@ -10,9 +11,25 @@ function cloneNotes(notes: MidiNoteEvent[]): MidiNoteEvent[] {
  * Optional performance-MIDI cleanup, inspired by piano-midi-cleanup but tuned conservatively for
  * Transkun. It is never used as DuET input: it only builds the playback / exported performance MIDI.
  */
+function canPlayTwoHands(pitches: number[], maxFingers: number, hardSpan: number): boolean {
+  const n = pitches.length
+  if (n <= 1) return true
+  if (n > maxFingers * 2) return false
+  const sorted = [...pitches].sort((a, b) => a - b)
+  const minSplit = Math.max(0, n - maxFingers)
+  const maxSplit = Math.min(n, maxFingers)
+  for (let k = minSplit; k <= maxSplit; k++) {
+    if (k > 1 && sorted[k - 1] - sorted[0] > hardSpan) continue
+    if (n - k > 1 && sorted[n - 1] - sorted[k] > hardSpan) continue
+    return true
+  }
+  return false
+}
+
 export function cleanPerformanceMidi(
   inputNotes: MidiNoteEvent[],
   options: CleanupOptions,
+  pedal: Array<{ time: number; value: number }> = [],
 ): CleanedResult {
   const report: CleanupReport = {
     inputNotes: inputNotes.length,
@@ -27,7 +44,7 @@ export function cleanPerformanceMidi(
     changed: false,
   }
   if (!options.enabled) {
-    return { notes: cloneNotes(inputNotes), pedal: [], report }
+    return { notes: cloneNotes(inputNotes), pedal: pedal.map((p) => ({ ...p })), report }
   }
 
   const minDur = options.minDurationMs / 1000
@@ -73,7 +90,7 @@ export function cleanPerformanceMidi(
         if (aWins) break
       }
     }
-    notes = notes.filter((_, index) => !removed.has(index))
+    notes = sorted.filter((_, index) => !removed.has(index))
   }
 
   if (options.playableReduction) {
@@ -85,10 +102,9 @@ export function cleanPerformanceMidi(
       else groups.push([note])
     }
     const keep = new Set<string>()
-    const maxTotal = handSplit.maxFingers * 2
     for (const group of groups) {
       let current = [...group]
-      while (current.length > maxTotal || (current.length > 1 && Math.max(...current.map((n) => n.pitch)) - Math.min(...current.map((n) => n.pitch)) > handSplit.hardSpan)) {
+      while (!canPlayTwoHands(current.map((n) => n.pitch), handSplit.maxFingers, handSplit.hardSpan)) {
         const pitches = current.map((n) => n.pitch)
         const lo = Math.min(...pitches), hi = Math.max(...pitches)
         const scores = current.map((n) => {
@@ -133,7 +149,7 @@ export function cleanPerformanceMidi(
   report.changed =
     report.removedTooShort + report.removedTooQuiet + report.removedSoftShort + report.removedOutOfRange +
     report.removedSemitonePairs + report.removedUnplayable + report.trimmedOverlaps > 0
-  return { notes, pedal: [], report }
+  return { notes, pedal: pedal.map((p) => ({ ...p })), report }
 }
 export interface PlaybackMidiResult {
   playback: ParsedMidi | null
@@ -162,12 +178,12 @@ function emptyCleanupReport(inputNotes: number, outputNotes: number): CleanupRep
  */
 export function buildPlaybackMidi(performance: ParsedMidi | null, options: CleanupOptions): PlaybackMidiResult {
   if (!performance) return { playback: null, cleaned: null }
-  const splitHands = options.splitHands !== false
+  const splitHands = options.splitHands === true
   if (!options.enabled && !splitHands) return { playback: performance, cleaned: null }
 
   const handSplitOptions = normalizeHandSplitOptions(options.handSplit)
   const effectiveOptions = { ...options, handSplit: handSplitOptions }
-  const cleanedBase = options.enabled ? cleanPerformanceMidi(performance.notes, effectiveOptions) : null
+  const cleanedBase = options.enabled ? cleanPerformanceMidi(performance.notes, effectiveOptions, performance.pedal) : null
   const baseNotes = cleanedBase?.notes ?? cloneNotes(performance.notes)
   const split = splitHands ? splitHandsTwoWay(performance, baseNotes, handSplitOptions) : null
   const playbackNotes = split?.notes ?? baseNotes
@@ -190,4 +206,68 @@ export function buildPlaybackMidi(performance: ParsedMidi | null, options: Clean
       ...(split ? { handSplit: split.stats } : {}),
     },
   }
+}
+
+function handCounts(notes: MidiNoteEvent[]): HandSplitStats {
+  let left = 0
+  let right = 0
+  for (const n of notes) {
+    if (n.channel === 2 || (n.staff !== undefined && n.staff >= 1)) left++
+    else right++
+  }
+  return { left, right, onsetGroups: 0, wideSpanGroups: 0, fastRunChords: 0 }
+}
+
+export interface ActivePlaybackResolution extends PlaybackMidiResult {
+  source: 'duet' | 'duet-cleaned' | 'performance-cleaned' | 'performance-hands' | 'performance'
+  duetMidi: ParsedMidi | null
+}
+
+/**
+ * Resolve the active MIDI used by Score playback, Waterfall, and option-driven MIDI export:
+ * - useDuetMidi ON + DuET ready + cleanDuetMidi OFF -> raw DuET Beat-Mapped score.midi (staff_0/staff_1)
+ * - useDuetMidi ON + DuET ready + cleanDuetMidi ON  -> cleaned DuET Beat-Mapped score.midi (no hand re-split)
+ * - otherwise -> standalone piano-midi-cleanup / raw performance MIDI
+ */
+export function resolvePlaybackMidi(
+  performance: ParsedMidi | null,
+  duet: DuetArtifacts | null,
+  options: CleanupOptions,
+  skipDuet = false,
+): ActivePlaybackResolution {
+  const canUseDuet = !skipDuet && options.useDuetMidi && !!duet?.scoreMidi && duet.scoreMidi.byteLength > 0
+  if (canUseDuet && duet) {
+    const duetMidi = parseDuetScoreMidiForPlayback(duet.scoreMidi, 'score.midi')
+    if (options.cleanDuetMidi) {
+      const handSplitOptions = normalizeHandSplitOptions(options.handSplit)
+      const cleanedBase = cleanPerformanceMidi(
+        duetMidi.notes,
+        { ...options, enabled: true, splitHands: false, handSplit: handSplitOptions },
+        duetMidi.pedal,
+      )
+      let duration = duetMidi.duration
+      for (const note of cleanedBase.notes) if (note.end > duration) duration = note.end
+      const playback: ParsedMidi = { ...duetMidi, notes: cleanedBase.notes, pedal: cleanedBase.pedal, duration }
+      return {
+        playback,
+        cleaned: { notes: cleanedBase.notes, pedal: cleanedBase.pedal, report: cleanedBase.report, handSplit: handCounts(cleanedBase.notes) },
+        source: 'duet-cleaned',
+        duetMidi,
+      }
+    }
+    return {
+      playback: duetMidi,
+      cleaned: {
+        notes: duetMidi.notes,
+        pedal: duetMidi.pedal,
+        report: emptyCleanupReport(duetMidi.notes.length, duetMidi.notes.length),
+        handSplit: handCounts(duetMidi.notes),
+      },
+      source: 'duet',
+      duetMidi,
+    }
+  }
+  const standalone = buildPlaybackMidi(performance, { ...options, useDuetMidi: false, cleanDuetMidi: false })
+  const source = options.enabled ? 'performance-cleaned' : options.splitHands ? 'performance-hands' : 'performance'
+  return { ...standalone, source, duetMidi: null }
 }

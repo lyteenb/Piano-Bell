@@ -62,6 +62,7 @@ self.onmessage = async (event: MessageEvent) => {
     type: string
     id: string
     pcm?: Float32Array
+    channels?: Float32Array[]
     sourceBase?: string
     fallbackBase?: string
     executionProvider?: 'webgpu' | 'wasm'
@@ -84,7 +85,9 @@ self.onmessage = async (event: MessageEvent) => {
       engine = await loadEngine(data.fallbackBase, data.executionProvider ?? 'webgpu', emit)
     }
     const transcriber = new TranskunTranscriber(engine.buffers, engine.model, engine.heads)
-    const result = await transcriber.transcribe(data.pcm, (p) => {
+    const audioInput: Float32Array | Float32Array[] =
+      Array.isArray(data.channels) && data.channels.length > 1 ? data.channels : data.pcm
+    const result = await transcriber.transcribe(audioInput, (p) => {
       const ratio = p.segmentsTotal > 0 ? p.segmentsDone / p.segmentsTotal : 0
       emit({
         stage: p.stage,

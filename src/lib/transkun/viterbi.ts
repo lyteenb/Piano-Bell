@@ -38,22 +38,35 @@ export function semiCrfDecode(
     q[(t - 1) * nBatch + k] = d > 0 ? d : 0
   }
 
+  const bestRow = new Float32Array(nBatch)
+  const selRow = new Int32Array(nBatch)
   for (let i = 1; i < t; i++) {
     const begin = t - i - 1
+    const nextRowOffset = (t - i) * nBatch
     for (let k = 0; k < nBatch; k++) {
-      let best = q[(t - i) * nBatch + k] // skip (selection 0 -> ptr -1); noiseScore === 0
-      let sel = 0
-      for (let e = t - i; e < t; e++) {
-        const cand = q[e * nBatch + k] + at(e, begin, k)
-        const s = e - (t - i) + 1 // 1..i
-        if (cand > best) {
-          best = cand
-          sel = s
+      bestRow[k] = q[nextRowOffset + k] // skip (selection 0 -> ptr -1); noiseScore === 0
+      selRow[k] = 0
+    }
+    // Cache-friendly loop order: inner loop sweeps k contiguously across score[(e*t+begin)*nBatch+k]
+    for (let e = t - i; e < t; e++) {
+      const qBase = e * nBatch
+      const sBase = (e * t + begin) * nBatch
+      const sVal = e - (t - i) + 1 // 1..i
+      for (let k = 0; k < nBatch; k++) {
+        const cand = q[qBase + k] + score[sBase + k]
+        if (cand > bestRow[k]) {
+          bestRow[k] = cand
+          selRow[k] = sVal
         }
       }
-      ptr[(i - 1) * nBatch + k] = sel - 1
-      const diag = at(begin, begin, k)
-      q[begin * nBatch + k] = best + (diag > 0 ? diag : 0)
+    }
+    const ptrBase = (i - 1) * nBatch
+    const diagBase = (begin * t + begin) * nBatch
+    const qBeginBase = begin * nBatch
+    for (let k = 0; k < nBatch; k++) {
+      ptr[ptrBase + k] = selRow[k] - 1
+      const diag = score[diagBase + k]
+      q[qBeginBase + k] = bestRow[k] + (diag > 0 ? diag : 0)
     }
   }
 

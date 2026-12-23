@@ -253,9 +253,10 @@ export class SampledPiano {
     }
   }
 
-  start(song: Parameters<typeof buildPianoSpans>[0], fromTime = 0, volume = 0.8, quality: PianoQuality = 'fast'): void {
+  start(song: Parameters<typeof buildPianoSpans>[0], fromTime = 0, volume = 0.8, quality: PianoQuality = 'fast', playbackRate = 1): void {
     this.stopAll()
     const { ctx, output } = this.ensureOutput()
+    const safeRate = Number.isFinite(playbackRate) ? Math.max(0.25, Math.min(2, playbackRate)) : 1
     this.volume = volume
     this.quality = quality
     const spans = buildPianoSpans(song)
@@ -280,28 +281,29 @@ export class SampledPiano {
         const rate = 2 ** ((pitch - root) / 12)
         const elapsed = Math.max(0, time - span.start)
         const offset = buffer ? Math.min(Math.max(0, buffer.duration - 0.02), elapsed * rate) : 0
-        const duration = Math.min(MAX_SAMPLE_NOTE_SECONDS, Math.max(MIN_NOTE_SECONDS, span.end - time))
+        const duration = Math.min(MAX_SAMPLE_NOTE_SECONDS, Math.max(MIN_NOTE_SECONDS, (span.end - time) / safeRate))
         this.scheduleSampledVoice(ctx, output, span, ctx.currentTime + 0.02, duration, offset)
       }
     }
     this.nextIndex = firstFuture
-    this.scheduleAhead(time)
+    this.scheduleAhead(time, safeRate)
   }
 
-  scheduleAhead(currentTime: number): void {
+  scheduleAhead(currentTime: number, playbackRate = 1): void {
     const ctx = this.ctx
     const output = this.output
     if (!ctx || !output || ctx.state === 'closed') return
+    const safeRate = Number.isFinite(playbackRate) ? Math.max(0.25, Math.min(2, playbackRate)) : 1
     this.pruneVoices(ctx)
     this.pruneTransients(ctx)
-    const horizon = currentTime + SYNTH_LOOKAHEAD_SECONDS
+    const horizon = currentTime + SYNTH_LOOKAHEAD_SECONDS * safeRate
 
     while (this.pedalNextIndex < this.pedalTransitions.length) {
       const transition = this.pedalTransitions[this.pedalNextIndex]
       if (transition.time > horizon) break
       this.pedalNextIndex += 1
       if (transition.time < currentTime - 0.02) continue
-      const delay = Math.max(0, transition.time - currentTime)
+      const delay = Math.max(0, (transition.time - currentTime) / safeRate)
       const when = ctx.currentTime + Math.max(0.015, delay + 0.01)
       const names = transition.down ? ['down1', 'down2'] : ['up1', 'up2']
       const buffer = pianoSampleBank.getSample(pianoPedalSampleKey(names[this.random() > 0.5 ? 1 : 0]))
@@ -317,9 +319,9 @@ export class SampledPiano {
       if (span.start > horizon) break
       this.nextIndex += 1
       if (span.end <= currentTime) continue
-      const delay = Math.max(0, span.start - currentTime)
+      const delay = Math.max(0, (span.start - currentTime) / safeRate)
       const when = ctx.currentTime + Math.max(0.015, delay + 0.01)
-      const duration = Math.min(MAX_SAMPLE_NOTE_SECONDS, Math.max(MIN_NOTE_SECONDS, span.end - Math.max(span.start, currentTime)))
+      const duration = Math.min(MAX_SAMPLE_NOTE_SECONDS, Math.max(MIN_NOTE_SECONDS, (span.end - Math.max(span.start, currentTime)) / safeRate))
       this.scheduleSampledVoice(ctx, output, span, when, duration)
     }
   }

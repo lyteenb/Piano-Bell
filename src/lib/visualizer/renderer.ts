@@ -127,22 +127,38 @@ export class TrifleRenderer {
   private keyboardCacheFirstPitch = Number.NaN
   private keyboardCacheLastPitch = Number.NaN
 
+  private bgCache: HTMLCanvasElement | null = null
+  private bgCacheKey = ''
+  private bloomTinyCanvas: HTMLCanvasElement | null = null
+
   private songSource: ParsedMidi | null = null
   private sortedNotes: MidiNoteEvent[] = []
+  private noteSeedMap = new WeakMap<MidiNoteEvent, number>()
   private maxNoteDuration = 0
-  private particleSeedCache = new Map<string, Float32Array>()
+  private particleSeedCache = new Map<number, Float32Array>()
   private particleSeedCount = -1
   private frameActive: MidiNoteEvent[] = []
   private frameRecent: MidiNoteEvent[] = []
   private frameUpcoming: MidiNoteEvent[] = []
   private frameVisible: MidiNoteEvent[] = []
+  private reusedCoreBuckets: Array<Map<string, number[]>> | null = null
+  private reusedGlowBuckets: Array<Array<Map<string, number[]>>> | null = null
+  private reusedCurveBuckets: Array<Map<string, number[]>> | null = null
+
+  private clearBuckets(buckets: Array<Map<string, number[]>>): void {
+    for (let i = 0; i < buckets.length; i++) {
+      for (const arr of buckets[i].values()) arr.length = 0
+    }
+  }
 
   private getLayout(settings: VisualSettings): KeyGeometry[] {
-    if (this.layout.length === 0 || this.layoutFirstPitch !== settings.firstPitch || this.layoutLastPitch !== settings.lastPitch) {
-      this.layout = buildKeyboardLayout(settings.firstPitch, settings.lastPitch)
+    const first = Math.max(0, Math.min(126, Math.round(settings.firstPitch)))
+    const last = Math.max(first + 1, Math.min(127, Math.round(settings.lastPitch)))
+    if (this.layout.length === 0 || this.layoutFirstPitch !== first || this.layoutLastPitch !== last) {
+      this.layout = buildKeyboardLayout(first, last)
       this.keyByPitch = new Map(this.layout.map((key) => [key.pitch, key]))
-      this.layoutFirstPitch = settings.firstPitch
-      this.layoutLastPitch = settings.lastPitch
+      this.layoutFirstPitch = first
+      this.layoutLastPitch = last
     }
     return this.layout
   }
@@ -224,8 +240,12 @@ export class TrifleRenderer {
       const duration = note.end - note.start
       if (duration > maxDuration) maxDuration = duration
     }
+    for (let i = 0; i < this.sortedNotes.length; i++) {
+      const n = this.sortedNotes[i]
+      this.noteSeedMap.set(n, n.sourceId ?? (parseInt(n.id.replace(/\D/g, ''), 10) || i))
+    }
     this.maxNoteDuration = Math.max(0, maxDuration)
-    if (this.particleSeedCache.size > 2048) this.particleSeedCache.clear()
+    this.particleSeedCache.clear()
     return this.sortedNotes
   }
 
@@ -234,8 +254,7 @@ export class TrifleRenderer {
       this.particleSeedCache.clear()
       this.particleSeedCount = count
     }
-    const key = String(seed)
-    const cached = this.particleSeedCache.get(key)
+    const cached = this.particleSeedCache.get(seed)
     if (cached) return cached
     const table = new Float32Array(count * 3)
     for (let index = 0, offset = 0; index < count; index += 1, offset += 3) {
@@ -243,7 +262,7 @@ export class TrifleRenderer {
       table[offset + 1] = hash01(seed, index, 2)
       table[offset + 2] = hash01(seed, index, 3)
     }
-    this.particleSeedCache.set(key, table)
+    this.particleSeedCache.set(seed, table)
     if (this.particleSeedCache.size > PARTICLE_CACHE_LIMIT) {
       const oldest = this.particleSeedCache.keys().next().value
       if (oldest !== undefined) this.particleSeedCache.delete(oldest)
@@ -266,33 +285,72 @@ export class TrifleRenderer {
   drawBackground(
     ctx: CanvasRenderingContext2D, width: number, height: number, bg: BackgroundSettings, assets: StageAssets,
   ): void {
+    const needsBgFilter = bg.blur > 0 || Math.abs(bg.brightness - 1) > 1e-3
+    if (bg.type === 'solid' && !needsBgFilter && bg.opacity >= 0.999) {
+      ctx.fillStyle = cssColor(bg.color)
+      ctx.fillRect(0, 0, width, height)
+      return
+    }
+    const canCache = bg.type !== 'video' && typeof document !== 'undefined'
+    const imgSrc = bg.type === 'image' ? (assets.backgroundImage?.currentSrc || assets.backgroundImage?.src || '') : ''
+    const imgReady = bg.type === 'image' && !!assets.backgroundImage && assets.backgroundImage.naturalWidth > 0
+    if (canCache) {
+      const cacheKey = `${width}x${height}|${bg.type}|${bg.gradient}|${bg.color}|${bg.endColor}|${bg.opacity}|${bg.brightness}|${bg.blur}|${bg.fit}|${imgSrc}|${imgReady ? 1 : 0}`
+      if (!this.bgCache || this.bgCacheKey !== cacheKey) {
+        const canvas = this.bgCache ?? document.createElement('canvas')
+        canvas.width = Math.max(1, Math.round(width))
+        canvas.height = Math.max(1, Math.round(height))
+        const bctx = canvas.getContext('2d')
+        if (bctx) {
+          bctx.clearRect(0, 0, canvas.width, canvas.height)
+          bctx.save()
+          bctx.globalAlpha = Math.max(0, Math.min(1, bg.opacity))
+          const needsFilter = bg.blur > 0 || Math.abs(bg.brightness - 1) > 1e-3
+          if (needsFilter) bctx.filter = bg.blur > 0 ? `blur(${Math.max(0, bg.blur) * (height / 1080)}px) brightness(${bg.brightness})` : `brightness(${bg.brightness})`
+          if (bg.type === 'solid') {
+            bctx.fillStyle = cssColor(bg.color)
+            bctx.fillRect(0, 0, canvas.width, canvas.height)
+          } else if (bg.type === 'gradient') {
+            const g = bg.gradient === 'horizontal' ? bctx.createLinearGradient(0, 0, canvas.width, 0) : bctx.createLinearGradient(0, 0, 0, canvas.height)
+            g.addColorStop(0, cssColor(bg.color))
+            g.addColorStop(1, cssColor(bg.endColor))
+            bctx.fillStyle = g
+            bctx.fillRect(0, 0, canvas.width, canvas.height)
+          } else {
+            bctx.fillStyle = cssColor(bg.color)
+            bctx.fillRect(0, 0, canvas.width, canvas.height)
+            if (imgReady && assets.backgroundImage) {
+              const sw = assets.backgroundImage.naturalWidth
+              const sh = assets.backgroundImage.naturalHeight
+              const scale = bg.fit === 'cover' ? Math.max(canvas.width / sw, canvas.height / sh) : Math.min(canvas.width / sw, canvas.height / sh)
+              const dw = sw * scale
+              const dh = sh * scale
+              bctx.drawImage(assets.backgroundImage, (canvas.width - dw) / 2, (canvas.height - dh) / 2, dw, dh)
+            }
+          }
+          bctx.restore()
+        }
+        this.bgCache = canvas
+        this.bgCacheKey = cacheKey
+      }
+      if (this.bgCache) {
+        if (bg.opacity < 0.999) ctx.clearRect(0, 0, width, height)
+        ctx.drawImage(this.bgCache, 0, 0, width, height)
+        return
+      }
+    }
     ctx.save()
     ctx.globalAlpha = Math.max(0, Math.min(1, bg.opacity))
     const needsFilter = bg.blur > 0 || Math.abs(bg.brightness - 1) > 1e-3
     if (needsFilter) ctx.filter = bg.blur > 0 ? `blur(${Math.max(0, bg.blur) * (height / 1080)}px) brightness(${bg.brightness})` : `brightness(${bg.brightness})`
-    if (bg.type === 'solid') {
-      ctx.fillStyle = cssColor(bg.color)
-      ctx.fillRect(0, 0, width, height)
-    } else if (bg.type === 'gradient') {
-      const g = bg.gradient === 'horizontal' ? ctx.createLinearGradient(0, 0, width, 0) : ctx.createLinearGradient(0, 0, 0, height)
-      g.addColorStop(0, cssColor(bg.color))
-      g.addColorStop(1, cssColor(bg.endColor))
-      ctx.fillStyle = g
-      ctx.fillRect(0, 0, width, height)
-    } else {
-      ctx.fillStyle = cssColor(bg.color)
-      ctx.fillRect(0, 0, width, height)
-      const source = bg.type === 'image' ? assets.backgroundImage : assets.backgroundVideo
-      if (source && (bg.type === 'image' || (source as HTMLVideoElement).readyState >= 2)) {
-        const sw = bg.type === 'image' ? (source as HTMLImageElement).naturalWidth : (source as HTMLVideoElement).videoWidth
-        const sh = bg.type === 'image' ? (source as HTMLImageElement).naturalHeight : (source as HTMLVideoElement).videoHeight
-        if (sw > 0 && sh > 0) {
-          const scale = bg.fit === 'cover' ? Math.max(width / sw, height / sh) : Math.min(width / sw, height / sh)
-          const dw = sw * scale
-          const dh = sh * scale
-          ctx.drawImage(source as CanvasImageSource, (width - dw) / 2, (height - dh) / 2, dw, dh)
-        }
-      }
+    ctx.fillStyle = cssColor(bg.color)
+    ctx.fillRect(0, 0, width, height)
+    const video = assets.backgroundVideo
+    if (video && video.readyState >= 2 && video.videoWidth > 0 && video.videoHeight > 0) {
+      const scale = bg.fit === 'cover' ? Math.max(width / video.videoWidth, height / video.videoHeight) : Math.min(width / video.videoWidth, height / video.videoHeight)
+      const dw = video.videoWidth * scale
+      const dh = video.videoHeight * scale
+      ctx.drawImage(video, (width - dw) / 2, (height - dh) / 2, dw, dh)
     }
     ctx.restore()
   }
@@ -382,31 +440,85 @@ export class TrifleRenderer {
     }
     if (!groups.size) return
 
-    const glowBlur = settings.glow.enabled && settings.glow.intensity > 0
-      ? (settings.glow.intensity * 26 + (settings.note.emissionEnabled ? settings.note.emission * 4 : 0)) * scale
+    const glowStrength = settings.glow.enabled && settings.glow.intensity > 0
+      ? Math.min(1, settings.glow.intensity * 0.42 + (settings.note.emissionEnabled ? settings.note.emission * 0.08 : 0))
       : 0
+    const glowSpread = settings.glow.enabled && settings.glow.intensity > 0
+      ? (settings.glow.intensity * 10 + (settings.note.emissionEnabled ? settings.note.emission * 2.2 : 0)) * scale
+      : 0
+
+    // Fast single-pass 1/8-res bilinear bloom with tight bounding-box blit (no per-note shadowBlur)
+    if (glowStrength > 0.01 && typeof document !== 'undefined') {
+      const bloomScale = 0.125
+      const invScale = 1 / bloomScale
+      const stageW = Math.max(64, Math.ceil(ctx.canvas.width / Math.max(1, Math.abs(ctx.getTransform().a))))
+      const stageH = Math.max(64, Math.ceil(kb.y))
+      const tw = Math.max(16, Math.ceil(stageW * bloomScale))
+      const th = Math.max(12, Math.ceil(stageH * bloomScale))
+      const tCanvas = this.bloomTinyCanvas ?? document.createElement('canvas')
+      if (tCanvas.width !== tw || tCanvas.height !== th) { tCanvas.width = tw; tCanvas.height = th }
+      this.bloomTinyCanvas = tCanvas
+      const tctx = tCanvas.getContext('2d')
+      if (tctx) {
+        const pad = Math.max(3, glowSpread * 0.65)
+        let minX = stageW, minY = stageH, maxX = 0, maxY = 0
+        for (const group of groups.values()) {
+          const r = group.rects
+          for (let index = 0; index < r.length; index += 5) {
+            const x0 = r[index] - pad
+            const y0 = r[index + 1] - pad
+            const x1 = r[index] + r[index + 2] + pad
+            const y1 = r[index + 1] + r[index + 3] + pad
+            if (x0 < minX) minX = x0
+            if (y0 < minY) minY = y0
+            if (x1 > maxX) maxX = x1
+            if (y1 > maxY) maxY = y1
+          }
+        }
+        const sx = Math.max(0, Math.floor(minX * bloomScale) - 2)
+        const sy = Math.max(0, Math.floor(minY * bloomScale) - 2)
+        const sx2 = Math.min(tw, Math.ceil(maxX * bloomScale) + 2)
+        const sy2 = Math.min(th, Math.ceil(maxY * bloomScale) + 2)
+        const sw = sx2 - sx
+        const sh = sy2 - sy
+        if (sw > 0 && sh > 0) {
+          tctx.clearRect(sx, sy, sw, sh)
+          tctx.save()
+          tctx.scale(bloomScale, bloomScale)
+          for (const group of groups.values()) {
+            tctx.fillStyle = rgbCss(group.color)
+            tctx.globalAlpha = group.active ? 0.92 : 0.68
+            tctx.beginPath()
+            const r = group.rects
+            for (let index = 0; index < r.length; index += 5) {
+              tctx.rect(r[index] - pad, r[index + 1] - pad, r[index + 2] + pad * 2, r[index + 3] + pad * 2)
+            }
+            tctx.fill()
+          }
+          tctx.restore()
+          ctx.save()
+          ctx.globalCompositeOperation = 'screen'
+          ctx.globalAlpha = Math.min(0.85, glowStrength * settings.note.opacity)
+          ctx.imageSmoothingEnabled = true
+          ctx.drawImage(tCanvas, sx, sy, sw, sh, sx * invScale, sy * invScale, sw * invScale, sh * invScale)
+          ctx.restore()
+        }
+      }
+    }
+
     ctx.save()
     ctx.globalCompositeOperation = settings.glow.enabled ? 'screen' : 'source-over'
-    ctx.shadowBlur = 0
     for (const group of groups.values()) {
       ctx.beginPath()
       for (let index = 0; index < group.rects.length; index += 5) {
         ctx.roundRect(group.rects[index], group.rects[index + 1], group.rects[index + 2], group.rects[index + 3], group.rects[index + 4])
       }
-      const fill = rgbCss(group.color)
-      ctx.fillStyle = fill
+      ctx.fillStyle = rgbCss(group.color)
       ctx.globalAlpha = Math.max(0, Math.min(1, settings.note.opacity * (group.active ? 1 : 0.94)))
-      if (glowBlur > 0) {
-        ctx.shadowColor = fill
-        ctx.shadowBlur = glowBlur
-      } else {
-        ctx.shadowBlur = 0
-      }
       ctx.fill()
       if (group.brightness > 1.01) {
         ctx.globalAlpha = Math.min(0.5, (group.brightness - 1) * 0.5)
         ctx.fillStyle = '#ffffff'
-        ctx.shadowBlur = 0
         ctx.fill()
       }
     }
@@ -485,9 +597,26 @@ export class TrifleRenderer {
     const selected = recent.slice(-maxNotes)
     if (!selected.length) return
 
-    const core = this.createParticleBuckets()
-    const glow = p.glow > 0 ? [this.createParticleBuckets(), this.createParticleBuckets(), this.createParticleBuckets()] : null
-    const curves = p.curves ? this.createParticleBuckets() : null
+    if (!this.reusedCoreBuckets) this.reusedCoreBuckets = this.createParticleBuckets()
+    else this.clearBuckets(this.reusedCoreBuckets)
+    const core = this.reusedCoreBuckets
+    let glow: Array<Array<Map<string, number[]>>> | null = null
+    if (p.glow > 0) {
+      if (!this.reusedGlowBuckets) {
+        this.reusedGlowBuckets = [this.createParticleBuckets(), this.createParticleBuckets(), this.createParticleBuckets()]
+      } else {
+        this.clearBuckets(this.reusedGlowBuckets[0])
+        this.clearBuckets(this.reusedGlowBuckets[1])
+        this.clearBuckets(this.reusedGlowBuckets[2])
+      }
+      glow = this.reusedGlowBuckets
+    }
+    let curves: Array<Map<string, number[]>> | null = null
+    if (p.curves) {
+      if (!this.reusedCurveBuckets) this.reusedCurveBuckets = this.createParticleBuckets()
+      else this.clearBuckets(this.reusedCurveBuckets)
+      curves = this.reusedCurveBuckets
+    }
     const blurRadius = p.glow * p.glowRadius * 4 * scale
     const curveLength = p.curveLength * 20 * scale
 
@@ -498,7 +627,7 @@ export class TrifleRenderer {
       const age = Math.max(0, Math.min(p.lifetime, time - note.start))
       const baseX = kb.x + (key.left + key.width * 0.5) * kb.w
       const color = this.noteCss(note, settings)
-      const seed = note.sourceId ?? (parseInt(note.id.replace(/\D/g, ''), 10) || noteIndex)
+      const seed = this.noteSeedMap.get(note) ?? note.sourceId ?? noteIndex
       const seeds = this.getParticleSeeds(seed, countPerNote)
       for (let index = 0, offset = 0; index < countPerNote; index += 1, offset += 3) {
         const r1 = seeds[offset], r2 = seeds[offset + 1], r3 = seeds[offset + 2]
@@ -584,19 +713,22 @@ export class TrifleRenderer {
       ctx.fillRect(x0, haloTop, x1 - x0, haloHeight)
     }
     const core = line.tintWithNotes && noteColor ? noteColor : cssColor(line.lineColor, 1)
-    ctx.globalAlpha = Math.min(1, line.lineEmission + boost * 0.45)
     ctx.strokeStyle = core
-    ctx.lineWidth = Math.max(0.5, line.lineCoreWidth * scale)
-    ctx.shadowColor = core
-    ctx.shadowBlur = (6 + line.lineContactBoost * 10 + boost * 8) * scale
+    ctx.lineCap = 'round'
     ctx.beginPath()
-    const segments = 80
+    const segments = 48
     for (let i = 0; i <= segments; i++) {
       const x = x0 + ((x1 - x0) * i) / segments
       const y = contactY + Math.sin((i / segments) * Math.PI * 6 + activeCount * 0.7) * line.lineWave * scale * (0.35 + boost * 0.6)
       if (i === 0) ctx.moveTo(x, y)
       else ctx.lineTo(x, y)
     }
+    // Soft outer glow stroke (replaces expensive shadowBlur)
+    ctx.globalAlpha = Math.min(0.45, (line.lineEmission + boost * 0.4) * 0.32)
+    ctx.lineWidth = Math.max(2, (line.lineCoreWidth + 6 + line.lineContactBoost * 5 + boost * 4) * scale)
+    ctx.stroke()
+    ctx.globalAlpha = Math.min(1, line.lineEmission + boost * 0.45)
+    ctx.lineWidth = Math.max(0.5, line.lineCoreWidth * scale)
     ctx.stroke()
     ctx.restore()
   }
@@ -660,6 +792,13 @@ export class TrifleRenderer {
           const rightInset = onRightEdge ? 0 : Math.max(1, 1.4 * scale)
           layer.fillStyle = 'rgba(255,255,255,0.24)'
           layer.fillRect(x + inset, Math.max(1, 1.2 * scale), Math.max(0, kw - inset - rightInset), Math.max(0.8, scale))
+          if (key.pitch % 12 === 0) {
+            layer.fillStyle = 'rgba(30,42,52,0.62)'
+            layer.font = `${Math.max(9, 11 * scale)}px "IBM Plex Mono", monospace`
+            layer.textAlign = 'center'
+            layer.textBaseline = 'bottom'
+            layer.fillText(pitchName(key.pitch), x + kw / 2, kb.h - 7 * scale)
+          }
         }
       }
       return canvas
@@ -736,34 +875,29 @@ export class TrifleRenderer {
       const x = this.keyX(key, kb)
       const kw = Math.max(1, key.width * kb.w)
       const kh = key.black ? kb.h * 0.62 : kb.h
-      ctx.save()
+      const r = key.black ? Math.min(3 * scale, kw * 0.18) : Math.min(2 * scale, kw * 0.1)
+      const halo = (lights.keyboardEmission * 1.4 + lightStrength * 4.5) * scale
+      if (halo > 0.8 && lightNote) {
+        ctx.fillStyle = rgbaCss(this.noteRgb(lightNote, settings), Math.min(0.28, lightStrength * 0.18))
+        ctx.beginPath()
+        ctx.roundRect(x - halo * 0.45, kb.y - halo * 0.3, kw + halo * 0.9, kh + halo * 0.5, r + halo * 0.25)
+        ctx.fill()
+      }
       ctx.fillStyle = fill
       ctx.strokeStyle = key.black ? 'rgba(0,0,0,0.65)' : 'rgba(20,30,40,0.45)'
       ctx.lineWidth = Math.max(0.7, 1.1 * scale)
-      ctx.shadowColor = shadowColor
-      ctx.shadowBlur = (lights.keyboardEmission * 3 + lightStrength * 16) * scale
       ctx.beginPath()
-      ctx.roundRect(x, kb.y, kw, kh, key.black ? Math.min(3 * scale, kw * 0.18) : Math.min(2 * scale, kw * 0.1))
+      ctx.roundRect(x, kb.y, kw, kh, r)
       ctx.fill()
-      ctx.shadowBlur = 0
       ctx.stroke()
-      ctx.restore()
+      void shadowColor
     }
 
     for (const key of litKeys) if (!key.black) drawLitKey(key)
     if (this.blackKeyCache) ctx.drawImage(this.blackKeyCache, kb.x, kb.y, kb.w, kb.h)
     for (const key of litKeys) if (key.black) drawLitKey(key)
 
-    // C labels, matching Trifle's KeyboardLayout.PitchName labels.
-    ctx.fillStyle = 'rgba(30,42,52,0.62)'
-    ctx.font = `${Math.max(9, 11 * scale)}px "IBM Plex Mono", monospace`
-    ctx.textAlign = 'center'
-    ctx.textBaseline = 'bottom'
-    for (const key of keys) {
-      if (key.black || key.pitch % 12 !== 0) continue
-      const x = this.keyX(key, kb) + key.width * kb.w / 2
-      ctx.fillText(pitchName(key.pitch), x, kb.y + kb.h - 7 * scale)
-    }
+    // C labels are baked into whiteKeyCache for zero per-frame fillText cost.
     ctx.restore()
   }
 }

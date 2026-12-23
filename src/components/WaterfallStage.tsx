@@ -5,8 +5,8 @@ import {
 } from '@mantine/core'
 import { notifications } from '@mantine/notifications'
 import {
-  IconPlayerPause, IconPlayerPlay, IconPlayerStop, IconRotateClockwise, IconMaximize,
-  IconEyeOff, IconEye, IconDownload, IconPhoto, IconVideo, IconDeviceFloppy, IconAdjustmentsHorizontal, IconX, IconChevronUp,
+  IconPlayerPause, IconPlayerPlay, IconPlayerStop, IconRotateClockwise, IconMaximize, IconMinimize,
+  IconEyeOff, IconEye, IconDownload, IconPhoto, IconVideo, IconDeviceFloppy, IconAdjustmentsHorizontal, IconX, IconChevronUp, IconPin, IconPinFilled,
 } from '@tabler/icons-react'
 import type { AudioSourceMode, ParsedMidi, PianoQuality, SyncMap } from '../lib/types'
 import { canUseOriginalAudio, normalizeAudioSource } from '../lib/store'
@@ -39,6 +39,9 @@ interface WaterfallStageProps {
   settings: VisualSettings
   onSettingsChange: (settings: VisualSettings) => void
   onSaveMidi?: () => void
+  midiExportLabel?: string
+  uiHidden?: boolean
+  onUiHiddenChange?: (hidden: boolean) => void
 }
 
 function SliderSetting({ label, value, min, max, step = 0.01, onChange, unit }: {
@@ -67,7 +70,7 @@ type InspectorSection = 'notes' | 'keyboard' | 'contact' | 'glow' | 'background'
 
 export function WaterfallStage({
   song, sourceUrl, sourceKind, audioSource, onAudioSourceChange, pianoQuality, onPianoQualityChange, sourceFile, sourceName, title, clipStart = 0, clipEnd = null, musicxml, sync,
-  settings, onSettingsChange, onSaveMidi,
+  settings, onSettingsChange, onSaveMidi, midiExportLabel = '导出当前 MIDI', uiHidden: uiHiddenProp, onUiHiddenChange,
 }: WaterfallStageProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const stageRef = useRef<HTMLDivElement>(null)
@@ -97,9 +100,24 @@ export function WaterfallStage({
   pianoQualityRef.current = pianoQuality
   const appliedAudioSourceRef = useRef<AudioSourceMode>(audioSource)
   const [playing, setPlaying] = useState(false)
-  const [time, setTime] = useState(0)
-  const [hiddenUi, setHiddenUi] = useState(false)
+  const [localHiddenUi, setLocalHiddenUi] = useState(false)
+  const hiddenUi = uiHiddenProp !== undefined ? uiHiddenProp : localHiddenUi
+  const setHiddenUi = (next: boolean) => {
+    if (onUiHiddenChange) onUiHiddenChange(next)
+    else setLocalHiddenUi(next)
+  }
+  const [isFullscreen, setIsFullscreen] = useState(false)
+  const [dockPinned, setDockPinned] = useState(false)
+  const [scrubbing, setScrubbing] = useState(false)
   const [inspectorOpen, setInspectorOpen] = useState(false)
+  const bgImageUrlRef = useRef('')
+  const bgVideoUrlRef = useRef('')
+  const loopActiveRef = useRef(false)
+  const renderOnceRef = useRef<() => void>(() => undefined)
+  const startLoopRef = useRef<() => void>(() => undefined)
+  const stopLoopRef = useRef<() => void>(() => undefined)
+  const songDurationRef = useRef(song.duration)
+  songDurationRef.current = song.duration
   const [exporting, setExporting] = useState(false)
   const [exportProgress, setExportProgress] = useState(0)
   const [exportMessage, setExportMessage] = useState('')
@@ -137,8 +155,11 @@ export function WaterfallStage({
     engine.setMedia(mediaRef.current, sourceUrl, settingsRef.current.audio.offsetSeconds, useOriginal, clipStart, clipEnd)
     webMidiRef.current.setSong(song)
     appliedAudioSourceRef.current = audioSourceRef.current
+    stopLoopRef.current()
     setPlayingState(false)
-    setTime(0)
+    syncTimeDom(0)
+    dirtyCanvasRef.current = true
+    renderOnceRef.current()
     setExportSettings((e) => ({ ...e, startSeconds: 0, endSeconds: Math.min(song.duration, 30) }))
   }, [song, sourceUrl, sourceKind, clipStart, clipEnd])
 
@@ -155,9 +176,11 @@ export function WaterfallStage({
     const useOriginal = normalizeAudioSource(audioSource, sourceKind, sourceUrl) === 'original'
     engine.setMedia(mediaRef.current, sourceUrl, settingsRef.current.audio.offsetSeconds, useOriginal, clipStart, clipEnd)
     engine.seek(position)
-    if (wasPlaying) engine.play()
+    if (wasPlaying) { engine.play(); startLoopRef.current() }
     setPlayingState(wasPlaying)
-    setTime(position)
+    syncTimeDom(position)
+    dirtyCanvasRef.current = true
+    renderOnceRef.current()
     webMidiRef.current.reset(song, position)
   }, [audioSource, sourceKind, sourceUrl, song, clipStart, clipEnd])
 
@@ -168,16 +191,67 @@ export function WaterfallStage({
     img.src = bgImageUrl
   }, [bgImageUrl])
 
-  useEffect(() => {
-    dirtyCanvasRef.current = true
-  }, [settings, song, bgImageUrl, bgVideoUrl, sourceKind, sourceUrl])
+  const syncTimeDom = (t: number) => {
+    const dur = songDurationRef.current
+    const clamped = Math.max(0, Math.min(dur || 0, t))
+    if (timeLabelRef.current) timeLabelRef.current.textContent = formatTime(clamped)
+    const range = timeRangeRef.current
+    if (range) {
+      range.max = String(Math.max(0.01, dur || 0))
+      range.value = String(clamped)
+      range.setAttribute('aria-valuetext', formatTime(clamped))
+      const progress = dur > 0 ? Math.max(0, Math.min(100, (clamped / dur) * 100)) : 0
+      range.style.setProperty('--range-progress', `${progress.toFixed(2)}%`)
+    }
+  }
 
   useEffect(() => {
-    if (!inspectorOpen) return
-    const onKeyDown = (event: KeyboardEvent) => { if (event.key === 'Escape') setInspectorOpen(false) }
+    dirtyCanvasRef.current = true
+    renderOnceRef.current()
+  }, [settings, song, bgImageUrl, bgVideoUrl, sourceKind, sourceUrl])
+
+  useEffect(() => () => {
+    if (bgImageUrlRef.current) URL.revokeObjectURL(bgImageUrlRef.current)
+    if (bgVideoUrlRef.current) URL.revokeObjectURL(bgVideoUrlRef.current)
+  }, [])
+
+  useEffect(() => {
+    const onFs = () => setIsFullscreen(!!document.fullscreenElement)
+    document.addEventListener('fullscreenchange', onFs)
+    return () => document.removeEventListener('fullscreenchange', onFs)
+  }, [])
+
+  const toggleFullscreen = async () => {
+    try {
+      if (document.fullscreenElement) {
+        await document.exitFullscreen()
+      } else {
+        const target = (stageRef.current?.closest('.piano-app') as HTMLElement | null) ?? stageRef.current
+        await target?.requestFullscreen?.()
+      }
+    } catch { /* user rejected */ }
+  }
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      const target = event.target as HTMLElement | null
+      const inInput = !!target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT' || target.isContentEditable)
+      if (event.key === 'Escape') {
+        if (inspectorOpen) { setInspectorOpen(false); return }
+        if (hiddenUi) { setHiddenUi(false); return }
+        return
+      }
+      if (inInput) return
+      if (event.code === 'Space') { event.preventDefault(); togglePlay() }
+      else if (event.key === 'ArrowLeft') { event.preventDefault(); seek((engineRef.current?.getTime() ?? 0) - 5) }
+      else if (event.key === 'ArrowRight') { event.preventDefault(); seek((engineRef.current?.getTime() ?? 0) + 5) }
+      else if (event.key === 'Home') { event.preventDefault(); seek(0) }
+      else if (event.key === 'h' || event.key === 'H') { event.preventDefault(); setInspectorOpen(false); setHiddenUi(!hiddenUi) }
+      else if (event.key === 'f' || event.key === 'F') { event.preventDefault(); void toggleFullscreen() }
+    }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [inspectorOpen])
+  }, [inspectorOpen, hiddenUi, song])
 
   useEffect(() => {
     const canvas = canvasRef.current
@@ -201,6 +275,7 @@ export function WaterfallStage({
       ctxRef.current = canvas.getContext('2d')
       stageSizeRef.current = { width: rect.width, height: rect.height, dpr }
       dirtyCanvasRef.current = true
+      renderOnceRef.current()
       scoreRef.current?.resize()
     }
     resize()
@@ -210,104 +285,129 @@ export function WaterfallStage({
   }, [])
 
   useEffect(() => {
-    const loop = (now: number) => {
+    const renderFrame = (now: number, forceCanvas = false) => {
       const engine = engineRef.current
-      if (engine) {
-        const t = engine.tick()
-        const playingNow = engine.isPlaying()
-        if (playingRef.current && !playingNow) {
-          setPlayingState(false)
-          setTime(t)
-          dirtyCanvasRef.current = true
-          lastScoreSyncRef.current = 0
+      if (!engine) return false
+      const t = engine.tick()
+      const playingNow = engine.isPlaying()
+      if (playingRef.current && !playingNow) {
+        setPlayingState(false)
+        dirtyCanvasRef.current = true
+        lastScoreSyncRef.current = 0
+        syncTimeDom(t)
+      }
+      const { width: w, height: h, dpr } = stageSizeRef.current
+      const ctx = ctxRef.current
+      const s = settingsRef.current
+      if (ctx && w > 0 && h > 0 && (forceCanvas || playingNow || dirtyCanvasRef.current)) {
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
+        const assets: StageAssets = {
+          backgroundImage: bgImageRef.current?.src ? bgImageRef.current : null,
+          backgroundVideo: bgVideoRef.current?.src ? bgVideoRef.current : (sourceKind === 'video' ? mediaRef.current as HTMLVideoElement : null),
         }
-        const { width: w, height: h, dpr } = stageSizeRef.current
-        const ctx = ctxRef.current
-        const s = settingsRef.current
-        if (ctx && w > 0 && h > 0 && (playingNow || dirtyCanvasRef.current)) {
-          ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
-          const assets: StageAssets = {
-            backgroundImage: bgImageRef.current?.src ? bgImageRef.current : null,
-            backgroundVideo: bgVideoRef.current?.src ? bgVideoRef.current : (sourceKind === 'video' ? mediaRef.current as HTMLVideoElement : null),
-          }
-          rendererRef.current.drawWaterfall(ctx, w, h, song, t, s, assets, { live: true })
-          dirtyCanvasRef.current = false
+        rendererRef.current.drawWaterfall(ctx, w, h, song, t, s, assets, { live: true })
+        dirtyCanvasRef.current = false
+      }
+      if (forceCanvas || playingNow || now - lastScoreSyncRef.current >= 16) {
+        scoreRef.current?.setTime(t)
+        lastScoreSyncRef.current = now
+      }
+      webMidiRef.current.tick(song, t, playingNow)
+      const bgVideo = bgVideoRef.current
+      if (bgVideo && bgVideo.src) {
+        if (forceCanvas || now - lastBgVideoSyncRef.current >= 50) {
+          lastBgVideoSyncRef.current = now
+          const target = Math.max(0, t + s.background.video.offsetSeconds)
+          if (s.background.video.loop && bgVideo.duration > 0) bgVideo.currentTime = target % bgVideo.duration
+          else if (Math.abs(bgVideo.currentTime - target) > 0.12) bgVideo.currentTime = Math.min(target, bgVideo.duration || target)
         }
-        if (now - lastScoreSyncRef.current >= 33) {
-          scoreRef.current?.setTime(t)
-          lastScoreSyncRef.current = now
-        }
-        webMidiRef.current.tick(song, t, playingNow)
-        const bgVideo = bgVideoRef.current
-        if (bgVideo && bgVideo.src) {
-          if (now - lastBgVideoSyncRef.current >= 50) {
-            lastBgVideoSyncRef.current = now
-            const target = Math.max(0, t + s.background.video.offsetSeconds)
-            if (s.background.video.loop && bgVideo.duration > 0) bgVideo.currentTime = target % bgVideo.duration
-            else if (Math.abs(bgVideo.currentTime - target) > 0.12) bgVideo.currentTime = Math.min(target, bgVideo.duration || target)
-          }
-          if (playingNow) {
-            if (bgVideo.paused) void bgVideo.play().catch(() => undefined)
-          } else if (!bgVideo.paused) {
-            bgVideo.pause()
-          }
-        }
-        if (now - lastClockSyncRef.current >= 50) {
-          lastClockSyncRef.current = now
-          if (timeLabelRef.current) timeLabelRef.current.textContent = formatTime(t)
-          const range = timeRangeRef.current
-          if (range) {
-            const value = String(Math.min(song.duration, t))
-            if (range.value !== value) range.value = value
-            range.setAttribute('aria-valuetext', formatTime(t))
-            const progress = song.duration > 0 ? Math.max(0, Math.min(100, (t / song.duration) * 100)) : 0
-            range.style.setProperty('--range-progress', `${progress.toFixed(2)}%`)
-          }
+        if (playingNow) {
+          if (bgVideo.paused) void bgVideo.play().catch(() => undefined)
+        } else if (!bgVideo.paused) {
+          bgVideo.pause()
         }
       }
-      rafRef.current = requestAnimationFrame(loop)
+      if (forceCanvas || now - lastClockSyncRef.current >= 50) {
+        lastClockSyncRef.current = now
+        syncTimeDom(t)
+      }
+      return playingNow
     }
-    rafRef.current = requestAnimationFrame(loop)
-    return () => cancelAnimationFrame(rafRef.current)
+
+    const stopLoop = () => {
+      loopActiveRef.current = false
+      if (rafRef.current) { cancelAnimationFrame(rafRef.current); rafRef.current = 0 }
+    }
+
+    const tick = (now: number) => {
+      rafRef.current = 0
+      const keepGoing = renderFrame(now, false)
+      if (keepGoing && loopActiveRef.current) {
+        rafRef.current = requestAnimationFrame(tick)
+      } else {
+        loopActiveRef.current = false
+      }
+    }
+
+    const startLoop = () => {
+      loopActiveRef.current = true
+      if (!rafRef.current) rafRef.current = requestAnimationFrame(tick)
+    }
+
+    renderOnceRef.current = () => { renderFrame(performance.now(), true) }
+    startLoopRef.current = startLoop
+    stopLoopRef.current = stopLoop
+
+    // Render initial static frame cleanly; stay idle when paused
+    renderFrame(performance.now(), true)
+    if (engineRef.current?.isPlaying()) startLoop()
+
+    return () => { stopLoop() }
   }, [song, sourceKind])
+
   const togglePlay = () => {
     const engine = engineRef.current
     if (!engine) return
     if (engine.isPlaying()) {
       engine.pause()
+      stopLoopRef.current()
       const position = engine.getTime()
       setPlayingState(false)
-      setTime(position)
       dirtyCanvasRef.current = true
       lastScoreSyncRef.current = 0
       lastClockSyncRef.current = 0
+      syncTimeDom(position)
+      renderOnceRef.current()
       webMidiRef.current.reset(song, position)
     } else {
       dirtyCanvasRef.current = true
       engine.play()
       setPlayingState(true)
+      startLoopRef.current()
     }
   }
   const stop = () => {
+    stopLoopRef.current()
     engineRef.current?.stop()
     setPlayingState(false)
-    setTime(0)
     dirtyCanvasRef.current = true
     lastScoreSyncRef.current = 0
     lastClockSyncRef.current = 0
-    timeRangeRef.current?.style.setProperty('--range-progress', '0%')
+    syncTimeDom(0)
+    scoreRef.current?.setTime(0)
+    renderOnceRef.current()
     webMidiRef.current.reset(song, 0)
   }
   const seek = (value: number) => {
-    engineRef.current?.seek(value)
-    setTime(value)
+    const clamped = Math.max(0, Math.min(song.duration, value))
+    engineRef.current?.seek(clamped)
     dirtyCanvasRef.current = true
     lastScoreSyncRef.current = 0
     lastClockSyncRef.current = 0
-    const progress = song.duration > 0 ? Math.max(0, Math.min(100, (value / song.duration) * 100)) : 0
-    timeRangeRef.current?.style.setProperty('--range-progress', `${progress.toFixed(2)}%`)
-    scoreRef.current?.setTime(value)
-    webMidiRef.current.reset(song, value)
+    syncTimeDom(clamped)
+    scoreRef.current?.setTime(clamped)
+    renderOnceRef.current()
+    webMidiRef.current.reset(song, clamped)
   }
 
   const toggleMidi = async () => {
@@ -323,15 +423,17 @@ export function WaterfallStage({
 
   const chooseBackgroundImage = (file?: File) => {
     if (!file) return
-    if (bgImageUrl) URL.revokeObjectURL(bgImageUrl)
+    if (bgImageUrlRef.current) URL.revokeObjectURL(bgImageUrlRef.current)
     const url = URL.createObjectURL(file)
+    bgImageUrlRef.current = url
     setBgImageUrl(url)
     update((d) => { d.background.type = 'image'; d.background.imageName = file.name })
   }
   const chooseBackgroundVideo = (file?: File) => {
     if (!file) return
-    if (bgVideoUrl) URL.revokeObjectURL(bgVideoUrl)
+    if (bgVideoUrlRef.current) URL.revokeObjectURL(bgVideoUrlRef.current)
     const url = URL.createObjectURL(file)
+    bgVideoUrlRef.current = url
     setBgVideoUrl(url)
     update((d) => { d.background.type = 'video'; d.background.video.name = file.name })
   }
@@ -360,8 +462,10 @@ export function WaterfallStage({
       next.particles = cloneSettings(DEFAULT_VISUAL_SETTINGS.particles)
     } else if (section === 'background') {
       next.background = cloneSettings(DEFAULT_VISUAL_SETTINGS.background)
-      if (bgImageUrl) URL.revokeObjectURL(bgImageUrl)
-      if (bgVideoUrl) URL.revokeObjectURL(bgVideoUrl)
+      if (bgImageUrlRef.current) URL.revokeObjectURL(bgImageUrlRef.current)
+      if (bgVideoUrlRef.current) URL.revokeObjectURL(bgVideoUrlRef.current)
+      bgImageUrlRef.current = ''
+      bgVideoUrlRef.current = ''
       setBgImageUrl('')
       setBgVideoUrl('')
     } else if (section === 'score') {
@@ -405,8 +509,10 @@ export function WaterfallStage({
         backgroundImage: bgImageRef.current?.src ? bgImageRef.current : null,
         backgroundVideo: bgVideoRef.current?.src ? bgVideoRef.current : null,
       }
+      const scoreExportSource = settings.score.enabled && sync ? scoreRef.current?.getExportSource() : null
+      const scoreOverlay = scoreExportSource && sync ? { sync, ...scoreExportSource } : null
       const blob = await exportWaterfallVideo({
-        song, settings, assets, exportSettings, audioBuffer, signal: controller.signal,
+        song, settings, assets, scoreOverlay, exportSettings, audioBuffer, signal: controller.signal,
         onProgress: (p) => { setExportProgress(p.frame / p.totalFrames); setExportMessage(p.message) },
       })
       const url = URL.createObjectURL(blob)
@@ -433,26 +539,82 @@ export function WaterfallStage({
           {sourceKind === 'audio' && sourceUrl && <audio ref={mediaRef as any} src={sourceUrl} preload="auto" className="media-proxy" />}
           {(bgImageUrl || bgVideoUrl) && <div className="bg-assets-proxy" aria-hidden>{bgImageUrl && <img ref={bgImageRef} src={bgImageUrl} alt="" />}{bgVideoUrl && <video ref={bgVideoRef} src={bgVideoUrl} muted loop playsInline onLoadedData={() => { dirtyCanvasRef.current = true }} />}</div>}
           {settings.score.enabled && musicxml && (
-            <div className={`waterfall-score ${settings.score.removeBackground ? 'transparent' : ''}`} style={{ left: `${((1 - settings.score.width) / 2) * 100}%`, width: `${settings.score.width * 100}%`, top: `max(108px, ${settings.score.y * 100}%)`, opacity: Math.max(0.15, Math.min(1, settings.score.brightness)), ['--score-main-color' as any]: cssColor(settings.score.mainColor), ['--score-cursor-color' as any]: cssColor(settings.score.cursorColor) }}>
-              <ScoreView ref={scoreRef} musicxml={musicxml} sync={sync} scoreSettings={settings.score} compact />
+            <div
+              className={`waterfall-score ${settings.score.removeBackground ? 'transparent' : ''}`}
+              style={{
+                left: `${((1 - settings.score.width) / 2) * 100}%`,
+                width: `${settings.score.width * 100}%`,
+                top: `max(${hiddenUi || isFullscreen ? '14px' : '106px'}, ${settings.score.y * 100}%)`,
+                opacity: Math.max(0.15, Math.min(1, settings.score.brightness)),
+                ['--score-main-color' as any]: cssColor(settings.score.mainColor),
+                ['--score-cursor-color' as any]: cssColor(settings.score.cursorColor),
+              }}
+            >
+              <ScoreView
+                ref={scoreRef}
+                mode="strip"
+                musicxml={musicxml}
+                sync={sync}
+                scoreSettings={settings.score}
+                measureOffset={settings.scoreMeasureOffset}
+              />
             </div>
           )}
-          {hiddenUi && <Tooltip label="显示界面"><ActionIcon className="show-ui-fab" variant="filled" color="dark" aria-label="显示界面" onClick={() => setHiddenUi(false)}><IconEye size={18} /></ActionIcon></Tooltip>}
-          {!hiddenUi && <div className="stage-top-actions"><Badge variant="light" color="teal" size="sm">{playing ? '播放中' : '已就绪'} · {sourceKind === 'midi' ? '内置钢琴' : sourceName}</Badge><Group gap={4}>{!inspectorOpen && <Tooltip label="画面设置"><ActionIcon variant="subtle" color="gray" aria-label="打开画面设置" onClick={() => setInspectorOpen(true)}><IconAdjustmentsHorizontal size={17} /></ActionIcon></Tooltip>}<Tooltip label="隐藏界面"><ActionIcon variant="subtle" color="gray" aria-label="隐藏界面" onClick={() => { setInspectorOpen(false); setHiddenUi(true) }}><IconEyeOff size={17} /></ActionIcon></Tooltip><Tooltip label="全屏"><ActionIcon variant="subtle" color="gray" aria-label="全屏" onClick={() => stageRef.current?.requestFullscreen?.()}><IconMaximize size={17} /></ActionIcon></Tooltip></Group></div>}
+          {hiddenUi && (
+            <div className="show-ui-fab-wrap">
+              <Tooltip label="显示界面 (H / Esc)">
+                <ActionIcon className="show-ui-fab" variant="filled" color="dark" size="lg" radius="md" aria-label="显示界面" onClick={() => setHiddenUi(false)}>
+                  <IconEye size={18} />
+                </ActionIcon>
+              </Tooltip>
+            </div>
+          )}
           {!hiddenUi && (
-            <div ref={transportDockRef} className="waterfall-transport-dock" data-testid="waterfall-transport-dock">
+            <div className={`stage-top-actions ${isFullscreen ? 'is-fullscreen' : ''}`}>
+              <Badge variant="light" color="teal" size="sm">{playing ? '播放中' : '已就绪'} · {sourceKind === 'midi' ? '内置钢琴' : sourceName}</Badge>
+              <Group gap={4}>
+                {!inspectorOpen && <Tooltip label="画面设置"><ActionIcon variant="subtle" color="gray" aria-label="打开画面设置" onClick={() => setInspectorOpen(true)}><IconAdjustmentsHorizontal size={17} /></ActionIcon></Tooltip>}
+                <Tooltip label="隐藏界面 (H)"><ActionIcon variant="subtle" color="gray" aria-label="隐藏界面" onClick={() => { setInspectorOpen(false); setHiddenUi(true) }}><IconEyeOff size={17} /></ActionIcon></Tooltip>
+                <Tooltip label={isFullscreen ? '退出全屏 (F)' : '全屏 (F)'}><ActionIcon variant="subtle" color="gray" aria-label={isFullscreen ? '退出全屏' : '全屏'} onClick={() => void toggleFullscreen()}>{isFullscreen ? <IconMinimize size={17} /> : <IconMaximize size={17} />}</ActionIcon></Tooltip>
+              </Group>
+            </div>
+          )}
+          {!hiddenUi && (
+            <div
+              ref={transportDockRef}
+              className={`waterfall-transport-dock ${dockPinned ? 'is-pinned' : ''} ${scrubbing ? 'is-active' : ''}`}
+              data-testid="waterfall-transport-dock"
+            >
               <div className="waterfall-transport" role="region" aria-label="播放控制">
                 <Group gap={6} wrap="nowrap" className="waterfall-transport-actions">
                   <ActionIcon size="lg" radius="xl" color="felt" variant="filled" onClick={togglePlay} aria-label={playing ? '暂停' : '播放'}>{playing ? <IconPlayerPause size={20} /> : <IconPlayerPlay size={20} />}</ActionIcon>
                   <ActionIcon size="lg" radius="xl" color="gray" variant="subtle" className="transport-secondary" onClick={stop} aria-label="停止"><IconPlayerStop size={18} /></ActionIcon>
                   <ActionIcon size="lg" radius="xl" color="gray" variant="subtle" className="transport-secondary" onClick={() => seek(0)} aria-label="回到开头"><IconRotateClockwise size={17} /></ActionIcon>
                 </Group>
-                <span ref={timeLabelRef} className="mono time-label time-current">{formatTime(time)}</span>
-                <input ref={timeRangeRef} className="time-range waterfall-time-range" type="range" min={0} max={Math.max(0.01, song.duration)} step={0.01} value={Math.min(song.duration, time)} onChange={(e) => seek(Number(e.currentTarget.value))} aria-label="播放时间" />
+                <span ref={timeLabelRef} className="mono time-label time-current">{formatTime(0)}</span>
+                <input
+                  ref={timeRangeRef}
+                  className="time-range waterfall-time-range"
+                  type="range"
+                  min={0}
+                  max={Math.max(0.01, song.duration)}
+                  step={0.01}
+                  defaultValue={0}
+                  onPointerDown={() => setScrubbing(true)}
+                  onPointerUp={() => setScrubbing(false)}
+                  onPointerCancel={() => setScrubbing(false)}
+                  onChange={(e) => seek(Number(e.currentTarget.value))}
+                  aria-label="播放时间"
+                />
                 <span className="mono time-label time-duration">{formatTime(song.duration)}</span>
                 <Badge variant="outline" color="gray" size="sm" className="waterfall-transport-bpm">{tempoBpm} BPM</Badge>
+                <Tooltip label={dockPinned ? '取消固定控制栏' : '固定控制栏'}>
+                  <ActionIcon size="md" radius="xl" variant="subtle" color={dockPinned ? 'teal' : 'gray'} className="transport-secondary" aria-label={dockPinned ? '取消固定控制栏' : '固定控制栏'} onClick={() => setDockPinned((v) => !v)}>
+                    {dockPinned ? <IconPinFilled size={15} /> : <IconPin size={15} />}
+                  </ActionIcon>
+                </Tooltip>
               </div>
-              <button type="button" className="waterfall-transport-handle" aria-label="展开播放控制" onClick={focusTransportControls}>
+              <button type="button" className="waterfall-transport-handle" aria-label="展开播放控制" onClick={() => { setDockPinned((v) => !v); focusTransportControls() }}>
                 <IconChevronUp size={13} stroke={2.2} />
               </button>
             </div>
@@ -488,7 +650,7 @@ export function WaterfallStage({
               <Accordion.Panel>
                 {resetButton('keyboard', '键盘与灯光')}
                 <Stack gap="sm">
-                  <Group grow gap="xs"><NumberInput size="xs" label="最低音" min={0} max={127} value={settings.firstPitch} onChange={(v) => update((d) => { d.firstPitch = Number(v) })} /><NumberInput size="xs" label="最高音" min={0} max={127} value={settings.lastPitch} onChange={(v) => update((d) => { d.lastPitch = Number(v) })} /></Group>
+                  <Group grow gap="xs"><NumberInput size="xs" label="最低音" min={0} max={Math.max(0, settings.lastPitch - 1)} value={settings.firstPitch} onChange={(v) => update((d) => { const n = Number(v); if (Number.isFinite(n)) d.firstPitch = Math.max(0, Math.min(d.lastPitch - 1, Math.round(n))) })} /><NumberInput size="xs" label="最高音" min={Math.min(127, settings.firstPitch + 1)} max={127} value={settings.lastPitch} onChange={(v) => update((d) => { const n = Number(v); if (Number.isFinite(n)) d.lastPitch = Math.min(127, Math.max(d.firstPitch + 1, Math.round(n))) })} /></Group>
                   <SliderSetting label="键盘纵向位置" value={settings.keyboard.y} min={0.4} max={0.98} step={0.005} onChange={(v) => update((d) => { d.keyboard.y = v })} />
                   <SliderSetting label="键盘高度" value={settings.keyboard.height} min={0.06} max={0.35} step={0.005} onChange={(v) => update((d) => { d.keyboard.height = v })} />
                   <Group grow><ColorInput size="xs" label="白键" value={toHexInput(settings.keyboard.whiteColor)} onChange={(v) => update((d) => { d.keyboard.whiteColor = fromHexInput(v) })} /><ColorInput size="xs" label="黑键" value={toHexInput(settings.keyboard.blackColor)} onChange={(v) => update((d) => { d.keyboard.blackColor = fromHexInput(v) })} /></Group>
@@ -635,7 +797,7 @@ export function WaterfallStage({
                   )}
                   <Text size="xs" c="dimmed">源音频/视频：{sourceName || '无（MIDI 合成使用 Salamander Grand Piano V3）'}</Text>
                   <Button size="xs" variant={midiEnabled ? 'filled' : 'light'} color={midiEnabled ? 'felt' : 'dark'} onClick={toggleMidi}>{midiEnabled ? `关闭 Web MIDI · ${midiName}` : '启用 Web MIDI 输出'}</Button>
-                  <Button size="xs" variant="light" color="dark" leftSection={<IconDeviceFloppy size={14} />} onClick={onSaveMidi}>保存当前演奏 MIDI</Button>
+                  <Button size="xs" variant="light" color="dark" leftSection={<IconDeviceFloppy size={14} />} onClick={onSaveMidi}>{midiExportLabel}</Button>
                 </Stack>
               </Accordion.Panel>
             </Accordion.Item>

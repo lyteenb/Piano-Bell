@@ -113,6 +113,10 @@ export interface ScoreSettings {
   brightness: number
   cursorColor: string
   cursorBrightness: number
+  measuresPerPage?: number
+  zoom?: number
+  showMeasureNumbers?: boolean
+  autoPageTurn?: boolean
 }
 
 export interface AudioSettings {
@@ -208,6 +212,7 @@ export const DEFAULT_VISUAL_SETTINGS: VisualSettings = {
   score: {
     enabled: true, displayEffect: 'cursorLine', width: 1, y: 0.07, removeBackground: false,
     mainColor: 'ffffffff', brightness: 1, cursorColor: '00a8cfff', cursorBrightness: 1,
+    measuresPerPage: 16, zoom: 0.9, showMeasureNumbers: true, autoPageTurn: true,
   },
   audio: { enabled: false, offsetSeconds: 0 },
   scoreMeasureOffset: 0,

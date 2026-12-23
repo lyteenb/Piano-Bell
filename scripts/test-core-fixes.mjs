@@ -1,0 +1,442 @@
+import assert from 'node:assert/strict'
+import { zipSync } from 'fflate'
+import { parseMidiFile, writeMidi } from '../src/lib/midi.ts'
+import { resampleAudio } from '../src/lib/media.ts'
+import { Radix2Fft } from '../src/lib/transkun/fft.ts'
+import { semiCrfDecode } from '../src/lib/transkun/viterbi.ts'
+import { cleanPerformanceMidi, buildPlaybackMidi } from '../src/lib/cleanup.ts'
+import { dataFromNotes, renderRoll } from '../src/lib/duet/features.ts'
+import { parseMusicXmlBars, performanceTimeToScoreBeat, scoreBeatToPerformanceTime, enforceMonotonicSyncPoints } from '../src/lib/scoreSync.ts'
+import { DEFAULT_CLEANUP_OPTIONS, DEFAULT_HAND_SPLIT_OPTIONS } from '../src/lib/types.ts'
+
+// 1. DuET pedal normalization (0/1 instead of 0/127)
+{
+  const notes = [{ id: 'n0', track: 0, channel: 0, pitch: 60, velocity: 80, start: 0.1, end: 0.5 }]
+  const pedal = [{ time: 0.05, value: 127 }, { time: 0.8, value: 0 }, { time: 1.0, value: 64 }]
+  const data = dataFromNotes(notes, pedal, 1.5)
+  assert.deepEqual(data.pedalValue, [1, 0, 1], 'dataFromNotes must normalize pedalValue to binary {0,1}')
+  const frameTimes = new Float64Array(50)
+  for (let i = 0; i < 50; i++) frameTimes[i] = i / 50
+  const roll = renderRoll({
+    frameTimes,
+    pitch: data.pitch, onset: data.onset, offset: data.offset,
+    pedalTime: data.pedalTime, pedalValue: data.pedalValue, velocity: data.vel,
+  })
+  const pedalOffset = 352 * frameTimes.length
+  let maxPedal = 0
+  for (let i = 0; i < frameTimes.length; i++) maxPedal = Math.max(maxPedal, roll[pedalOffset + i])
+  assert.equal(maxPedal, 1, 'renderRoll pedal channel must peak at 1.0, never 127.0')
+  console.log('✓ DuET pedal normalization (0/1)')
+}
+
+// 2. writeMidi tied-tick priority (noteOff < pedalUp < pedalDown < noteOn) + active channels + program change
+{
+  const notes = [
+    { id: 'a', track: 0, channel: 0, pitch: 60, velocity: 80, start: 0, end: 1 },
+    { id: 'b', track: 0, channel: 2, pitch: 48, velocity: 75, start: 1, end: 2 },
+  ]
+  const pedal = [
+    { time: 0, value: 100 },
+    { time: 1, value: 0 },
+    { time: 1, value: 127 },
+    { time: 2, value: 0 },
+  ]
+  const bytes = writeMidi(notes, { pedal, pedalChannels: [0, 2], ppq: 480, tempoMicroseconds: 500000 })
+  const parsed = parseMidiFile(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength), 'test.mid')
+  assert.equal(parsed.notes.length, 2, 'round-trip note count')
+  const cc64 = parsed.channelEvents.filter((e) => (e.status & 0xf0) === 0xb0 && e.data1 === 64)
+  const cc0 = cc64.filter((e) => (e.status & 0x0f) === 0)
+  const cc2 = cc64.filter((e) => (e.status & 0x0f) === 2)
+  assert.equal(cc0.length, 4, 'CC64 written to channel 0')
+  assert.equal(cc2.length, 4, 'CC64 written to channel 2')
+  // At t=1.0s, pedal up (0) must appear BEFORE pedal down (127) and BEFORE noteOn (pitch 48)
+  const at1 = parsed.channelEvents.filter((e) => Math.abs(e.time - 1.0) < 1e-3)
+  const idxOff = at1.findIndex((e) => (e.status & 0xf0) === 0x80)
+  const idxPedUp = at1.findIndex((e) => (e.status & 0xf0) === 0xb0 && e.data1 === 64 && e.data2 === 0)
+  const idxPedDown = at1.findIndex((e) => (e.status & 0xf0) === 0xb0 && e.data1 === 64 && e.data2 === 127)
+  const idxOn = at1.findIndex((e) => (e.status & 0xf0) === 0x90)
+  assert.ok(idxOff < idxPedUp && idxPedUp < idxPedDown && idxPedDown < idxOn, `wrong tied-tick event order: ${JSON.stringify(at1)}`)
+  // Half-pedal value 100 preserved
+  assert.ok(cc0.some((e) => e.data2 === 100), 'non-binary half-pedal value should be preserved in MIDI export')
+  // Program change emitted
+  const pcs = parsed.channelEvents.filter((e) => (e.status & 0xf0) === 0xc0)
+  assert.equal(pcs.length, 2, 'GM Piano program change emitted for both channels')
+  console.log('✓ writeMidi tied-tick priority, half-pedal, active channels & program change')
+}
+
+// 3. cleanup.ts: removeSemitonePairs on unsorted input + two-hand playableReduction
+{
+  const unsorted = [
+    { id: 'late', track: 0, channel: 0, pitch: 80, velocity: 90, start: 5.0, end: 5.5 },
+    { id: 'weak', track: 0, channel: 0, pitch: 61, velocity: 40, start: 0.0, end: 0.5 },
+    { id: 'strong', track: 0, channel: 0, pitch: 60, velocity: 100, start: 0.01, end: 0.5 },
+  ]
+  const pedal = [{ time: 0, value: 127 }, { time: 1, value: 0 }]
+  const cleaned = cleanPerformanceMidi(unsorted, {
+    ...DEFAULT_CLEANUP_OPTIONS,
+    enabled: true,
+    minDurationMs: 0,
+    minVelocity: 0,
+    softVelocity: 0,
+    removeSemitonePairs: true,
+    semitoneWindowMs: 50,
+  }, pedal)
+  const ids = cleaned.notes.map((n) => n.id).sort()
+  assert.deepEqual(ids, ['late', 'strong'], `removeSemitonePairs deleted wrong note: ${JSON.stringify(ids)}`)
+  assert.equal(cleaned.pedal.length, 2, 'cleanPerformanceMidi must preserve pedal')
+
+  // Two-hand wide chord (C3+G3 in LH, C5+G5 in RH -> total span 31 semitones, each hand 7 semitones!)
+  const twoHandChord = [
+    { id: 'lh1', track: 0, channel: 0, pitch: 48, velocity: 80, start: 0, end: 1 },
+    { id: 'lh2', track: 0, channel: 0, pitch: 55, velocity: 80, start: 0, end: 1 },
+    { id: 'rh1', track: 0, channel: 0, pitch: 72, velocity: 85, start: 0, end: 1 },
+    { id: 'rh2', track: 0, channel: 0, pitch: 79, velocity: 85, start: 0, end: 1 },
+  ]
+  const reduced = cleanPerformanceMidi(twoHandChord, {
+    ...DEFAULT_CLEANUP_OPTIONS,
+    enabled: true,
+    minDurationMs: 0,
+    minVelocity: 0,
+    softVelocity: 0,
+    playableReduction: true,
+    handSplit: { ...DEFAULT_HAND_SPLIT_OPTIONS, maxFingers: 5, hardSpan: 14 },
+  })
+  assert.equal(reduced.report.removedUnplayable, 0, 'normal two-hand chord spanning > 14 semitones must NOT be destroyed')
+  assert.equal(reduced.notes.length, 4)
+
+  // Unplayable cluster with maxFingers=1 must reduce to 2 notes
+  const cluster = cleanPerformanceMidi(twoHandChord, {
+    ...DEFAULT_CLEANUP_OPTIONS,
+    enabled: true,
+    minDurationMs: 0,
+    minVelocity: 0,
+    softVelocity: 0,
+    playableReduction: true,
+    handSplit: { ...DEFAULT_HAND_SPLIT_OPTIONS, maxFingers: 1, hardSpan: 48 },
+  })
+  assert.equal(cluster.report.removedUnplayable, 2, '4-note chord with maxFingers=1 must drop 2 notes')
+  assert.equal(cluster.notes.length, 2)
+  console.log('✓ cleanup.ts removeSemitonePairs, pedal preservation, and two-hand playableReduction')
+}
+
+// 4. scoreSync.ts: parseMusicXmlBars + forward/inverse + pickup + measureOffset
+{
+  const xml = `<?xml version="1.0"?><score-partwise><part id="P1">
+    <measure number="0" implicit="yes"><attributes><divisions>24</divisions><time><beats>4</beats><beat-type>4</beat-type></time></attributes>
+      <note><pitch><step>C</step><octave>4</octave></pitch><duration>24</duration></note>
+    </measure>
+    <measure number="1">
+      <note><pitch><step>D</step><octave>4</octave></pitch><duration>96</duration></note>
+    </measure>
+    <measure number="2"><attributes><time><beats>3</beats><beat-type>4</beat-type></time></attributes>
+      <note><pitch><step>E</step><octave>4</octave></pitch><duration>72</duration></note>
+    </measure>
+  </part></score-partwise>`
+  const bars = parseMusicXmlBars(xml)
+  assert.equal(bars.length, 3)
+  assert.equal(bars[0].lengthBeats, 1)
+  assert.equal(bars[0].pickup, true)
+  assert.equal(bars[1].startBeat, 1)
+  assert.equal(bars[1].lengthBeats, 4)
+  assert.equal(bars[2].startBeat, 5)
+  assert.equal(bars[2].lengthBeats, 3)
+
+  const sync = {
+    duration: 8,
+    scoreDurationQuarters: 8,
+    bpm: 120,
+    bars,
+    points: enforceMonotonicSyncPoints([
+      { inputId: 0, scoreBar: 0, scoreBeat: 0, performanceTime: 0, pitch: 60 },
+      { inputId: 1, scoreBar: 1, scoreBeat: 1, performanceTime: 1, pitch: 62 },
+      { inputId: 2, scoreBar: 2, scoreBeat: 5, performanceTime: 5, pitch: 64 },
+      { inputId: 3, scoreBar: 2, scoreBeat: 4.5, performanceTime: 5, pitch: 60 }, // simultaneous chord out-of-order
+      { inputId: 4, scoreBar: 2, scoreBeat: 8, performanceTime: 8, pitch: 67 },
+    ]),
+  }
+  const b = performanceTimeToScoreBeat(sync, 3.0, 0, bars)
+  assert.ok(Math.abs(b - 3.0) < 0.25, `expected beat ~3, got ${b}`)
+  const t = scoreBeatToPerformanceTime(sync, b, 0, bars)
+  assert.ok(Math.abs(t - 3.0) < 0.1, `inverse round-trip failed: ${t}`)
+  const shifted = performanceTimeToScoreBeat(sync, 3.0, 1, bars)
+  assert.ok(shifted > b, `positive measureOffset should shift beat forward: ${b} -> ${shifted}`)
+  console.log('✓ scoreSync.ts MusicXML bars, monotonic smoothing, forward/inverse & measureOffset')
+}
+
+// 5. buildPlaybackMidi never mutates raw performance
+{
+  const perf = {
+    name: 'p', format: 0, ppq: 480, tracks: [], pedal: [{ time: 0.1, value: 127 }],
+    tempos: [{ time: 0, bpm: 120, microsecondsPerBeat: 500000 }],
+    timeSignatures: [{ tick: 0, time: 0, numerator: 4, denominator: 4 }],
+    keySignatures: [], channelEvents: [], duration: 2, endTime: 2,
+    cleanup: { inputNoteOnEvents: 2, retainedNotes: 2, unmatchedNoteOffEvents: 0, nonpositiveDurationNotes: 0, unclosedNoteOnEvents: 0 },
+    notes: [
+      { id: 'n1', track: 0, channel: 0, pitch: 40, velocity: 80, start: 0, end: 1 },
+      { id: 'n2', track: 0, channel: 0, pitch: 76, velocity: 80, start: 0, end: 1 },
+    ],
+  }
+  const res = buildPlaybackMidi(perf, { ...DEFAULT_CLEANUP_OPTIONS, splitHands: true })
+  assert.equal(perf.notes[0].channel, 0)
+  assert.equal(perf.notes[1].channel, 0)
+  assert.ok(res.playback && res.cleaned?.handSplit)
+  assert.equal(res.playback.pedal.length, 1)
+  void zipSync
+  console.log('✓ buildPlaybackMidi preserves raw MIDI and pedal')
+}
+
+console.log('\nAll core fix unit tests passed!')
+
+// 6. resampleAudio: exact output length + DC + sine preservation + anti-aliasing attenuation
+{
+  const makeSine = (sr, freq, seconds) => {
+    const n = Math.round(sr * seconds)
+    const buf = new Float32Array(n)
+    for (let i = 0; i < n; i++) buf[i] = Math.sin((2 * Math.PI * freq * i) / sr)
+    return buf
+  }
+  const rms = (arr, skip = 64) => {
+    let s = 0, c = 0
+    for (let i = skip; i < arr.length - skip; i++) { s += arr[i] * arr[i]; c++ }
+    return Math.sqrt(s / Math.max(1, c))
+  }
+  for (const [from, to] of [[48000, 44100], [96000, 44100], [22050, 44100]]) {
+    const input = makeSine(from, 440, 0.25)
+    const out = resampleAudio(input, from, to)
+    const expectedLen = Math.round((input.length * to) / from)
+    assert.equal(out.length, expectedLen, `resampleAudio(${from}->${to}) length mismatch: ${out.length} !== ${expectedLen}`)
+    const outRms = rms(out)
+    assert.ok(outRms > 0.65 && outRms < 0.76, `440Hz sine RMS drifted for ${from}->${to}: ${outRms}`)
+    const dc = new Float32Array(Math.round(from * 0.05)).fill(0.5)
+    const dcOut = resampleAudio(dc, from, to)
+    assert.ok(Math.abs(dcOut[Math.floor(dcOut.length / 2)] - 0.5) < 1e-4, `DC gain mismatch for ${from}->${to}`)
+  }
+  // High-frequency above target Nyquist (30 kHz at 96 kHz -> 44.1 kHz) must be strongly attenuated
+  const ultra = makeSine(96000, 30000, 0.1)
+  const ultraOut = resampleAudio(ultra, 96000, 44100)
+  const ultraRms = rms(ultraOut)
+  assert.ok(ultraRms < 0.08, `anti-aliasing filter failed to attenuate 30kHz tone: rms=${ultraRms}`)
+  console.log(`✓ resampleAudio exact length, sine/DC preservation & anti-aliasing (30kHz rms=${ultraRms.toFixed(4)})`)
+}
+
+// 7. parseMidiFile timeSignature denominator + multi-tempo writeMidi timing round-trip
+{
+  const notes = [
+    { id: 'n0', track: 0, channel: 0, pitch: 60, velocity: 80, start: 0.0, end: 0.5 },
+    { id: 'n1', track: 0, channel: 0, pitch: 64, velocity: 80, start: 1.0, end: 1.5 },
+    { id: 'n2', track: 0, channel: 0, pitch: 67, velocity: 80, start: 2.5, end: 3.0 },
+  ]
+  const bytes44 = writeMidi(notes, {
+    ppq: 480,
+    tempoMicroseconds: 500000, // 120 BPM for [0..1s)
+    tempos: [
+      { time: 0, microsecondsPerBeat: 500000, bpm: 120 },
+      { time: 1.0, microsecondsPerBeat: 1000000, bpm: 60 }, // slows to 60 BPM at t=1.0s
+    ],
+    timeSignatures: [{ tick: 0, time: 0, numerator: 4, denominator: 4 }],
+  })
+  const parsed44 = parseMidiFile(bytes44.buffer.slice(bytes44.byteOffset, bytes44.byteOffset + bytes44.byteLength), 'tempo.mid')
+  assert.equal(parsed44.timeSignatures[0].numerator, 4)
+  assert.equal(parsed44.timeSignatures[0].denominator, 4, `4/4 denominator corrupted to ${parsed44.timeSignatures[0].denominator}`)
+  assert.equal(parsed44.tempos.length, 2, 'multi-tempo events preserved')
+  assert.ok(Math.abs(parsed44.notes[1].start - 1.0) < 0.005, `note1 timing drifted: ${parsed44.notes[1].start}`)
+  assert.ok(Math.abs(parsed44.notes[2].start - 2.5) < 0.005, `note2 timing drifted after tempo change: ${parsed44.notes[2].start}`)
+
+  const bytes68 = writeMidi(notes.slice(0, 1), {
+    ppq: 480,
+    tempoMicroseconds: 500000,
+    timeSignatures: [{ tick: 0, time: 0, numerator: 6, denominator: 8 }],
+  })
+  const parsed68 = parseMidiFile(bytes68.buffer.slice(bytes68.byteOffset, bytes68.byteOffset + bytes68.byteLength), 'ts68.mid')
+  assert.equal(parsed68.timeSignatures[0].numerator, 6)
+  assert.equal(parsed68.timeSignatures[0].denominator, 8, `6/8 denominator corrupted to ${parsed68.timeSignatures[0].denominator}`)
+  console.log('✓ parseMidiFile timeSignature denominator (4/4, 6/8) & multi-tempo writeMidi timing')
+}
+
+// 8. Beat-grouped PAVA enforceMonotonicSyncPoints (rolled chords + mis-quantized outlier)
+{
+  const raw = [
+    { inputId: 0, scoreBar: 0, scoreBeat: 0, performanceTime: 0.00, pitch: 60 },
+    { inputId: 1, scoreBar: 0, scoreBeat: 0, performanceTime: 0.03, pitch: 64 }, // rolled chord
+    { inputId: 2, scoreBar: 0, scoreBeat: 0, performanceTime: 0.06, pitch: 67 },
+    { inputId: 3, scoreBar: 0, scoreBeat: 1, performanceTime: 0.50, pitch: 60 },
+    { inputId: 4, scoreBar: 0, scoreBeat: 2, performanceTime: 0.42, pitch: 62 }, // outlier earlier than beat 1
+    { inputId: 5, scoreBar: 0, scoreBeat: 3, performanceTime: 1.50, pitch: 64 },
+    { inputId: 6, scoreBar: 1, scoreBeat: 4, performanceTime: 2.00, pitch: 67 },
+  ]
+  const clean = enforceMonotonicSyncPoints(raw)
+  assert.ok(clean.length >= 4, `expected >=4 anchors, got ${clean.length}`)
+  for (let i = 1; i < clean.length; i++) {
+    assert.ok(clean[i].performanceTime > clean[i - 1].performanceTime, `non-strict time at ${i}: ${JSON.stringify(clean)}`)
+    assert.ok(clean[i].scoreBeat > clean[i - 1].scoreBeat, `non-strict beat at ${i}: ${JSON.stringify(clean)}`)
+  }
+  const sync = { duration: 2.5, scoreDurationQuarters: 4, bpm: 120, points: clean }
+  const b1 = performanceTimeToScoreBeat(sync, 0.25)
+  const b2 = performanceTimeToScoreBeat(sync, 1.00)
+  const b3 = performanceTimeToScoreBeat(sync, 1.75)
+  assert.ok(b1 > 0 && b1 < b2 && b2 < b3 && b3 <= 4, `sync not strictly progressing: ${b1}, ${b2}, ${b3}`)
+  console.log('✓ PAVA enforceMonotonicSyncPoints rolled-chord collapse & outlier smoothing')
+}
+
+// 9. Radix2Fft N/2 real-FFT parity vs naive DFT (N=64) & Hermitian symmetry (N=4096)
+{
+  const N = 64
+  const samples = new Float64Array(N)
+  for (let i = 0; i < N; i++) samples[i] = Math.sin(i * 0.37) + 0.4 * Math.cos(i * 1.13) - 0.1 * (i % 7)
+  const fft = new Radix2Fft(N)
+  fft.forwardReal(samples)
+  let maxErr = 0
+  for (let k = 0; k < N; k++) {
+    let re = 0, im = 0
+    for (let n = 0; n < N; n++) {
+      const ang = (-2 * Math.PI * k * n) / N
+      re += samples[n] * Math.cos(ang)
+      im += samples[n] * Math.sin(ang)
+    }
+    maxErr = Math.max(maxErr, Math.abs(fft.re[k] - re), Math.abs(fft.im[k] - im))
+  }
+  assert.ok(maxErr < 1e-11, `Radix2Fft(64) diverged from naive DFT: maxErr=${maxErr}`)
+
+  const N2 = 4096
+  const sig2 = new Float64Array(N2)
+  for (let i = 0; i < N2; i++) sig2[i] = Math.sin(i * 0.031) + 0.5 * Math.cos(i * 0.117)
+  const fft2 = new Radix2Fft(N2)
+  fft2.forwardReal(sig2)
+  let timeEnergy = 0, freqEnergy = 0
+  for (let i = 0; i < N2; i++) timeEnergy += sig2[i] * sig2[i]
+  for (let k = 0; k < N2; k++) freqEnergy += fft2.re[k] * fft2.re[k] + fft2.im[k] * fft2.im[k]
+  assert.ok(Math.abs(freqEnergy / N2 - timeEnergy) < 1e-8, `Parseval mismatch: ${freqEnergy / N2} vs ${timeEnergy}`)
+  console.log(`✓ Radix2Fft N/2 real-FFT parity (maxErr=${maxErr.toExponential(2)}, Parseval OK)`)
+}
+
+// 10. semiCrfDecode cache-friendly loop matches reference (k -> e) bit-for-bit
+{
+  const refDecode = (score, t, nBatch, forcedStartPos) => {
+    const at = (e, b, k) => score[(e * t + b) * nBatch + k]
+    const q = new Float32Array(t * nBatch)
+    const ptr = new Int32Array(Math.max(0, (t - 1) * nBatch))
+    for (let k = 0; k < nBatch; k++) { const d = at(t - 1, t - 1, k); q[(t - 1) * nBatch + k] = d > 0 ? d : 0 }
+    for (let i = 1; i < t; i++) {
+      const begin = t - i - 1
+      for (let k = 0; k < nBatch; k++) {
+        let best = q[(t - i) * nBatch + k], sel = 0
+        for (let e = t - i; e < t; e++) {
+          const cand = q[e * nBatch + k] + at(e, begin, k)
+          if (cand > best) { best = cand; sel = e - (t - i) + 1 }
+        }
+        ptr[(i - 1) * nBatch + k] = sel - 1
+        const diag = at(begin, begin, k)
+        q[begin * nBatch + k] = best + (diag > 0 ? diag : 0)
+      }
+    }
+    const result = []
+    for (let k = 0; k < nBatch; k++) {
+      let j = forcedStartPos ? forcedStartPos[k] : 0
+      const ivs = []
+      while (j < t - 1) {
+        const curSel = ptr[(t - j - 2) * nBatch + k]
+        if (at(j, j, k) > 0) ivs.push({ begin: j, end: j })
+        if (curSel < 0) j += 1
+        else { const e = curSel + j + 1; ivs.push({ begin: j, end: e }); j = e }
+      }
+      if (at(t - 1, t - 1, k) > 0) ivs.push({ begin: t - 1, end: t - 1 })
+      result.push(ivs)
+    }
+    return result
+  }
+  const T = 64, B = 18
+  const score = new Float32Array(T * T * B)
+  let seed = 42
+  for (let i = 0; i < score.length; i++) { seed = (seed * 1664525 + 1013904223) >>> 0; score[i] = seed / 0x100000000 - 0.72 }
+  const forced = new Int32Array(B)
+  for (let k = 0; k < B; k++) forced[k] = k % 6
+  assert.deepEqual(semiCrfDecode(score, T, B, forced), refDecode(score, T, B, forced))
+  console.log('✓ semiCrfDecode cache-friendly loop matches reference bit-for-bit')
+}
+
+// 11) Stereo power-spectrum averaging vs mono cancellation + Beat-Mapped Format-1 score.midi round-trip
+{
+  const { TranskunMelFrontEnd } = await import('../src/lib/transkun/melFrontEnd.ts')
+  const { parseDuetScoreMidiForPlayback, writeBeatMappedScoreMidi, writeCleanedDuetScoreMidi } = await import('../src/lib/midi.ts')
+  const { resolvePlaybackMidi } = await import('../src/lib/cleanup.ts')
+  const { normalizeCleanupOptions } = await import('../src/lib/types.ts')
+
+  // Minimal synthetic MelFrontEnd buffers (win=64, hop=32, 4 mels, 1 window)
+  const win = 64, hop = 32, nMels = 4, rfftBins = win / 2 + 1
+  const melWeights = new Float32Array(nMels * 4).fill(1)
+  const melOffsets = new Int32Array([0, 4, 8, 12])
+  const melFirst = new Int32Array([1, 5, 9, 13])
+  const melLast = new Int32Array([4, 8, 12, 16])
+  const hann = new Float32Array(win)
+  for (let i = 0; i < win; i++) hann[i] = 0.5 * (1 - Math.cos((2 * Math.PI * i) / win))
+  const buffers = {
+    params: { windowSize: win, hopSize: hop, nMels, nWindows: 1, rfftBins, eps: 1e-5, fs: 44100, segmentSizeSeconds: 1, segmentHopSeconds: 1 },
+    windows: [hann],
+    melWeights, melOffsets, melFirst, melLast,
+    symbols: new Int32Array([60]),
+  }
+  const mel = new TranskunMelFrontEnd(buffers)
+  const N = 256
+  const L = new Float32Array(N), R = new Float32Array(N), mid = new Float32Array(N)
+  for (let i = 0; i < N; i++) {
+    const v = Math.sin((2 * Math.PI * 4 * i) / win)
+    L[i] = v
+    R[i] = -v // exact anti-phase: waveform mean cancels to 0, power-spectrum mean stays full energy!
+    mid[i] = 0.5 * (L[i] + R[i])
+  }
+  const stereoFeat = mel.compute([L, R]).features
+  const monoFeat = mel.compute(mid).features
+  let maxStereo = 0, maxMono = 0
+  for (let i = 0; i < stereoFeat.length; i++) {
+    if (stereoFeat[i] > maxStereo) maxStereo = stereoFeat[i]
+    if (monoFeat[i] > maxMono) maxMono = monoFeat[i]
+  }
+  assert.ok(maxMono < 1e-4, `anti-phase mono should be silent, got ${maxMono}`)
+  assert.ok(maxStereo > 0.5, `stereo power-spectrum mean must preserve anti-phase energy, got ${maxStereo}`)
+  console.log('✓ TranskunMelFrontEnd stereo power-spectrum averaging preserves anti-phase energy')
+
+  // Beat-Mapped Format-1 3-track 960-PPQ score.midi round-trip
+  const bmData = {
+    ppq: 960,
+    lead_beats: 4,
+    tempos_us: [420000, 420000, 420000, 420000, 400000, 440000, 410000, 430000, 420000, 420000, 420000, 420000],
+    time_signatures: [[0, 4, 4]],
+    key_signatures: [[3840, 1, 0]],
+    notes: [
+      [0, 62, 66, 3811, 480, 0],
+      [0, 59, 62, 3840, 480, 1],
+      [1, 36, 47, 3846, 3840, 2],
+      [1, 38, 12, 7680, 10, 3], // quiet+short note to test cleanDuetMidi removal
+    ],
+    pedal: [[4101, 127], [7744, 0]],
+  }
+  const bmBytes = writeBeatMappedScoreMidi(bmData)
+  const bmParsed = parseDuetScoreMidiForPlayback(bmBytes, 'test_score.midi')
+  assert.equal(bmParsed.format, 1)
+  assert.equal(bmParsed.ppq, 960)
+  assert.equal(bmParsed.tracks.length, 3)
+  assert.equal(bmParsed.tracks[1].name, 'staff_0')
+  assert.equal(bmParsed.tracks[2].name, 'staff_1')
+  assert.equal(bmParsed.notes.length, 4)
+  assert.equal(bmParsed.pedal.length, 2)
+  assert.equal(bmParsed.keySignatures[0].key, 'G')
+  assert.equal(bmParsed.notes.filter((n) => n.channel === 0 && n.staff === 0).length, 2)
+  assert.equal(bmParsed.notes.filter((n) => n.channel === 2 && n.staff === 1).length, 2)
+  const duetArtifacts = { scoreMidi: bmBytes }
+  const resDuet = resolvePlaybackMidi(bmParsed, duetArtifacts, normalizeCleanupOptions({ useDuetMidi: true, cleanDuetMidi: false }), false)
+  assert.equal(resDuet.source, 'duet')
+  assert.equal(resDuet.playback.notes.length, 4)
+  const resCleanDuet = resolvePlaybackMidi(bmParsed, duetArtifacts, normalizeCleanupOptions({ useDuetMidi: true, cleanDuetMidi: true, minDurationMs: 30, minVelocity: 35 }), false)
+  assert.equal(resCleanDuet.source, 'duet-cleaned')
+  assert.equal(resCleanDuet.playback.notes.length, 3)
+  assert.equal(resCleanDuet.playback.notes.filter((n) => n.staff === 1).length, 1)
+  const cleanedBytes = writeCleanedDuetScoreMidi(resCleanDuet.duetMidi, resCleanDuet.playback.notes)
+  const cleanedParsed = parseDuetScoreMidiForPlayback(cleanedBytes, 'test_score_cleaned.midi')
+  assert.equal(cleanedParsed.format, 1)
+  assert.equal(cleanedParsed.ppq, 960)
+  assert.equal(cleanedParsed.tracks.length, 3)
+  assert.equal(cleanedParsed.notes.length, 3)
+  assert.equal(cleanedParsed.pedal.length, 2)
+  assert.equal(cleanedParsed.keySignatures[0].key, 'G')
+  console.log('✓ Beat-Mapped Format-1 score.midi, parseDuetScoreMidiForPlayback & writeCleanedDuetScoreMidi round-trip OK')
+}

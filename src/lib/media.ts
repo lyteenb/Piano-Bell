@@ -2,6 +2,8 @@ import { ALL_FORMATS, AudioSampleSink, BlobSource, Input } from 'mediabunny'
 
 export interface MonoAudio {
   pcm: Float32Array
+  /** Per-channel PCM resampled to targetSampleRate (used by Transkun stereo power-spectrum averaging). */
+  channelPcm?: Float32Array[]
   sourceSampleRate: number
   targetSampleRate: number
   duration: number
@@ -28,20 +30,53 @@ export function sliceMonoAudio(audio: MonoAudio, startSeconds: number, endSecond
   const from = Math.max(0, Math.min(audio.pcm.length, Math.round(startSeconds * rate)))
   const to = Math.max(from, Math.min(audio.pcm.length, Math.round(endSeconds * rate)))
   const pcm = audio.pcm.slice(from, to)
-  return { ...audio, pcm, duration: pcm.length / rate }
+  const channelPcm = audio.channelPcm?.length
+    ? audio.channelPcm.map((ch) => ch.slice(Math.min(from, ch.length), Math.min(to, ch.length)))
+    : undefined
+  return { ...audio, pcm, ...(channelPcm ? { channelPcm } : {}), duration: pcm.length / rate }
 }
 
-function resampleLinear(input: Float32Array, from: number, to: number): Float32Array {
-  if (from === to) return input
+export function resampleAudio(input: Float32Array, from: number, to: number): Float32Array {
+  if (from === to || input.length === 0) return input
+  if (!Number.isFinite(from) || !Number.isFinite(to) || from <= 0 || to <= 0) return input
+  const length = Math.max(1, Math.round((input.length * to) / from))
   const ratio = from / to
-  const length = Math.max(1, Math.round(input.length * ratio))
+  // Band-limited Hann-windowed sinc resampler with a 4096-entry symmetric LUT (zero inner-loop sin/cos).
+  const cutoff = Math.min(1, to / from)
+  const support = Math.min(24, Math.max(4, Math.ceil(4 / cutoff)))
+  const LUT_SIZE = 4096
+  const lut = new Float32Array(LUT_SIZE + 2)
+  const invLut = 1 / LUT_SIZE
+  for (let idx = 0; idx <= LUT_SIZE; idx++) {
+    const u = idx * invLut
+    const d = u * support
+    const x = d * cutoff
+    const sinc = Math.abs(x) < 1e-7 ? 1 : Math.sin(Math.PI * x) / (Math.PI * x)
+    const w = 0.5 * (1 + Math.cos(Math.PI * u))
+    lut[idx] = sinc * w
+  }
+  lut[LUT_SIZE + 1] = 0
+
+  const invSupportScaled = LUT_SIZE / support
   const out = new Float32Array(length)
+  const maxIdx = input.length - 1
   for (let i = 0; i < length; i++) {
-    const pos = i * ratio
-    const i0 = Math.floor(pos)
-    const i1 = Math.min(input.length - 1, i0 + 1)
-    const frac = pos - i0
-    out[i] = (input[i0] ?? 0) * (1 - frac) + (input[i1] ?? 0) * frac
+    const center = i * ratio
+    const kStart = Math.max(0, Math.ceil(center - support))
+    const kEnd = Math.min(maxIdx, Math.floor(center + support))
+    let acc = 0
+    let wSum = 0
+    for (let k = kStart; k <= kEnd; k++) {
+      const absD = Math.abs(center - k)
+      const pos = absD * invSupportScaled
+      if (pos >= LUT_SIZE) continue
+      const idx = pos | 0
+      const frac = pos - idx
+      const wt = lut[idx] + (lut[idx + 1] - lut[idx]) * frac
+      acc += input[k] * wt
+      wSum += wt
+    }
+    out[i] = wSum > 1e-9 ? acc / wSum : (input[Math.min(maxIdx, Math.max(0, Math.round(center)))] ?? 0)
   }
   return out
 }
@@ -84,20 +119,21 @@ export async function extractMonoAudio(
     throwIfAborted(signal)
     onProgress?.(0.05, '处理频谱图中')
     const sink = new AudioSampleSink(track)
-    const chunks: Array<{ timestamp: number; data: Float32Array }> = []
+    const chunks: Array<{ timestamp: number; planes: Float32Array[] }> = []
     let maxTimestamp = 0
+    let maxChannels = Math.max(1, channels)
     for await (const sample of sink.samples()) {
       throwIfAborted(signal)
-      const mono = new Float32Array(sample.numberOfFrames)
-      const plane = new Float32Array(sample.numberOfFrames)
-      const channelCount = sample.numberOfChannels
+      const channelCount = Math.max(1, sample.numberOfChannels)
+      if (channelCount > maxChannels) maxChannels = channelCount
+      const planes: Float32Array[] = new Array(channelCount)
       for (let ch = 0; ch < channelCount; ch++) {
+        const plane = new Float32Array(sample.numberOfFrames)
         sample.copyTo(plane, { planeIndex: ch, format: 'f32-planar' })
-        for (let i = 0; i < mono.length; i++) mono[i] += plane[i]
+        planes[ch] = plane
       }
-      for (let i = 0; i < mono.length; i++) mono[i] /= channelCount
       const timestamp = Math.max(0, sample.timestamp)
-      chunks.push({ timestamp, data: mono })
+      chunks.push({ timestamp, planes })
       maxTimestamp = Math.max(maxTimestamp, timestamp + sample.duration)
       sample.close()
       if (duration > 0) onProgress?.(0.05 + 0.65 * Math.min(1, maxTimestamp / duration), '处理频谱图中')
@@ -105,24 +141,41 @@ export async function extractMonoAudio(
     throwIfAborted(signal)
     if (!chunks.length) throw new Error('音轨中没有可用的音频样本。')
     const totalFrames = Math.ceil(Math.max(maxTimestamp, duration) * sampleRate)
-    const sourcePcm = new Float32Array(totalFrames)
+    const actualChannels = Math.min(maxChannels, Math.max(1, ...chunks.map((c) => c.planes.length)))
+    const sourceChannels: Float32Array[] = Array.from({ length: actualChannels }, () => new Float32Array(totalFrames))
     for (const chunk of chunks) {
       throwIfAborted(signal)
       const offset = Math.round(chunk.timestamp * sampleRate)
-      const count = Math.min(chunk.data.length, totalFrames - offset)
-      if (count > 0) sourcePcm.set(chunk.data.subarray(0, count), offset)
+      for (let ch = 0; ch < actualChannels; ch++) {
+        const plane = chunk.planes[ch] ?? chunk.planes[0]
+        const count = Math.min(plane.length, totalFrames - offset)
+        if (count > 0) sourceChannels[ch].set(plane.subarray(0, count), offset)
+      }
     }
     onProgress?.(0.74, '重采样到 44.1 kHz')
     throwIfAborted(signal)
-    const pcm = resampleLinear(sourcePcm, sampleRate, targetSampleRate)
+    const channelPcm = sourceChannels.map((ch) => resampleAudio(ch, sampleRate, targetSampleRate))
     throwIfAborted(signal)
+    let pcm: Float32Array
+    if (channelPcm.length === 1) {
+      pcm = channelPcm[0]
+    } else {
+      pcm = new Float32Array(channelPcm[0].length)
+      const inv = 1 / channelPcm.length
+      for (let ch = 0; ch < channelPcm.length; ch++) {
+        const src = channelPcm[ch]
+        for (let i = 0; i < pcm.length; i++) pcm[i] += src[i]
+      }
+      for (let i = 0; i < pcm.length; i++) pcm[i] *= inv
+    }
     onProgress?.(0.82, '音频准备完成')
     return {
       pcm,
+      channelPcm,
       sourceSampleRate: sampleRate,
       targetSampleRate,
       duration: Math.max(maxTimestamp, pcm.length / targetSampleRate),
-      channels,
+      channels: channelPcm.length,
     }
   } finally {
     input.dispose()
@@ -144,14 +197,22 @@ export async function decodeAudioFileFallback(file: File | Blob, targetSampleRat
       source.start()
       audio = await offline.startRendering()
     }
-    const mono = new Float32Array(audio.length)
+    const channelPcm: Float32Array[] = []
     for (let ch = 0; ch < audio.numberOfChannels; ch++) {
-      const data = audio.getChannelData(ch)
-      for (let i = 0; i < mono.length; i++) mono[i] += data[i]
+      channelPcm.push(new Float32Array(audio.getChannelData(ch)))
     }
-    for (let i = 0; i < mono.length; i++) mono[i] /= audio.numberOfChannels
+    const mono = channelPcm.length === 1 ? channelPcm[0] : new Float32Array(audio.length)
+    if (channelPcm.length > 1) {
+      const inv = 1 / channelPcm.length
+      for (let ch = 0; ch < channelPcm.length; ch++) {
+        const data = channelPcm[ch]
+        for (let i = 0; i < mono.length; i++) mono[i] += data[i]
+      }
+      for (let i = 0; i < mono.length; i++) mono[i] *= inv
+    }
     return {
       pcm: mono,
+      channelPcm,
       sourceSampleRate: audio.sampleRate,
       targetSampleRate,
       duration: audio.duration,

@@ -44,27 +44,34 @@ function argmax(values: ArrayLike<number>, length: number, offset = 0): number {
 }
 
 function constrain(logits: Float32Array[], anchor: number): number[] {
-  const scores = logits.map((x) => new Float32Array(x))
-  // Head 0: bar index; negative absolute bar numbers are forbidden.
-  for (let i = 0; i < scores[0].length; i++) {
-    if (i - BAR_OFFSET + anchor < 0) scores[0][i] = -Infinity
-  }
-  // Head 5: bar length must be positive.
-  for (let i = 0; i < scores[5].length; i++) {
-    if (BAR_LENGTH_TICKS[i] <= 0) scores[5][i] = -Infinity
-  }
   const row = new Array<number>(11).fill(0)
-  row[0] = argmax(scores[0], SIZES[0])
-  row[5] = argmax(scores[5], SIZES[5])
-  const lengthTicks = BAR_LENGTH_TICKS[row[5]]
-  // Onset is the joint argmax of (quarter, fraction), constrained inside the predicted bar.
-  let bestOnset = -Infinity
-  let bestIndex = 0
+  // Head 0: bar index >= 0 (scan without cloning)
+  const h0 = logits[0]
+  let best0 = -Infinity, idx0 = 0
+  for (let i = 0; i < SIZES[0]; i++) {
+    if (i - BAR_OFFSET + anchor < 0) continue
+    if (h0[i] > best0) { best0 = h0[i]; idx0 = i }
+  }
+  row[0] = idx0
+  // Head 5: bar length > 0
+  const h5 = logits[5]
+  let best5 = -Infinity, idx5 = 0
+  for (let i = 0; i < SIZES[5]; i++) {
+    if (BAR_LENGTH_TICKS[i] <= 0) continue
+    if (h5[i] > best5) { best5 = h5[i]; idx5 = i }
+  }
+  row[5] = idx5
+  const lengthTicks = BAR_LENGTH_TICKS[idx5]
+  const h1 = logits[1], h2 = logits[2]
+  let bestOnset = -Infinity, bestIndex = 0
   const nFractions = FRACTIONS.length
   for (let quarter = 0; quarter < 64; quarter++) {
+    const baseTick = quarter * 480
+    if (baseTick >= lengthTicks) break
+    const qScore = h1[quarter]
     for (let f = 0; f < nFractions; f++) {
-      if (quarter * 480 + FRACTIONS[f] >= lengthTicks) continue
-      const score = scores[1][quarter] + scores[2][f]
+      if (baseTick + FRACTIONS[f] >= lengthTicks) break
+      const score = qScore + h2[f]
       if (score > bestOnset) {
         bestOnset = score
         bestIndex = quarter * nFractions + f
@@ -73,18 +80,22 @@ function constrain(logits: Float32Array[], anchor: number): number[] {
   }
   row[1] = Math.floor(bestIndex / nFractions)
   row[2] = bestIndex % nFractions
-  row[10] = argmax(scores[10], SIZES[10])
+  row[10] = argmax(logits[10], SIZES[10])
   if (row[10]) {
     row[3] = 0
   } else {
-    scores[3][0] = -Infinity
-    row[3] = argmax(scores[3], SIZES[3])
+    const h3 = logits[3]
+    let best3 = h3[1], idx3 = 1
+    for (let i = 2; i < SIZES[3]; i++) {
+      if (h3[i] > best3) { best3 = h3[i]; idx3 = i }
+    }
+    row[3] = idx3
   }
-  row[4] = argmax(scores[4], SIZES[4])
-  row[6] = argmax(scores[6], SIZES[6])
-  row[7] = argmax(scores[7], SIZES[7])
-  row[8] = argmax(scores[8], SIZES[8])
-  row[9] = argmax(scores[9], SIZES[9])
+  row[4] = argmax(logits[4], SIZES[4])
+  row[6] = argmax(logits[6], SIZES[6])
+  row[7] = argmax(logits[7], SIZES[7])
+  row[8] = argmax(logits[8], SIZES[8])
+  row[9] = argmax(logits[9], SIZES[9])
   return row
 }
 
@@ -123,17 +134,27 @@ async function loadSessions(base: string, emit: (progress: Record<string, unknow
     const chunks = file.chunks
     if (chunks?.length) {
       const target = new Uint8Array(Number(file.bytes ?? chunks.reduce((n, c) => n + c.bytes, 0)))
-      let offset = 0
+      const offsets = new Array<number>(chunks.length)
+      let running = 0
       for (let ci = 0; ci < chunks.length; ci++) {
-        const chunk = chunks[ci]
-        const data = await fetchWithProgress(
-          root + chunk.file, report(file.file, ` · 分片 ${ci + 1}/${chunks.length}`), undefined, true,
-          `duet/${cacheVersion}/${file.file}/${chunk.file}`, warn,
-        )
-        target.set(new Uint8Array(data), offset)
-        offset += data.byteLength
-        completed += data.byteLength
+        offsets[ci] = running
+        running += Number(chunks[ci].bytes ?? 0)
       }
+      let nextChunk = 0
+      const workers = Array.from({ length: Math.min(4, chunks.length) }, async () => {
+        while (true) {
+          const ci = nextChunk++
+          if (ci >= chunks.length) return
+          const chunk = chunks[ci]
+          const data = await fetchWithProgress(
+            root + chunk.file, report(file.file, ` · 分片 ${ci + 1}/${chunks.length}`), undefined, true,
+            `duet/${cacheVersion}/${file.file}/${chunk.file}`, warn,
+          )
+          target.set(new Uint8Array(data), offsets[ci])
+          completed += data.byteLength
+        }
+      })
+      await Promise.all(workers)
       buffers.push(target)
     } else {
       const bytes = Number(file.bytes ?? 0)
@@ -161,15 +182,18 @@ async function loadSessions(base: string, emit: (progress: Record<string, unknow
   }
   const [encoderBytes, stepBytes] = buffers
   if (!encoderBytes || !stepBytes) throw new Error('DuET 模型包不完整。')
-  emit({ stage: 'models', progress: 0.31, message: '初始化 DuET WebGPU 编码器' })
-  const sessionOptions: ort.InferenceSession.SessionOptions = {
-    executionProviders: ['webgpu', 'wasm'],
+  // ORT WebGPU currently introduces severe FP32 numerical drift in duet-encoder.onnx
+  // (up to ~4.0 on memory_frame / ~0.96 on beat_probs), causing wrong durations and bar drift.
+  // WASM SIMD FP32 is bit-accurate with PyTorch / author's Space and runs duet-step ~5.6x faster.
+  const wasmOpts: ort.InferenceSession.SessionOptions = {
+    executionProviders: ['wasm'],
     graphOptimizationLevel: 'all',
-    enableMemPattern: false,
+    enableMemPattern: true,
   }
-  const encoder = await ort.InferenceSession.create(encoderBytes, sessionOptions)
-  emit({ stage: 'models', progress: 0.34, message: '初始化 DuET WebGPU 推理器' })
-  const step = await ort.InferenceSession.create(stepBytes, sessionOptions)
+  emit({ stage: 'models', progress: 0.31, message: '初始化 DuET FP32 编码器（WASM SIMD）' })
+  const encoder = await ort.InferenceSession.create(encoderBytes, wasmOpts)
+  emit({ stage: 'models', progress: 0.34, message: '初始化 DuET FP32 推理器（WASM SIMD）' })
+  const step = await ort.InferenceSession.create(stepBytes, wasmOpts)
   cached = { encoder, step, base: root }
   return cached
 }
@@ -218,7 +242,17 @@ async function decodeWindow(
     note_is_context: tensor('int64', batch.note_is_context, [1, batch.ids.length]),
     frame_is_context: tensor('int64', batch.frame_is_context, [1, batch.numFrames]),
   }
+  const disposeTensor = (t: ort.Tensor | undefined) => {
+    try { (t as any)?.dispose?.() } catch { /* noop */ }
+  }
   const encOut = await sessions.encoder.run(encFeeds)
+  // Encoder inputs are no longer needed once encoder finishes
+  for (const t of Object.values(encFeeds)) disposeTensor(t)
+  const beat = new Float32Array(encOut.beat_probs.data as Float32Array)
+  const phase = new Float32Array(encOut.phase.data as Float32Array)
+  disposeTensor(encOut.beat_probs)
+  disposeTensor(encOut.phase)
+
   const c = makeConstants(batch)
   const memoryNote = encOut.memory_note
   const memoryFrame = encOut.memory_frame
@@ -231,63 +265,112 @@ async function decodeWindow(
   }
   const kNote = tensor('float32', c.kNote, [1, c.nm, 3])
   const kFrame = tensor('float32', c.kFrame, [1, c.fm])
-  let selfCache: Record<string, ort.Tensor> = {}
+  const selfCache: Record<string, ort.Tensor> = {}
   for (let i = 0; i < 8; i++) {
     selfCache[`self_k${i}`] = tensor('float32', new Float32Array(0), [1, 8, 0, 64])
     selfCache[`self_v${i}`] = tensor('float32', new Float32Array(0), [1, 8, 0, 64])
   }
+  const idsBuf = new BigInt64Array(11)
+  const tokKnownBuf = new Uint8Array(11)
+  const ctxNoteBuf = new Uint8Array(1)
+  const firstStepBuf = new Uint8Array(1)
+  const pitchIdBuf = new BigInt64Array(1)
+  const pitchValidBuf = new Uint8Array(1)
+  const qFrameBuf = new Float32Array(1)
+  const selfPosBuf = new Float32Array(1)
   const rows: number[][] = []
   const known: boolean[][] = []
   const n = batch.ids.length
   const prefixLen = prefixRows.length
-  for (let i = 0; i < n; i++) {
-    const previous = i === 0 ? new Array(11).fill(0) : rows[i - 1]
-    const prevKnown = i === 0 ? new Array(11).fill(false) : known[i - 1]
-    const ids = new BigInt64Array(11)
-    const tokKnown = new Uint8Array(11)
-    for (let k = 0; k < 11; k++) {
-      ids[k] = BigInt(previous[k] ?? 0)
-      tokKnown[k] = prevKnown[k] ? 1 : 0
+  let lastProgressAt = 0
+  const feeds: Record<string, ort.Tensor> = {
+    memory_note: memoryNote, memory_frame: memoryFrame,
+    valid_note: validNote, valid_frame: validFrame,
+    k_note: kNote, k_frame: kFrame,
+    ...selfCache, ...crossCache,
+  }
+  const logitsBuf = new Array<Float32Array>(11)
+  const readFloat32 = async (t: ort.Tensor): Promise<Float32Array> => {
+    if (t.location === 'cpu') return t.data as Float32Array
+    return (await t.getData()) as Float32Array
+  }
+  try {
+    for (let i = 0; i < n; i++) {
+      const previous = i === 0 ? null : rows[i - 1]
+      const prevKnown = i === 0 ? null : known[i - 1]
+      for (let k = 0; k < 11; k++) {
+        idsBuf[k] = BigInt(previous ? (previous[k] ?? 0) : 0)
+        tokKnownBuf[k] = prevKnown && prevKnown[k] ? 1 : 0
+      }
+      const pitchRaw = Number(batch.note_pitch[i])
+      const masked = batch.note_masked[i] !== 0
+      const valid = batch.note_mask[i] !== 0
+      const pitchId = masked ? 128 : (valid ? Math.max(0, Math.min(127, pitchRaw)) : 0)
+      const isPrefix = i < prefixLen
+      ctxNoteBuf[0] = isPrefix ? 1 : 0
+      firstStepBuf[0] = i === 0 ? 1 : 0
+      pitchIdBuf[0] = BigInt(pitchId)
+      pitchValidBuf[0] = valid ? 1 : 0
+      qFrameBuf[0] = batch.note_onset_rel[i] / TAU
+      selfPosBuf[0] = i
+      const tokenIdsT = tensor('int64', idsBuf, [1, 11])
+      const tokenKnownT = tensor('bool', tokKnownBuf, [1, 11])
+      const ctxNoteT = tensor('bool', ctxNoteBuf, [1, 1])
+      const firstStepT = tensor('bool', firstStepBuf, [1, 1])
+      const pitchIdT = tensor('int64', pitchIdBuf, [1, 1])
+      const pitchValidT = tensor('bool', pitchValidBuf, [1, 1])
+      const qNoteT = tensor('float32', c.qNote.subarray(i * 3, i * 3 + 3), [1, 1, 3])
+      const qFrameT = tensor('float32', qFrameBuf, [1, 1])
+      const selfPosT = tensor('float32', selfPosBuf, [1, 1])
+      feeds.token_ids = tokenIdsT
+      feeds.token_known = tokenKnownT
+      feeds.context_note = ctxNoteT
+      feeds.first_step = firstStepT
+      feeds.pitch_id = pitchIdT
+      feeds.pitch_valid = pitchValidT
+      feeds.q_note = qNoteT
+      feeds.q_frame = qFrameT
+      feeds.self_pos = selfPosT
+      const out = await sessions.step.run(feeds)
+      disposeTensor(tokenIdsT); disposeTensor(tokenKnownT); disposeTensor(ctxNoteT); disposeTensor(firstStepT)
+      disposeTensor(pitchIdT); disposeTensor(pitchValidT); disposeTensor(qNoteT); disposeTensor(qFrameT); disposeTensor(selfPosT)
+      let row: number[]
+      if (isPrefix) {
+        row = [...prefixRows[i]]
+      } else {
+        for (let k = 0; k < 11; k++) logitsBuf[k] = await readFloat32(out[`logits${k}`])
+        row = constrain(logitsBuf, anchor)
+      }
+      for (let k = 0; k < 11; k++) disposeTensor(out[`logits${k}`])
+      for (let k = 0; k < 8; k++) {
+        const oldK = selfCache[`self_k${k}`]
+        const oldV = selfCache[`self_v${k}`]
+        const nextK = out[`new_self_k${k}`]
+        const nextV = out[`new_self_v${k}`]
+        selfCache[`self_k${k}`] = nextK
+        selfCache[`self_v${k}`] = nextV
+        feeds[`self_k${k}`] = nextK
+        feeds[`self_v${k}`] = nextV
+        disposeTensor(oldK)
+        disposeTensor(oldV)
+      }
+      rows.push(row)
+      known.push(new Array(11).fill(true))
+      const now = performance.now()
+      if (i === 0 || i === n - 1 || now - lastProgressAt >= 100) {
+        lastProgressAt = now
+        onNote(i + 1, n)
+      }
     }
-    const pitchRaw = Number(batch.note_pitch[i])
-    const masked = batch.note_masked[i] !== 0
-    const valid = batch.note_mask[i] !== 0
-    const pitchId = masked ? 128 : (valid ? Math.max(0, Math.min(127, pitchRaw)) : 0)
-    const feeds: Record<string, ort.Tensor> = {
-      token_ids: tensor('int64', ids, [1, 11]),
-      token_known: tensor('bool', tokKnown, [1, 11]),
-      context_note: tensor('bool', new Uint8Array([i < prefixLen ? 1 : 0]), [1, 1]),
-      first_step: tensor('bool', new Uint8Array([i === 0 ? 1 : 0]), [1, 1]),
-      pitch_id: tensor('int64', new BigInt64Array([BigInt(pitchId)]), [1, 1]),
-      pitch_valid: tensor('bool', new Uint8Array([valid ? 1 : 0]), [1, 1]),
-      memory_note: memoryNote,
-      memory_frame: memoryFrame,
-      valid_note: validNote,
-      valid_frame: validFrame,
-      q_note: tensor('float32', c.qNote.subarray(i * 3, i * 3 + 3), [1, 1, 3]),
-      q_frame: tensor('float32', new Float32Array([batch.note_onset_rel[i] / TAU]), [1, 1]),
-      k_note: kNote,
-      k_frame: kFrame,
-      self_pos: tensor('float32', new Float32Array([i]), [1, 1]),
-      ...selfCache,
-      ...crossCache,
-    }
-    const out = await sessions.step.run(feeds)
-    const logits = Array.from({ length: 11 }, (_, k) => out[`logits${k}`].data as Float32Array)
+  } finally {
+    disposeTensor(memoryNote); disposeTensor(memoryFrame); disposeTensor(validNote); disposeTensor(validFrame)
+    disposeTensor(kNote); disposeTensor(kFrame)
     for (let k = 0; k < 8; k++) {
-      selfCache[`self_k${k}`] = out[`new_self_k${k}`]
-      selfCache[`self_v${k}`] = out[`new_self_v${k}`]
+      disposeTensor(selfCache[`self_k${k}`]); disposeTensor(selfCache[`self_v${k}`])
+      disposeTensor(crossCache[`cross_k${k}`]); disposeTensor(crossCache[`cross_v${k}`])
     }
-    const row = i < prefixLen ? [...prefixRows[i]] : constrain(logits, anchor)
-    rows.push(row)
-    known.push(new Array(11).fill(true))
-    onNote(i + 1, n)
   }
-  return {
-    rows,
-    beat: encOut.beat_probs.data as Float32Array,
-    phase: encOut.phase.data as Float32Array,
-  }
+  return { rows, beat, phase }
 }
 
 async function runDuet(

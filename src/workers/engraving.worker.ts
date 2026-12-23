@@ -33,6 +33,7 @@ const PYTHON_FILES = [
 ]
 
 let pyodide: PyodideInterface | null = null
+let pyodidePromise: Promise<PyodideInterface> | null = null
 
 async function mountPythonFiles(py: PyodideInterface): Promise<void> {
   py.FS.mkdirTree('/duet/readable')
@@ -49,15 +50,22 @@ async function mountPythonFiles(py: PyodideInterface): Promise<void> {
 
 async function ensurePyodide(emit: (progress: Record<string, unknown>) => void): Promise<PyodideInterface> {
   if (pyodide) return pyodide
-  emit({ stage: 'pyodide', progress: 0.02, message: '启动浏览器内 Python 排版环境' })
-  const py = await loadPyodide({ indexURL: PYODIDE_INDEX })
-  emit({ stage: 'pyodide', progress: 0.18, message: '加载 NumPy / SciPy / Pandas' })
-  await py.loadPackage(['numpy', 'scipy', 'pandas'])
-  emit({ stage: 'pyodide', progress: 0.7, message: '挂载 DuET 可读化引擎（1:1 原版）' })
-  await mountPythonFiles(py)
-  py.runPython("import sys; sys.path.insert(0, '/'); import duet_bridge")
-  pyodide = py
-  return py
+  if (pyodidePromise) return pyodidePromise
+  pyodidePromise = (async () => {
+    emit({ stage: 'pyodide', progress: 0.02, message: '启动浏览器内 Python 排版环境' })
+    const py = await loadPyodide({ indexURL: PYODIDE_INDEX })
+    emit({ stage: 'pyodide', progress: 0.28, message: '加载 NumPy（已内置轻量排版兼容壳）' })
+    await py.loadPackage(['numpy'])
+    emit({ stage: 'pyodide', progress: 0.72, message: '挂载 DuET 可读化引擎（1:1 原版）' })
+    await mountPythonFiles(py)
+    py.runPython("import sys; sys.path.insert(0, '/'); import duet_bridge")
+    pyodide = py
+    return py
+  })().catch((err) => {
+    pyodidePromise = null
+    throw err
+  })
+  return pyodidePromise
 }
 
 self.onmessage = async (event: MessageEvent) => {
@@ -65,7 +73,17 @@ self.onmessage = async (event: MessageEvent) => {
   const emit = (progress: Record<string, unknown>) => self.postMessage({ type: 'progress', id: data.id, progress })
   if (data.type === 'clear-cache') {
     pyodide = null
+    pyodidePromise = null
     self.postMessage({ type: 'cleared', id: data.id })
+    return
+  }
+  if (data.type === 'preload') {
+    try {
+      await ensurePyodide(() => {})
+      self.postMessage({ type: 'result', id: data.id, result: { ready: true } })
+    } catch (error) {
+      self.postMessage({ type: 'error', id: data.id, error: error instanceof Error ? error.message : String(error) })
+    }
     return
   }
   if (data.type !== 'engrave') return

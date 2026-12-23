@@ -40,13 +40,15 @@ export class TranskunModel {
   ): Promise<{ s: Float32Array; ctx: Float32Array; t: number }> {
     if (!this.session) throw new Error('TranskunModel has not been loaded yet.')
     const input = new ort.Tensor('float32', features, [1, nFrame, nMels, nWindows])
+    let sTensor: ort.Tensor | undefined
+    let ctxTensor: ort.Tensor | undefined
     try {
       const results = await this.session.run({ featuresBatch: input })
-      const sTensor = results['S']
-      const ctxTensor = results['ctx']
+      sTensor = results['S']
+      ctxTensor = results['ctx']
       return {
-        s: sTensor.data as Float32Array,
-        ctx: ctxTensor.data as Float32Array,
+        s: new Float32Array(sTensor.data as Float32Array),
+        ctx: new Float32Array(ctxTensor.data as Float32Array),
         t: sTensor.dims[0],
       }
     } catch (error) {
@@ -56,6 +58,10 @@ export class TranskunModel {
         return this.run(features, nFrame, nMels, nWindows)
       }
       throw error
+    } finally {
+      sTensor?.dispose?.()
+      ctxTensor?.dispose?.()
+      input.dispose?.()
     }
   }
 }
@@ -81,10 +87,21 @@ export class TranskunHeadsModel {
   async run(attr: Float32Array, n: number): Promise<{ velLogits: Float32Array; ofRaw: Float32Array }> {
     if (!this.session) throw new Error('TranskunHeadsModel has not been loaded yet.')
     if (n === 0) return { velLogits: new Float32Array(0), ofRaw: new Float32Array(0) }
-    const results = await this.session.run({ attr: new ort.Tensor('float32', attr, [n, 768]) })
-    return {
-      velLogits: results['velLogits'].data as Float32Array,
-      ofRaw: results['ofRaw'].data as Float32Array,
+    const attrTensor = new ort.Tensor('float32', attr, [n, 768])
+    let velTensor: ort.Tensor | undefined
+    let ofTensor: ort.Tensor | undefined
+    try {
+      const results = await this.session.run({ attr: attrTensor })
+      velTensor = results['velLogits']
+      ofTensor = results['ofRaw']
+      return {
+        velLogits: new Float32Array(velTensor.data as Float32Array),
+        ofRaw: new Float32Array(ofTensor.data as Float32Array),
+      }
+    } finally {
+      velTensor?.dispose?.()
+      ofTensor?.dispose?.()
+      attrTensor.dispose?.()
     }
   }
 }

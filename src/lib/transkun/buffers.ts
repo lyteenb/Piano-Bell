@@ -11,6 +11,9 @@ export interface TranskunBuffers {
   /** Precomputed nonzero rfft-bin range per mel filter (triangular filters are mostly zero). */
   melFirst: Int32Array
   melLast: Int32Array
+  /** Compact contiguous row-major sparse mel weights indexed by melOffsets[m] + (k - melFirst[m]). */
+  melOffsets: Int32Array
+  melWeights: Float32Array
 }
 
 async function fetchBinary(url: string): Promise<ArrayBuffer> {
@@ -71,5 +74,21 @@ export async function loadTranskunBuffers(baseUrl: string): Promise<TranskunBuff
     melLast[m] = last < 0 ? -1 : last
   }
 
-  return { params, freq2mels, windows, symbols, melFirst, melLast }
+  const melOffsets = new Int32Array(nMels)
+  let totalWeights = 0
+  for (let m = 0; m < nMels; m++) {
+    melOffsets[m] = totalWeights
+    if (melLast[m] >= melFirst[m]) totalWeights += melLast[m] - melFirst[m] + 1
+  }
+  const melWeights = new Float32Array(totalWeights)
+  for (let m = 0; m < nMels; m++) {
+    const first = melFirst[m]
+    const last = melLast[m]
+    const base = melOffsets[m]
+    for (let k = first; k <= last; k++) {
+      melWeights[base + (k - first)] = freq2mels[k * nMels + m]
+    }
+  }
+
+  return { params, freq2mels, windows, symbols, melFirst, melLast, melOffsets, melWeights }
 }

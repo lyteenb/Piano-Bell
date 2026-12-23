@@ -1,8 +1,9 @@
 import vocabulary from './duet/vocabulary.json'
-import { writeMidi } from './midi'
-import { runDuetInference, runEngraving } from './workers'
+import { writeBeatMappedScoreMidi, writeMidi } from './midi'
+import { enforceMonotonicSyncPoints, parseMusicXmlBars } from './scoreSync'
+import { preloadEngraving, runDuetInference, runEngraving } from './workers'
 import type {
-  DuetArtifacts, DuetFrame, DuetRecord, EngravingConfig, MidiNoteEvent, ParsedMidi, SyncMap, SyncPoint, TranskunResult,
+  DuetArtifacts, DuetFrame, DuetRecord, EngravedBar, EngravingConfig, MidiNoteEvent, ParsedMidi, SyncMap, SyncPoint, TranskunResult,
 } from './types'
 
 function sortPerformanceNotes(notes: MidiNoteEvent[]): MidiNoteEvent[] {
@@ -66,7 +67,7 @@ function performanceToScoreBeat(sync: SyncMap, seconds: number): number {
   return a.scoreBeat + (b.scoreBeat - a.scoreBeat) * u
 }
 
-function scorePedalEvents(pedal: ParsedMidi['pedal'], sync: SyncMap, scoreDurationSeconds: number): ParsedMidi['pedal'] {
+function scorePedalEvents(pedal: ParsedMidi['pedal'], sync: SyncMap, scoreDurationSeconds: number, secondsPerBeat = 0.5): ParsedMidi['pedal'] {
   if (!pedal.length) return []
   const ordered = pedal
     .map((event, index) => ({ time: Number(event.time), value: Number(event.value), index }))
@@ -76,8 +77,8 @@ function scorePedalEvents(pedal: ParsedMidi['pedal'], sync: SyncMap, scoreDurati
   const limit = Math.max(0, Number.isFinite(scoreDurationSeconds) ? scoreDurationSeconds : 0)
   const mapped: ParsedMidi['pedal'] = []
   for (const event of ordered) {
-    const seconds = Math.min(limit, Math.max(0, performanceToScoreBeat(sync, event.time) * 0.5))
-    const value = event.value >= 64 ? 127 : 0
+    const seconds = Math.min(limit, Math.max(0, performanceToScoreBeat(sync, event.time) * secondsPerBeat))
+    const value = Math.max(0, Math.min(127, Math.round(event.value)))
     const previous = mapped[mapped.length - 1]
     if (previous && Math.abs(previous.time - seconds) < 1e-6) previous.value = value
     else mapped.push({ time: seconds, value })
@@ -88,30 +89,95 @@ function scorePedalEvents(pedal: ParsedMidi['pedal'], sync: SyncMap, scoreDurati
   return mapped
 }
 
-function buildScoreMidi(scoreNotes: number[][], pedal: ParsedMidi['pedal'] = []): Uint8Array {
-  const notes: MidiNoteEvent[] = scoreNotes.filter((row) => row[2] > 0).map((row, index) => ({
-    id: `score-${index}`, track: row[3] >= 1 ? 1 : 0,
-    // The score MIDI has always been exported on channel 0; performance hand channels must not alter it.
-    channel: 0,
-    pitch: row[0], velocity: 80, start: row[1] * 0.5, end: (row[1] + row[2]) * 0.5, staff: row[3],
-  }))
-  return writeMidi(notes, { pedal, ppq: 480, tempoMicroseconds: 500000 })
+function buildScoreMidi(
+  scoreNotes: number[][],
+  pedal: ParsedMidi['pedal'] = [],
+  bpm = 120,
+  originBeats = 0,
+  bars?: EngravedBar[],
+): Uint8Array {
+  const safeBpm = Number.isFinite(bpm) && bpm >= 20 && bpm <= 300 ? bpm : 120
+  const secondsPerBeat = 60 / safeBpm
+  const tempoMicroseconds = Math.round(1_000_000 * secondsPerBeat)
+  const notes: MidiNoteEvent[] = scoreNotes.filter((row) => row[2] > 0).map((row, index) => {
+    const startBeat = Math.max(0, row[1] - originBeats)
+    return {
+      id: `score-${index}`, track: row[3] >= 1 ? 1 : 0,
+      channel: 0,
+      pitch: row[0], velocity: 80, start: startBeat * secondsPerBeat, end: (startBeat + row[2]) * secondsPerBeat, staff: row[3],
+    }
+  })
+  const firstBar = bars?.[0]
+  const timeSignatures = firstBar ? [{ tick: 0, time: 0, numerator: firstBar.numerator, denominator: firstBar.denominator }] : undefined
+  return writeMidi(notes, { pedal, ppq: 480, tempoMicroseconds, timeSignatures, pedalChannels: [0] })
 }
 
-function buildSync(performance: ParsedMidi, records: DuetRecord[], sorted: MidiNoteEvent[], barStarts: number[], barLengths: number[], duration: number): SyncMap {
+function buildSync(
+  performance: ParsedMidi,
+  records: DuetRecord[],
+  sorted: MidiNoteEvent[],
+  barStarts: number[],
+  barLengths: number[],
+  duration: number,
+  engraving: {
+    musicxml: string
+    summary?: Record<string, unknown>
+    engraved_bars?: Array<{ index: number; number: number; start_beat: number; length_beats: number; numerator: number; denominator: number; pickup?: boolean }>
+    engraved_sync?: Array<[number, number, number, number, number, number?]>
+  },
+): SyncMap {
+  void performance
+  const rawBars: EngravedBar[] = engraving.engraved_bars?.length
+    ? engraving.engraved_bars.map((b) => ({
+        index: b.index, number: b.number, startBeat: b.start_beat, lengthBeats: b.length_beats,
+        numerator: b.numerator, denominator: b.denominator, pickup: Boolean(b.pickup),
+      }))
+    : parseMusicXmlBars(engraving.musicxml)
+
+  const summaryOrigin = Number(engraving.summary?.origin_beats ?? 0)
+  const originBeats = Number.isFinite(summaryOrigin) ? summaryOrigin : 0
+  const rawTempo = Number(engraving.summary?.tempo ?? 120)
+  const bpm = Number.isFinite(rawTempo) && rawTempo >= 20 && rawTempo <= 300 ? rawTempo : 120
+  const barTotal = rawBars.length
+    ? rawBars[rawBars.length - 1].startBeat + rawBars[rawBars.length - 1].lengthBeats
+    : (barStarts.length ? (barStarts[barStarts.length - 1] + (barLengths[barLengths.length - 1] ?? 0)) : 0)
+
+  if (engraving.engraved_sync && engraving.engraved_sync.length > 0) {
+    const engravedPoints: SyncPoint[] = []
+    for (const row of engraving.engraved_sync) {
+      if (row[5]) continue
+      const [inputId, perfTime, scoreBeat, scoreBar, pitch] = row
+      if (!Number.isFinite(perfTime) || !Number.isFinite(scoreBeat)) continue
+      engravedPoints.push({ inputId, scoreBar, scoreBeat: Math.max(0, scoreBeat), performanceTime: Math.max(0, perfTime), pitch })
+    }
+    if (!engravedPoints.length) {
+      for (const row of engraving.engraved_sync) {
+        const [inputId, perfTime, scoreBeat, scoreBar, pitch] = row
+        if (!Number.isFinite(perfTime) || !Number.isFinite(scoreBeat)) continue
+        engravedPoints.push({ inputId, scoreBar, scoreBeat: Math.max(0, scoreBeat), performanceTime: Math.max(0, perfTime), pitch })
+      }
+    }
+    const points = enforceMonotonicSyncPoints(engravedPoints)
+    return {
+      duration, scoreDurationQuarters: Math.max(barTotal, points[points.length - 1]?.scoreBeat ?? 0),
+      bpm, points, bars: rawBars.length ? rawBars : undefined, originBeats, engraved: true,
+    }
+  }
+
   const points: SyncPoint[] = []
   for (const record of records) {
     const perf = sorted[record.input_id]
     if (!perf) continue
     const barIndex = Math.max(0, Math.min(barStarts.length - 1, record.bar))
     const fraction = vocabulary.fraction_ticks[record.row[2]] ?? 0
-    const beat = (barStarts[barIndex] ?? 0) + record.row[1] + fraction / 480
+    const beat = Math.max(0, (barStarts[barIndex] ?? 0) + record.row[1] + fraction / 480 - originBeats)
     points.push({ inputId: record.input_id, scoreBar: record.bar, scoreBeat: beat, performanceTime: perf.start, pitch: record.pitch })
   }
-  points.sort((a, b) => a.performanceTime - b.performanceTime || a.scoreBeat - b.scoreBeat)
-  const lastBar = barStarts.length ? (barStarts[barStarts.length - 1] + (barLengths[barLengths.length - 1] ?? 0)) : 0
-  void performance
-  return { duration, scoreDurationQuarters: lastBar, bpm: 120, points }
+  const monotonic = enforceMonotonicSyncPoints(points)
+  return {
+    duration, scoreDurationQuarters: Math.max(barTotal, monotonic[monotonic.length - 1]?.scoreBeat ?? 0),
+    bpm, points: monotonic, bars: rawBars.length ? rawBars : undefined, originBeats, engraved: false,
+  }
 }
 
 async function engraveFromRecords(
@@ -145,13 +211,23 @@ async function engraveFromRecords(
       step: stage === 'pyodide' ? 'pyodide' : 'engrave',
     })
   })
-  const sync = buildSync(normalized, records, sorted, engraving.bar_starts, engraving.bar_lengths, duration)
+  const sync = buildSync(normalized, records, sorted, engraving.bar_starts, engraving.bar_lengths, duration, engraving)
+  const originBeats = sync.originBeats ?? 0
+  const secondsPerBeat = 60 / (sync.bpm || 120)
   let scoreEndBeat = Number.isFinite(sync.scoreDurationQuarters) ? Math.max(0, sync.scoreDurationQuarters) : 0
   for (const row of engraving.score_notes) {
-    const endBeat = Number(row[1]) + Number(row[2])
+    const endBeat = Math.max(0, Number(row[1]) - originBeats) + Number(row[2])
     if (Number.isFinite(endBeat)) scoreEndBeat = Math.max(scoreEndBeat, endBeat)
   }
-  const scoreMidi = buildScoreMidi(engraving.score_notes, scorePedalEvents(normalized.pedal, sync, scoreEndBeat * 0.5))
+  const scoreMidi = engraving.beat_mapped_midi && engraving.beat_mapped_midi.notes?.length
+    ? writeBeatMappedScoreMidi(engraving.beat_mapped_midi)
+    : buildScoreMidi(
+      engraving.score_notes,
+      scorePedalEvents(normalized.pedal, sync, scoreEndBeat * secondsPerBeat, secondsPerBeat),
+      sync.bpm,
+      originBeats,
+      sync.bars,
+    )
   onProgress({ stage: 'done', progress: 1, message: 'DuET 完成', step: 'complete' })
   return {
     musicxml: engraving.musicxml,
@@ -162,7 +238,7 @@ async function engraveFromRecords(
       summary: engraving.summary,
       input_notes: sorted.length,
       windows: Math.ceil((Math.max(...sorted.map((n) => n.start)) + 32) / 32),
-      model: 'Wayne42/DuET epoch83 · ONNX FP32 · WebGPU',
+      model: 'Wayne42/DuET epoch83 · ONNX FP32 · WASM SIMD',
       cleanup_policy: 'DuET input is always the raw Transkun/imported performance MIDI; optional cleanup only affects playback/export.',
     },
     sync, engravingConfig,
@@ -177,7 +253,8 @@ export async function runDuetPipeline(
   const notes = normalized.notes
   if (!notes.length) throw new Error('没有可用于 DuET 的有效音符。')
   const duration = Math.max(normalized.duration, ...notes.map((n) => n.end))
-  onProgress({ stage: 'duet', progress: 0.02, message: '启动 DuET FP32 / WebGPU', step: 'duet-model' })
+  preloadEngraving()
+  onProgress({ stage: 'duet', progress: 0.02, message: '启动 DuET FP32 / WASM SIMD', step: 'duet-model' })
   const duet = await runDuetInference(notes, normalized.pedal, duration, (p) => {
     const raw = Number(p.progress ?? 0)
     const stage = String(p.stage ?? 'duet')

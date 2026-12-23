@@ -134,9 +134,10 @@ export class SynthPiano {
     this.voices.push({ endAt: releaseAt + SYNTH_VOICE_END_PADDING_SECONDS, nodes, gain, stealing: false })
   }
 
-  start(song: ParsedMidi, fromTime = 0, volume = 0.8): void {
+  start(song: ParsedMidi, fromTime = 0, volume = 0.8, rate = 1): void {
     this.stopAll()
     const ctx = this.ensureContext()
+    const safeRate = Number.isFinite(rate) ? Math.max(0.25, Math.min(2, rate)) : 1
     this.volume = volume
     const spans = buildPianoSpans(song)
     this.spans = spans
@@ -149,29 +150,30 @@ export class SynthPiano {
         break
       }
       if (span.end > time) {
-        const duration = Math.min(MAX_SYNTH_NOTE_SECONDS, Math.max(MIN_SYNTH_NOTE_SECONDS, span.end - time))
+        const duration = Math.min(MAX_SYNTH_NOTE_SECONDS, Math.max(MIN_SYNTH_NOTE_SECONDS, (span.end - time) / safeRate))
         this.scheduleVoice(span.note, ctx.currentTime + 0.02, duration)
       }
     }
     this.nextIndex = firstFuture
-    this.scheduleAhead(time)
+    this.scheduleAhead(time, safeRate)
   }
 
   /** Schedule only notes entering the short look-ahead window instead of building thousands of nodes at once. */
-  scheduleAhead(currentTime: number): void {
+  scheduleAhead(currentTime: number, rate = 1): void {
     const ctx = this.ctx
     if (!ctx || ctx.state === 'closed') return
+    const safeRate = Number.isFinite(rate) ? Math.max(0.25, Math.min(2, rate)) : 1
     this.pruneVoices(ctx)
     if (!this.spans.length || this.nextIndex >= this.spans.length) return
-    const horizon = currentTime + SYNTH_LOOKAHEAD_SECONDS
+    const horizon = currentTime + SYNTH_LOOKAHEAD_SECONDS * safeRate
     while (this.nextIndex < this.spans.length) {
       const span = this.spans[this.nextIndex]
       if (span.start > horizon) break
       this.nextIndex += 1
       if (span.end <= currentTime) continue
-      const delay = Math.max(0, span.start - currentTime)
+      const delay = Math.max(0, (span.start - currentTime) / safeRate)
       const when = ctx.currentTime + Math.max(0.015, delay + 0.01)
-      const duration = Math.min(MAX_SYNTH_NOTE_SECONDS, Math.max(MIN_SYNTH_NOTE_SECONDS, span.end - Math.max(span.start, currentTime)))
+      const duration = Math.min(MAX_SYNTH_NOTE_SECONDS, Math.max(MIN_SYNTH_NOTE_SECONDS, (span.end - Math.max(span.start, currentTime)) / safeRate))
       this.scheduleVoice(span.note, when, duration)
     }
   }
@@ -202,6 +204,7 @@ export class PlaybackEngine {
   private sampler = new SampledPiano(() => this.ensureAudioContext())
   private activePiano: 'synth' | 'sample' | null = null
   private pianoQuality: PianoQuality = DEFAULT_PIANO_QUALITY
+  private playbackRate = 1
   private lastDriftCheck = 0
   private playToken = 0
 
@@ -231,12 +234,12 @@ export class PlaybackEngine {
     const quality = this.pianoQuality
     if (pianoSampleBank.isReadyFor(song, quality)) {
       this.synth.stopAll()
-      this.sampler.start(song, this.getTime(), 0.8, quality)
+      this.sampler.start(song, this.getTime(), 0.8, quality, this.playbackRate)
       this.activePiano = 'sample'
       return
     }
     this.sampler.stopAll()
-    this.synth.start(song, this.getTime())
+    this.synth.start(song, this.getTime(), 0.8, this.playbackRate)
     this.activePiano = 'synth'
     if (pianoSampleBank.getStatus().state === 'error') return
     void pianoSampleBank.prepareSong(song, quality).then((status) => {
@@ -244,7 +247,7 @@ export class PlaybackEngine {
       if (!this.playing || token !== this.playToken || this.pianoQuality !== quality || this.usesOriginalAudio() || this.song !== song || this.activePiano === 'sample') return
       const time = this.getTime()
       this.synth.stopAll()
-      this.sampler.start(song, time, 0.8, quality)
+      this.sampler.start(song, time, 0.8, quality, this.playbackRate)
       this.activePiano = 'sample'
     })
   }
@@ -267,7 +270,7 @@ export class PlaybackEngine {
       const time = this.getTime()
       this.synth.stopAll()
       this.sampler.stopAll()
-      this.sampler.start(song, time, 0.8, quality)
+      this.sampler.start(song, time, 0.8, quality, this.playbackRate)
       this.activePiano = 'sample'
       return
     }
@@ -278,7 +281,7 @@ export class PlaybackEngine {
       const time = this.getTime()
       this.synth.stopAll()
       this.sampler.stopAll()
-      this.sampler.start(song, time, 0.8, quality)
+      this.sampler.start(song, time, 0.8, quality, this.playbackRate)
       this.activePiano = 'sample'
     })
   }
@@ -320,11 +323,30 @@ export class PlaybackEngine {
   setAudioEnabled(enabled: boolean): void { this.audioEnabled = enabled }
   setMediaOffset(offset: number): void { this.mediaOffset = offset }
 
+  getPlaybackRate(): number { return this.playbackRate }
+  setPlaybackRate(rate: number): void {
+    const next = Number.isFinite(rate) ? Math.max(0.25, Math.min(2, rate)) : 1
+    if (Math.abs(next - this.playbackRate) < 1e-4) return
+    if (this.playing) {
+      this.baseTime = this.getTime()
+      this.anchorWall = performance.now()
+    }
+    this.playbackRate = next
+    if (this.media) {
+      try { this.media.playbackRate = next } catch { /* noop */ }
+    }
+    if (this.playing && !this.usesOriginalAudio() && this.song) {
+      this.synth.stopAll()
+      this.sampler.stopAll()
+      this.startPianoForToken(this.song, ++this.playToken)
+    }
+  }
+
   getDuration(): number { return this.duration }
 
   getTime(): number {
     if (!this.playing) return Math.min(this.duration, Math.max(0, this.baseTime))
-    const elapsed = (performance.now() - this.anchorWall) / 1000
+    const elapsed = ((performance.now() - this.anchorWall) / 1000) * this.playbackRate
     return Math.min(this.duration, Math.max(0, this.baseTime + elapsed))
   }
 
@@ -346,6 +368,7 @@ export class PlaybackEngine {
       const target = this.mediaTarget(t)
       if (target >= 0 && target < this.mediaLimit()) {
         this.media.currentTime = target
+        try { this.media.playbackRate = this.playbackRate } catch { /* noop */ }
         this.media.play().catch(() => undefined)
       }
       return
@@ -398,8 +421,8 @@ export class PlaybackEngine {
   tick(): number {
     const t = this.getTime()
     if (this.playing) {
-      if (this.activePiano === 'sample') this.sampler.scheduleAhead(t)
-      else if (this.activePiano === 'synth') this.synth.scheduleAhead(t)
+      if (this.activePiano === 'sample') this.sampler.scheduleAhead(t, this.playbackRate)
+      else if (this.activePiano === 'synth') this.synth.scheduleAhead(t, this.playbackRate)
     }
     if (this.playing && this.usesOriginalAudio()) {
       const now = performance.now()

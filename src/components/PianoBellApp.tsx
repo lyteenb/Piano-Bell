@@ -10,7 +10,7 @@ import {
 import { notifications } from '@mantine/notifications'
 import { IconAlertCircle, IconHelpCircle, IconSettings } from '@tabler/icons-react'
 import type { AppMode, AudioSourceMode, CleanupOptions, EngravingConfig, ParsedMidi, PianoQuality, ProjectRecord } from '../lib/types'
-import { DEFAULT_ENGRAVING_CONFIG, normalizeCleanupOptions } from '../lib/types'
+import { DEFAULT_ENGRAVING_CONFIG, defaultCleanupOptions, normalizeCleanupOptions } from '../lib/types'
 import { buildProjectRecord, normalizeAudioSource, normalizePianoQuality, patchStudio, setProgress, studioStore } from '../lib/store'
 import {
   checkWebGpuSupport, computePcmPeaks, isMidiFile, isVideoFile, sliceMonoAudio, type MonoAudio,
@@ -19,8 +19,8 @@ import {
   audioPrepLabel, audioPrepOverallProgress, cancelAudioPrepTask, ensureAudioPrepTask, markAudioPrepSubmitted,
   type AudioPrepHandle,
 } from '../lib/audioPrep'
-import { parseMidiFile, writeMidi } from '../lib/midi'
-import { buildPlaybackMidi } from '../lib/cleanup'
+import { parseDuetScoreMidiForPlayback, parseMidiFile, writeCleanedDuetScoreMidi, writeMidi } from '../lib/midi'
+import { resolvePlaybackMidi } from '../lib/cleanup'
 import { performanceFromTranskun, reengraveWithConfig, runDuetPipeline } from '../lib/pipeline'
 import type { PipelineStepId } from '../lib/pipelineSteps'
 import {
@@ -28,7 +28,7 @@ import {
   downloadText, duetFromProjectRecord, duetToProjectRecord, listProjects, loadProjectMedia, newProjectId,
   safeDownloadBase, saveProject, saveProjectMedia,
 } from '../lib/projectStore'
-import { clearWorkerCaches, transcribePcm } from '../lib/workers'
+import { cancelAllWorkers, clearWorkerCaches, preloadEngraving, transcribePcm } from '../lib/workers'
 import { createDemoPerformance } from '../lib/demo'
 import { getDefaultModelSources, getModelSources, setModelSources, type ModelSources } from '../lib/modelSource'
 import { cloneSettings, DEFAULT_VISUAL_SETTINGS, normalizeVisualSettings, type VisualSettings } from '../lib/visualizer/settings'
@@ -79,6 +79,27 @@ async function waitForAudioPrep(handle: AudioPrepHandle, projectId: string): Pro
   }
 }
 
+function GlobalBusyBanner({ onCancel }: { onCancel: () => void }) {
+  const busy = useStore(studioStore, (s) => s.busy)
+  const progress = useStore(studioStore, (s) => s.progress)
+  if (!busy) return null
+  return (
+    <div className="global-busy">
+      <Group gap="xs" justify="space-between" wrap="nowrap" mb={6}>
+        <Group gap="xs" wrap="nowrap" style={{ minWidth: 0 }}>
+          <span className="busy-dot" />
+          <strong style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{progress.message || '端侧推理中'}</strong>
+        </Group>
+        <Group gap={6} wrap="nowrap">
+          <span className="mono">{Math.round(progress.progress * 100)}%</span>
+          <Button size="compact-xs" variant="subtle" color="gray" onClick={onCancel}>取消</Button>
+        </Group>
+      </Group>
+      <Progress value={progress.progress * 100} color="felt" size="xs" />
+    </div>
+  )
+}
+
 export function PianoBellApp({ routeMode }: { routeMode?: AppMode }) {
   const navigate = useNavigate()
   const queryClient = useQueryClient()
@@ -86,12 +107,15 @@ export function PianoBellApp({ routeMode }: { routeMode?: AppMode }) {
   const [dragging, setDragging] = useState(false)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [helpOpen, setHelpOpen] = useState(false)
+  const [stageUiHidden, setStageUiHidden] = useState(false)
   const [modelSources, setSources] = useState<ModelSources>(() => getDefaultModelSources())
   const [pendingMedia, setPendingMedia] = useState<PendingMedia | null>(null)
   const pendingMediaRef = useRef<PendingMedia | null>(null)
   const [pendingMidi, setPendingMidi] = useState<File | null>(null)
   const pendingMidiRef = useRef<File | null>(null)
   const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const savedMediaIdRef = useRef<string | null>(null)
+  const runTokenRef = useRef(0)
   const recentQuery = useQuery({ queryKey: ['recent-projects'], queryFn: listProjects, staleTime: 0 })
 
   useEffect(() => { setSources(getModelSources()) }, [])
@@ -104,8 +128,15 @@ export function PianoBellApp({ routeMode }: { routeMode?: AppMode }) {
   }, [])
   useEffect(() => { patchStudio({ recentProjects: recentQuery.data ?? [] }) }, [recentQuery.data])
   useEffect(() => {
-    if (routeMode && studioStore.state.projectId && routeMode !== studioStore.state.mode) patchStudio({ mode: routeMode })
-  }, [routeMode])
+    if (routeMode && studioStore.state.projectId && routeMode !== studioStore.state.mode) {
+      patchStudio({ mode: routeMode })
+    } else if (routeMode && routeMode !== 'input' && !studioStore.state.projectId) {
+      void navigate({ to: '/', replace: true })
+    }
+  }, [routeMode, navigate])
+  useEffect(() => {
+    if (state.mode !== 'perform' && stageUiHidden) setStageUiHidden(false)
+  }, [state.mode, stageUiHidden])
   useEffect(() => () => {
     const pendingUrl = pendingMediaRef.current?.url
     if (pendingUrl) URL.revokeObjectURL(pendingUrl)
@@ -113,7 +144,7 @@ export function PianoBellApp({ routeMode }: { routeMode?: AppMode }) {
 
   const invalidateRecent = async () => { await queryClient.invalidateQueries({ queryKey: ['recent-projects'] }) }
 
-  const saveNow = async (silent = true): Promise<void> => {
+  const saveNow = async (silent = true, forceMedia = false): Promise<void> => {
     const current = studioStore.state
     if (!current.projectId) return
     try {
@@ -121,12 +152,21 @@ export function PianoBellApp({ routeMode }: { routeMode?: AppMode }) {
       if (current.duetArtifacts) record.duet = duetToProjectRecord(current.duetArtifacts)
       if (current.duetArtifacts) record.stage = current.mode === 'input' || current.mode === 'transcribe' ? 'review' : current.mode
       await saveProject(record)
-      if (current.sourceBlob) await saveProjectMedia(current.projectId, current.sourceBlob)
+      if (current.sourceBlob && (forceMedia || savedMediaIdRef.current !== current.projectId)) {
+        await saveProjectMedia(current.projectId, current.sourceBlob)
+        savedMediaIdRef.current = current.projectId
+      }
       await invalidateRecent()
       if (!silent) notifications.show({ color: 'teal', title: '已保存到本机', message: '项目库中已更新。' })
     } catch (error) {
       if (!silent) notifications.show({ color: 'red', title: '保存失败', message: error instanceof Error ? error.message : String(error) })
     }
+  }
+  const handleCancelTask = () => {
+    runTokenRef.current += 1
+    cancelAllWorkers()
+    patchStudio({ busy: false, error: null, progress: { stage: '', progress: 0, message: '任务已取消' } })
+    notifications.show({ color: 'gray', title: '已取消当前任务', message: '已中止正在进行的端侧推理。' })
   }
   const scheduleSave = () => {
     if (saveTimer.current) clearTimeout(saveTimer.current)
@@ -138,25 +178,37 @@ export function PianoBellApp({ routeMode }: { routeMode?: AppMode }) {
     if (studioStore.state.projectId) void navigate({ to: '/studio', search: { mode } as any })
   }
 
-  const updatePlaybackFromCleanup = (options: CleanupOptions, performance: ParsedMidi | null) => buildPlaybackMidi(performance, options)
+  const updatePlaybackFromCleanup = (
+    options: CleanupOptions,
+    performance: ParsedMidi | null,
+    duet: typeof studioStore.state.duetArtifacts = null,
+    skipDuet = false,
+  ) => resolvePlaybackMidi(performance, duet, options, skipDuet)
 
   const runDuet = async (performance?: ParsedMidi, baseProgress = 0) => {
     const current = studioStore.state
     const perf = performance ?? current.performanceMidi
     const title = current.projectName || projectNameFromFile(current.sourceName)
+    const token = ++runTokenRef.current
+    const activeProjectId = current.projectId
     if (!perf) return
     patchStudio({ busy: true, error: null, skipDuet: false })
-    setProgress('duet', baseProgress, '启动 DuET FP32 / WebGPU', baseProgress >= 0.5 ? 'hygiene' : undefined)
+    setProgress('duet', baseProgress, '启动 DuET FP32 / WASM SIMD', baseProgress >= 0.5 ? 'hygiene' : undefined)
     try {
       const artifacts = await runDuetPipeline(perf, title, studioStore.state.engravingConfig, (p) => {
+        if (runTokenRef.current !== token || studioStore.state.projectId !== activeProjectId) return
         const local = Math.max(0, Math.min(1, Number(p.progress ?? 0)))
         const step = typeof p.step === 'string' ? p.step as PipelineStepId : undefined
         setProgress(String(p.stage ?? 'duet'), baseProgress + local * (1 - baseProgress), String(p.message ?? 'DuET 推理中'), step)
       })
-      patchStudio({ duetArtifacts: artifacts, busy: false, error: null, mode: 'score', skipDuet: false })
+      if (runTokenRef.current !== token || studioStore.state.projectId !== activeProjectId) return
+      const nextCleanup = normalizeCleanupOptions(studioStore.state.cleanupOptions, { skipDuet: false })
+      const { playback, cleaned } = updatePlaybackFromCleanup(nextCleanup, perf, artifacts, false)
+      patchStudio({ duetArtifacts: artifacts, cleanupOptions: nextCleanup, playbackMidi: playback, cleanedResult: cleaned, busy: false, error: null, mode: 'score', skipDuet: false })
       await saveNow(true)
-      notifications.show({ color: 'teal', title: 'DuET 完成', message: 'MusicXML、review 与同步映射已生成。' })
+      notifications.show({ color: 'teal', title: 'DuET 完成', message: 'MusicXML、score.midi、review 与同步映射已生成。' })
     } catch (error) {
+      if (runTokenRef.current !== token || studioStore.state.projectId !== activeProjectId) return
       const message = error instanceof Error ? error.message : String(error)
       patchStudio({ busy: false, error: message, mode: 'review' })
       notifications.show({ color: 'red', title: 'DuET 推理失败', message })
@@ -172,6 +224,9 @@ export function PianoBellApp({ routeMode }: { routeMode?: AppMode }) {
       if (oldUrl) URL.revokeObjectURL(oldUrl)
       const musicxml = files['score.musicxml'] ? strFromU8(files['score.musicxml']) : saved.duet?.musicxml
       const duet = saved.duet && musicxml ? duetFromProjectRecord({ ...saved.duet, musicxml }) : null
+      if (duet && files['score.mid'] && files['score.mid'].byteLength > 0) {
+        duet.scoreMidi = files['score.mid']
+      }
       const sourceKey = Object.keys(files).find((k) => k.startsWith('source.'))
       const ext = sourceKey?.split('.').pop()?.toLowerCase() ?? ''
       const mime = ext === 'mp4' || ext === 'm4v' || ext === 'mov' ? 'video/mp4' : ext === 'webm' ? 'video/webm' : ext === 'mid' || ext === 'midi' ? 'audio/midi' : ext === 'mp3' ? 'audio/mpeg' : ext === 'wav' ? 'audio/wav' : ext === 'flac' ? 'audio/flac' : 'application/octet-stream'
@@ -180,13 +235,13 @@ export function PianoBellApp({ routeMode }: { routeMode?: AppMode }) {
       const id = newProjectId()
       const audioSource = normalizeAudioSource(saved.audioSource, saved.sourceKind, url)
       const pianoQuality = normalizePianoQuality(saved.pianoQuality)
-      const cleanup = normalizeCleanupOptions(saved.cleanupOptions)
-      const { playback, cleaned } = updatePlaybackFromCleanup(cleanup, saved.performanceMidi)
+      const skipDuet = !duet && !!saved.skipDuet
+      const cleanup = normalizeCleanupOptions(saved.cleanupOptions, { skipDuet })
+      const { playback, cleaned } = updatePlaybackFromCleanup(cleanup, saved.performanceMidi, duet, skipDuet)
       const visual = normalizeVisualSettings(saved.visualSettings)
       visual.audio.enabled = audioSource === 'original'
       const clipStart = typeof saved.clipStart === 'number' && Number.isFinite(saved.clipStart) ? Math.max(0, saved.clipStart) : 0
       const clipEnd = typeof saved.clipEnd === 'number' && Number.isFinite(saved.clipEnd) ? saved.clipEnd : null
-      const skipDuet = !duet && !!saved.skipDuet
       const restoredMode: AppMode = duet
         ? (saved.stage === 'perform' ? 'perform' : 'score')
         : (saved.stage === 'perform' && saved.performanceMidi ? 'perform' : 'review')
@@ -198,7 +253,8 @@ export function PianoBellApp({ routeMode }: { routeMode?: AppMode }) {
         visualSettings: visual, waveform: [], error: null, busy: false, mode: restoredMode,
         progress: { stage: '', progress: 0, message: '' },
       })
-      await saveNow(true)
+      savedMediaIdRef.current = null
+      await saveNow(true, true)
       notifications.show({ color: 'teal', title: '项目包已导入', message: '已恢复到当前浏览器项目库。' })
     } catch (error) {
       notifications.show({ color: 'red', title: '项目包导入失败', message: error instanceof Error ? error.message : String(error) })
@@ -208,12 +264,14 @@ export function PianoBellApp({ routeMode }: { routeMode?: AppMode }) {
   const processSourceFile = async (file: File, kind: 'audio' | 'video' | 'midi', url: string, options: ProcessMediaOptions) => {
     const oldUrl = studioStore.state.sourceUrl
     if (oldUrl) URL.revokeObjectURL(oldUrl)
+    runTokenRef.current += 1
+    savedMediaIdRef.current = null
     const id = newProjectId()
     const name = projectNameFromFile(file.name)
     const skipDuet = options.skipDuet
     const initialClipStart = kind === 'midi' ? 0 : Math.max(0, options.start)
     const initialClipEnd = kind === 'midi' ? null : options.end
-    const cleanupOptions = normalizeCleanupOptions()
+    const cleanupOptions = defaultCleanupOptions(skipDuet)
     let audioPrep: AudioPrepHandle | null = null
     if (kind !== 'midi') {
       audioPrep = ensureAudioPrepTask(file)
@@ -271,13 +329,14 @@ export function PianoBellApp({ routeMode }: { routeMode?: AppMode }) {
       const peaks = computePcmPeaks(mono.pcm, 180)
       patchStudio({ waveform: peaks, clipStart, clipEnd })
       setProgress('transcribe', 0.18, 'Transkun 模型与分段转写', 'transkun-model')
+      preloadEngraving()
       const result = await transcribePcm(mono.pcm, (p) => {
         const local = Number.isFinite(p.progress) ? Number(p.progress) : 0
         const step: PipelineStepId = p.stage === 'models' ? 'transkun-model' : p.stage === 'done' ? 'hygiene' : 'transkun-infer'
         setProgress(p.stage, 0.18 + local * 0.3, p.message ?? `${p.stage}`, step)
-      })
+      }, mono.channelPcm)
       const perf = performanceFromTranskun(result, file.name)
-      const { playback, cleaned } = updatePlaybackFromCleanup(cleanupOptions, perf)
+      const { playback, cleaned } = updatePlaybackFromCleanup(cleanupOptions, perf, null, skipDuet)
       if (skipDuet) {
         patchStudio({
           transkunResult: result, performanceMidi: perf, playbackMidi: playback, cleanedResult: cleaned,
@@ -370,9 +429,10 @@ export function PianoBellApp({ routeMode }: { routeMode?: AppMode }) {
   }
 
   const handleCleanupChange = (next: CleanupOptions) => {
-    const raw = studioStore.state.performanceMidi
-    const { playback, cleaned } = updatePlaybackFromCleanup(next, raw)
-    patchStudio({ cleanupOptions: next, cleanedResult: cleaned, playbackMidi: playback })
+    const current = studioStore.state
+    const normalized = normalizeCleanupOptions(next, { skipDuet: current.skipDuet })
+    const { playback, cleaned } = updatePlaybackFromCleanup(normalized, current.performanceMidi, current.duetArtifacts, current.skipDuet)
+    patchStudio({ cleanupOptions: normalized, cleanedResult: cleaned, playbackMidi: playback })
     scheduleSave()
   }
 
@@ -392,7 +452,8 @@ export function PianoBellApp({ routeMode }: { routeMode?: AppMode }) {
         current.projectName || current.sourceName, current.engravingConfig,
         (p) => setProgress(String(p.stage ?? 'engrave'), Math.max(0.05, Number(p.progress ?? 0)), String(p.message ?? '重排中')),
       )
-      patchStudio({ duetArtifacts: artifacts, busy: false })
+      const { playback, cleaned } = updatePlaybackFromCleanup(current.cleanupOptions, current.performanceMidi, artifacts, current.skipDuet)
+      patchStudio({ duetArtifacts: artifacts, playbackMidi: playback, cleanedResult: cleaned, busy: false })
       await saveNow(true)
       notifications.show({ color: 'teal', title: '乐谱已重排', message: '未重新运行 DuET 神经网络。' })
     } catch (error) {
@@ -438,19 +499,21 @@ export function PianoBellApp({ routeMode }: { routeMode?: AppMode }) {
   const openProject = async (record: ProjectRecord) => {
     const oldUrl = studioStore.state.sourceUrl
     if (oldUrl) URL.revokeObjectURL(oldUrl)
+    runTokenRef.current += 1
     const blob = await loadProjectMedia(record.id).catch(() => null)
+    savedMediaIdRef.current = blob ? record.id : null
     const url = blob ? URL.createObjectURL(blob) : null
     const audioSource = normalizeAudioSource(record.audioSource, record.sourceKind, url)
     const pianoQuality = normalizePianoQuality(record.pianoQuality)
     const perf = record.performanceMidi ?? null
-    const cleanup = normalizeCleanupOptions(record.cleanupOptions)
-    const { playback, cleaned } = updatePlaybackFromCleanup(cleanup, perf)
+    const duet = record.duet ? duetFromProjectRecord(record.duet) : null
+    const skipDuet = !duet && !!record.skipDuet
+    const cleanup = normalizeCleanupOptions(record.cleanupOptions, { skipDuet })
+    const { playback, cleaned } = updatePlaybackFromCleanup(cleanup, perf, duet, skipDuet)
     const visual = normalizeVisualSettings(record.visualSettings)
     visual.audio.enabled = audioSource === 'original'
-    const duet = record.duet ? duetFromProjectRecord(record.duet) : null
     const clipStart = typeof record.clipStart === 'number' && Number.isFinite(record.clipStart) ? Math.max(0, record.clipStart) : 0
     const clipEnd = typeof record.clipEnd === 'number' && Number.isFinite(record.clipEnd) ? record.clipEnd : null
-    const skipDuet = !duet && !!record.skipDuet
     const restoredMode: AppMode = duet
       ? (record.stage === 'perform' ? 'perform' : 'score')
       : (record.stage === 'perform' && perf ? 'perform' : 'review')
@@ -482,8 +545,11 @@ export function PianoBellApp({ routeMode }: { routeMode?: AppMode }) {
   }
 
   const resetToNew = () => {
+    runTokenRef.current += 1
+    savedMediaIdRef.current = null
     const old = studioStore.state.sourceUrl
     if (old) URL.revokeObjectURL(old)
+    setStageUiHidden(false)
     patchStudio({
       projectId: null, projectName: '', sourceFile: null, sourceBlob: null, sourceUrl: null, sourceKind: null, audioSource: 'synth', pianoQuality: 'fast',
       sourceName: '', clipStart: 0, clipEnd: null, skipDuet: false, waveform: [], performanceMidi: null, transkunResult: null, cleanedResult: null, playbackMidi: null,
@@ -497,10 +563,13 @@ export function PianoBellApp({ routeMode }: { routeMode?: AppMode }) {
     if (!state.duetArtifacts) return
     downloadText(state.duetArtifacts.musicxml, `${safeDownloadBase(state.projectName)}.musicxml`, 'application/vnd.recordare.musicxml+xml')
   }
-  const exportScoreMidi = () => {
-    if (!state.duetArtifacts) return
-    downloadBlob(new Blob([state.duetArtifacts.scoreMidi as BlobPart], { type: 'audio/midi' }), `${safeDownloadBase(state.projectName)}_score.mid`)
-  }
+  const activeMidiExportLabel = (() => {
+    const canUseDuet = !state.skipDuet && state.cleanupOptions.useDuetMidi && !!state.duetArtifacts?.scoreMidi?.byteLength
+    if (canUseDuet) return state.cleanupOptions.cleanDuetMidi ? '导出清理后的 DuET MIDI' : '导出 DuET 乐谱 MIDI'
+    if (state.cleanupOptions.enabled) return state.cleanupOptions.splitHands ? '导出清理并分手的演奏 MIDI' : '导出清理后的演奏 MIDI'
+    if (state.cleanupOptions.splitHands) return '导出分手演奏 MIDI'
+    return '导出原始演奏 MIDI'
+  })()
   const exportReview = () => {
     if (!state.duetArtifacts) return
     downloadText(JSON.stringify(state.duetArtifacts.review, null, 2), `${safeDownloadBase(state.projectName)}.review.json`, 'application/json')
@@ -520,25 +589,55 @@ export function PianoBellApp({ routeMode }: { routeMode?: AppMode }) {
       notifications.show({ color: 'red', title: '项目包导出失败', message: error instanceof Error ? error.message : String(error) })
     }
   }
-  const saveCurrentMidi = () => {
+  const exportActiveMidi = () => {
     const current = studioStore.state
-    const song = current.playbackMidi
+    const base = safeDownloadBase(current.projectName)
+    const canUseDuet = !current.skipDuet && current.cleanupOptions.useDuetMidi && !!current.duetArtifacts?.scoreMidi?.byteLength
+    if (canUseDuet && current.duetArtifacts) {
+      if (current.cleanupOptions.cleanDuetMidi && current.playbackMidi) {
+        const duetPlayback = parseDuetScoreMidiForPlayback(current.duetArtifacts.scoreMidi, 'score.midi')
+        const bytes = writeCleanedDuetScoreMidi(duetPlayback, current.playbackMidi.notes)
+        downloadBlob(new Blob([bytes as BlobPart], { type: 'audio/midi' }), `${base}_score_cleaned.midi`)
+        notifications.show({ color: 'teal', title: '已导出清理后的 DuET MIDI', message: '保留 DuET 双轨 Beat-Mapped 速度轨、staff_0/staff_1 分手与 CC64 踏板。' })
+        return
+      }
+      downloadBlob(new Blob([current.duetArtifacts.scoreMidi as BlobPart], { type: 'audio/midi' }), `${base}_score.midi`)
+      notifications.show({ color: 'teal', title: '已导出 DuET 乐谱 MIDI', message: 'Format 1 双轨 Beat-Mapped score.midi（staff_0 右手 / staff_1 左手 + 踏板）。' })
+      return
+    }
+    const song = current.playbackMidi ?? current.performanceMidi
     if (!song) return
-    const splitHands = current.cleanupOptions.splitHands !== false
+    const splitHands = current.cleanupOptions.splitHands === true
+    const cleanedOn = current.cleanupOptions.enabled === true
+    if (!cleanedOn && !splitHands && current.performanceMidi) {
+      const perf = current.performanceMidi
+      const bytes = writeMidi(perf.notes, {
+        pedal: perf.pedal,
+        ppq: perf.ppq || 480,
+        tempoMicroseconds: perf.tempos[0]?.microsecondsPerBeat ?? 500000,
+        tempos: perf.tempos,
+        timeSignatures: perf.timeSignatures,
+        pedalChannels: [0],
+      })
+      downloadBlob(new Blob([bytes as BlobPart], { type: 'audio/midi' }), `${base}_performance.mid`)
+      notifications.show({ color: 'teal', title: '已导出原始演奏 MIDI', message: '完整保留原始演奏微时值、力度与踏板。' })
+      return
+    }
+    const noteChannels = song.notes.map((n) => n.channel)
+    const pedalChannels = [...new Set([...(splitHands ? [0, 2] : []), ...noteChannels])]
     const bytes = writeMidi(song.notes, {
       pedal: song.pedal,
       ppq: 480,
       tempoMicroseconds: 500000,
-      pedalChannels: splitHands ? [0, 2] : [0],
+      timeSignatures: song.timeSignatures,
+      pedalChannels: pedalChannels.length ? pedalChannels : [0],
     })
-    const suffix = current.cleanupOptions.enabled ? '_cleaned' : splitHands ? '_hands' : ''
-    downloadBlob(new Blob([bytes as BlobPart], { type: 'audio/midi' }), `${safeDownloadBase(current.projectName)}${suffix}.mid`)
-    const message = current.cleanupOptions.enabled
-      ? `这是可选的清理后版本${splitHands ? '，并已写入左右手 MIDI 通道' : ''}；DuET 未受它影响。`
-      : splitHands
-        ? '已写入左右手 MIDI 通道（左手 3 / 右手 1）；DuET 未受它影响。'
-        : '这是原始演奏 MIDI。'
-    notifications.show({ color: 'teal', title: 'MIDI 已保存', message })
+    const suffix = cleanedOn ? (splitHands ? '_cleaned_hands' : '_cleaned') : '_hands'
+    downloadBlob(new Blob([bytes as BlobPart], { type: 'audio/midi' }), `${base}${suffix}.mid`)
+    const message = cleanedOn
+      ? `已按整理页设置导出清理后版本${splitHands ? '，并写入左右手 MIDI 通道' : ''}。`
+      : '已按整理页设置导出左右手分手演奏 MIDI（左手通道 3 / 右手通道 1）。'
+    notifications.show({ color: 'teal', title: 'MIDI 已导出', message })
   }
 
   const applyModelSources = () => {
@@ -573,7 +672,7 @@ export function PianoBellApp({ routeMode }: { routeMode?: AppMode }) {
       : state.mode === 'review' && !canReview ? 'input' : state.mode
 
   return (
-    <div className={`piano-app mode-${mode}`} onDragOver={(e) => { if (e.dataTransfer.types.includes('Files')) e.preventDefault() }}>
+    <div className={`piano-app mode-${mode} ${stageUiHidden && mode === 'perform' ? 'stage-ui-hidden' : ''}`} onDragOver={(e) => { if (e.dataTransfer.types.includes('Files')) e.preventDefault() }}>
       <nav className="floating-mode-nav" aria-label="工作阶段">
         <div className="floating-mode-tabs">
           {tabs.map((tab) => (
@@ -603,11 +702,11 @@ export function PianoBellApp({ routeMode }: { routeMode?: AppMode }) {
         <main className="app-main">
           {state.error && mode !== 'transcribe' && <Alert className="global-alert" color="red" icon={<IconAlertCircle size={18} />} title="当前任务没有完成" withCloseButton onClose={() => patchStudio({ error: null })}><Text size="sm">{state.error}</Text></Alert>}
           {mode === 'input' && <InputStage dragging={dragging} onDragState={setDragging} onFile={handleFile} recent={state.recentProjects} onOpenProject={openProject} onDeleteProject={removeProject} onDemo={handleDemo} onImportProject={importProjectBundle} />}
-          {mode === 'transcribe' && <TranscribeStage busy={state.busy} progress={state.progress} waveform={state.waveform} performance={state.performanceMidi} hasTranskun={!!state.transkunResult || !!state.performanceMidi} hasDuet={!!state.duetArtifacts} skipDuet={state.skipDuet} onRetryDuet={() => runDuet(undefined, state.sourceKind === 'midi' ? 0.4 : 0.5)} error={state.error} />}
+          {mode === 'transcribe' && <TranscribeStage busy={state.busy} progress={state.progress} waveform={state.waveform} performance={state.performanceMidi} hasTranskun={!!state.transkunResult || !!state.performanceMidi} hasDuet={!!state.duetArtifacts} skipDuet={state.skipDuet} onRetryDuet={() => runDuet(undefined, state.sourceKind === 'midi' ? 0.4 : 0.5)} onCancel={handleCancelTask} error={state.error} />}
           {mode === 'review' && <ReviewStage raw={state.performanceMidi} playback={state.playbackMidi} cleaned={state.cleanedResult} cleanup={state.cleanupOptions} engraving={state.engravingConfig} duet={state.duetArtifacts} skipDuet={state.skipDuet} busy={state.busy} onCleanupChange={handleCleanupChange} onEngravingChange={handleEngravingChange} onRunDuet={() => runDuet(undefined, 0.1)} onReengrave={handleReengrave} onOpenScore={() => navigateMode('score')} />}
-          {mode === 'score' && <ScoreStage duet={state.duetArtifacts} song={state.playbackMidi} sourceUrl={state.sourceUrl} sourceKind={state.sourceKind} audioSource={state.audioSource} onAudioSourceChange={handleAudioSourceChange} pianoQuality={state.pianoQuality} onPianoQualityChange={handlePianoQualityChange} clipStart={state.clipStart} clipEnd={state.clipEnd} scoreSettings={state.visualSettings.score} onScoreSettingsChange={handleScoreSettingsChange} onExportMusicXML={exportMusicXML} onExportScoreMidi={exportScoreMidi} onExportReview={exportReview} onExportProject={exportProject} onOpenPerform={() => navigateMode('perform')} onSaveProject={() => saveNow(false)} />}
-          {mode === 'perform' && state.playbackMidi && <WaterfallStage song={state.playbackMidi} sourceUrl={state.sourceUrl} sourceKind={state.sourceKind} audioSource={state.audioSource} onAudioSourceChange={handleAudioSourceChange} pianoQuality={state.pianoQuality} onPianoQualityChange={handlePianoQualityChange} sourceFile={state.sourceBlob} sourceName={state.sourceName} title={state.projectName} clipStart={state.clipStart} clipEnd={state.clipEnd} musicxml={state.duetArtifacts?.musicxml} sync={state.duetArtifacts?.sync} settings={state.visualSettings} onSettingsChange={handleVisualSettings} onSaveMidi={saveCurrentMidi} />}
-          {state.busy && mode !== 'transcribe' && <div className="global-busy"><Group gap="xs"><span className="busy-dot" /><strong>{state.progress.message || '端侧推理中'}</strong><span className="mono">{Math.round(state.progress.progress * 100)}%</span></Group><Progress value={state.progress.progress * 100} color="felt" size="xs" /></div>}
+          {mode === 'score' && <ScoreStage duet={state.duetArtifacts} song={state.playbackMidi} sourceUrl={state.sourceUrl} sourceKind={state.sourceKind} audioSource={state.audioSource} onAudioSourceChange={handleAudioSourceChange} pianoQuality={state.pianoQuality} onPianoQualityChange={handlePianoQualityChange} clipStart={state.clipStart} clipEnd={state.clipEnd} scoreSettings={state.visualSettings.score} onScoreSettingsChange={handleScoreSettingsChange} onExportMusicXML={exportMusicXML} onExportScoreMidi={exportActiveMidi} midiExportLabel={activeMidiExportLabel} onExportReview={exportReview} onExportProject={exportProject} onOpenPerform={() => navigateMode('perform')} onSaveProject={() => saveNow(false)} />}
+          {mode === 'perform' && state.playbackMidi && <WaterfallStage song={state.playbackMidi} sourceUrl={state.sourceUrl} sourceKind={state.sourceKind} audioSource={state.audioSource} onAudioSourceChange={handleAudioSourceChange} pianoQuality={state.pianoQuality} onPianoQualityChange={handlePianoQualityChange} sourceFile={state.sourceBlob} sourceName={state.sourceName} title={state.projectName} clipStart={state.clipStart} clipEnd={state.clipEnd} musicxml={state.duetArtifacts?.musicxml} sync={state.duetArtifacts?.sync} settings={state.visualSettings} onSettingsChange={handleVisualSettings} onSaveMidi={exportActiveMidi} midiExportLabel={activeMidiExportLabel} uiHidden={stageUiHidden} onUiHiddenChange={setStageUiHidden} />}
+          {mode !== 'transcribe' && <GlobalBusyBanner onCancel={handleCancelTask} />}
         </main>
       </div>
       <MediaClipModal
@@ -631,7 +730,7 @@ export function PianoBellApp({ routeMode }: { routeMode?: AppMode }) {
         <Stack gap="lg">
           <Paper radius="md" p="md" className="drawer-card">
             <Group justify="space-between" mb="sm">
-              <div className="panel-title-row"><strong>当前设备</strong><InfoTip label="查看设备要求">完整体验要求桌面 Chrome / Edge 与 WebGPU。Transkun 可在失败时回退 WASM；DuET FP32 需要 WebGPU 才能实用。</InfoTip></div>
+              <div className="panel-title-row"><strong>当前设备</strong><InfoTip label="查看设备要求">完整体验要求桌面 Chrome / Edge 与 WebGPU。Transkun 使用 WebGPU 并在失败时回退 WASM；DuET FP32 默认使用高精度 WASM SIMD（与作者 Space 数值一致）。</InfoTip></div>
               <Badge color={state.gpu.supported ? 'teal' : 'felt'} variant="light">{state.gpu.supported ? '可用' : '不可用'}</Badge>
             </Group>
             <Text size="sm" c="dimmed">{state.gpu.label}</Text>
