@@ -12,6 +12,7 @@ interface Engine {
   model: TranskunModel
   heads: TranskunHeadsModel
   base: string
+  provider: 'webgpu' | 'wasm'
 }
 
 let cachedEngine: Engine | null = null
@@ -22,7 +23,7 @@ async function loadEngine(
   emit: (progress: TranskunProgress) => void,
 ): Promise<Engine> {
   const root = withTrailingSlash(base)
-  if (cachedEngine && cachedEngine.base === root) return cachedEngine
+  if (cachedEngine && cachedEngine.base === root && cachedEngine.provider === source) return cachedEngine
   emit({ stage: 'models', segmentsDone: 0, segmentsTotal: 0, progress: 0.02, message: '下载 Transkun 前端参数' })
   const buffers = await loadTranskunBuffers(root)
   emit({ stage: 'models', segmentsDone: 0, segmentsTotal: 0, progress: 0.1, message: '下载 Transkun 主模型（约 57 MB）' })
@@ -53,7 +54,7 @@ async function loadEngine(
   const eps = source === 'wasm' ? ['wasm'] : ['webgpu', 'wasm']
   await model.load(eps)
   await heads.load(eps)
-  cachedEngine = { buffers, model, heads, base: root }
+  cachedEngine = { buffers, model, heads, base: root, provider: source }
   return cachedEngine
 }
 
@@ -77,12 +78,12 @@ self.onmessage = async (event: MessageEvent) => {
   try {
     let engine: Engine
     try {
-      engine = await loadEngine(data.sourceBase, data.executionProvider ?? 'webgpu', emit)
+      engine = await loadEngine(data.sourceBase, data.executionProvider ?? 'wasm', emit)
     } catch (primaryError) {
       if (!data.fallbackBase || data.fallbackBase === data.sourceBase) throw primaryError
       emit({ stage: 'models', segmentsDone: 0, segmentsTotal: 0, progress: 0.02, message: `主模型源不可用，切换备用源：${primaryError instanceof Error ? primaryError.message : String(primaryError)}` })
       cachedEngine = null
-      engine = await loadEngine(data.fallbackBase, data.executionProvider ?? 'webgpu', emit)
+      engine = await loadEngine(data.fallbackBase, data.executionProvider ?? 'wasm', emit)
     }
     const transcriber = new TranskunTranscriber(engine.buffers, engine.model, engine.heads)
     const audioInput: Float32Array | Float32Array[] =

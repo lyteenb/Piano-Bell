@@ -13,14 +13,26 @@ function sortPerformanceNotes(notes: MidiNoteEvent[]): MidiNoteEvent[] {
 }
 
 export function performanceFromTranskun(result: TranskunResult, name: string): ParsedMidi {
-  const notes = sortPerformanceNotes(result.notes.map((n, index) => ({
-    id: `note-${index}`, sourceId: index, track: 0, channel: 0, pitch: n.pitch, velocity: n.velocity,
-    start: n.onsetSample / result.sampleRate, end: (n.onsetSample + n.durationSample) / result.sampleRate,
-  })))
-  const pedal = result.pedal.map((p) => ({ time: p.sample / result.sampleRate, value: p.on ? 127 : 0 })).sort((a, b) => a.time - b.time)
+  const PERF_PPQ = 960
+  const TICKS_PER_SEC = PERF_PPQ * 2 // 1920 ticks/sec at 120 BPM, matching transkun.Data.writeMidi(resolution=960)
+  const notes = sortPerformanceNotes(result.notes.map((n, index) => {
+    const startSec = Number.isFinite(n.startSeconds) ? n.startSeconds! : n.onsetSample / result.sampleRate
+    const endSec = Number.isFinite(n.endSeconds) ? n.endSeconds! : (n.onsetSample + n.durationSample) / result.sampleRate
+    const startTick = Math.max(0, Math.round(startSec * TICKS_PER_SEC))
+    const endTick = Math.max(startTick + 1, Math.round(endSec * TICKS_PER_SEC))
+    return {
+      id: `note-${index}`, sourceId: index, track: 0, channel: 0, pitch: n.pitch, velocity: n.velocity,
+      start: startTick / TICKS_PER_SEC, end: endTick / TICKS_PER_SEC,
+    }
+  }))
+  const pedal = result.pedal.map((p) => {
+    const timeSec = Number.isFinite(p.timeSeconds) ? p.timeSeconds! : p.sample / result.sampleRate
+    const tick = Math.max(0, Math.round(timeSec * TICKS_PER_SEC))
+    return { time: tick / TICKS_PER_SEC, value: p.on ? 127 : 0 }
+  }).sort((a, b) => a.time - b.time)
   const duration = Math.max(notes[notes.length - 1]?.end ?? 0, pedal[pedal.length - 1]?.time ?? 0)
   return {
-    name, format: 0, ppq: 480,
+    name, format: 0, ppq: PERF_PPQ,
     tracks: [{ index: 0, name: 'Transkun performance', noteCount: notes.length, channels: [0] }],
     notes, pedal,
     tempos: [{ time: 0, microsecondsPerBeat: 500000, bpm: 120 }],

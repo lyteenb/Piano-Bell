@@ -13,8 +13,9 @@ import {
   pianoVelocitySampleKey,
 } from './pianoTimeline'
 
-const PIANO_CACHE_NAME = 'piano-bell-piano-samples-v2'
-const PIANO_TARGET_SAMPLE_RATE = 32000
+const PIANO_CACHE_NAME = 'piano-bell-piano-samples-v3'
+const PIANO_FAST_SAMPLE_RATE = 32000
+const PIANO_HIGH_SAMPLE_RATE = 44100
 const PIANO_LOAD_CONCURRENCY = 4
 const MANIFEST_FILE = 'manifest.json'
 
@@ -122,7 +123,8 @@ function buildSongPlan(song: ParsedMidi, manifest: PianoSampleManifest, quality:
     if (!Number.isFinite(pitch)) continue
     const rounded = Math.round(pitch)
     const root = nearestPianoRoot(rounded)
-    const choice = chooseVelocityLayer(Number(note.velocity), quality)
+    const availLayers = Object.keys(manifest.velocity).map(Number).filter(Number.isFinite)
+    const choice = chooseVelocityLayer(Number(note.velocity), quality, availLayers)
     const layerInfo = manifest.velocity[String(choice.layer)]?.[String(root)]
     if (!layerInfo) throw new Error(`采样清单缺少力度层 v${choice.layer} 的根音 ${root}`)
     add({ key: pianoVelocitySampleKey(choice.layer, root), kind: 'velocity', file: layerInfo.file, bytes: sampleEntryBytes(layerInfo), root, layer: choice.layer })
@@ -156,9 +158,14 @@ function buildSongPlan(song: ParsedMidi, manifest: PianoSampleManifest, quality:
   return { signature, quality, specs: ordered, keys, totalBytes }
 }
 
-function limitsForSample(spec: PlannedSample): { maxSeconds: number; fadeSeconds: number } {
+function limitsForSample(spec: PlannedSample, quality: PianoQuality = 'fast'): { maxSeconds: number; fadeSeconds: number } {
   if (spec.kind === 'velocity') {
     const root = spec.root ?? 60
+    if (quality === 'high') {
+      if (root <= 45) return { maxSeconds: 18, fadeSeconds: 1.8 }
+      if (root <= 69) return { maxSeconds: 14, fadeSeconds: 1.4 }
+      return { maxSeconds: 12, fadeSeconds: 1.0 }
+    }
     if (root <= 45) return { maxSeconds: 10, fadeSeconds: 1.2 }
     if (root <= 69) return { maxSeconds: 8, fadeSeconds: 0.9 }
     return { maxSeconds: 6, fadeSeconds: 0.6 }
@@ -170,9 +177,9 @@ function limitsForSample(spec: PlannedSample): { maxSeconds: number; fadeSeconds
     : { maxSeconds: 1.2, fadeSeconds: 0.1 }
 }
 
-function truncateDecodedBuffer(ctx: OfflineAudioContext, decoded: AudioBuffer, spec: PlannedSample): AudioBuffer {
+function truncateDecodedBuffer(ctx: OfflineAudioContext, decoded: AudioBuffer, spec: PlannedSample, quality: PianoQuality): AudioBuffer {
   const sampleRate = decoded.sampleRate
-  const { maxSeconds, fadeSeconds } = limitsForSample(spec)
+  const { maxSeconds, fadeSeconds } = limitsForSample(spec, quality)
   const limitFrames = Math.ceil(maxSeconds * sampleRate)
   const frames = Math.max(1, Math.min(decoded.length, limitFrames))
   const wasTruncated = decoded.length > limitFrames
@@ -198,6 +205,8 @@ export class PianoSampleBank {
   private manifestPromise: Promise<PianoSampleManifest> | null = null
   private cachePromise: Promise<Cache | null> | null = null
   private decodeContext: OfflineAudioContext | null = null
+  private decodeSampleRate = PIANO_FAST_SAMPLE_RATE
+  private decodedQuality: PianoQuality = DEFAULT_PIANO_QUALITY
   private decoded = new Map<string, AudioBuffer>()
   private inFlight = new Map<string, Promise<PianoSampleLoadResult>>()
   private activeKeys = new Set<string>()
@@ -235,10 +244,20 @@ export class PianoSampleBank {
     return this.cachePromise
   }
 
-  private getDecodeContext(): OfflineAudioContext {
+  private getDecodeContext(quality: PianoQuality = this.decodedQuality): OfflineAudioContext {
     if (typeof OfflineAudioContext === 'undefined') throw new Error('当前浏览器不支持离线音频处理')
-    if (!this.decodeContext) this.decodeContext = new OfflineAudioContext(2, 1, PIANO_TARGET_SAMPLE_RATE)
+    const targetRate = quality === 'high' ? PIANO_HIGH_SAMPLE_RATE : PIANO_FAST_SAMPLE_RATE
+    if (!this.decodeContext || this.decodeSampleRate !== targetRate) {
+      this.decodeSampleRate = targetRate
+      this.decodeContext = new OfflineAudioContext(2, 1, targetRate)
+    }
     return this.decodeContext
+  }
+
+  getAvailableLayers(): number[] | undefined {
+    if (!this.manifest?.velocity) return undefined
+    const layers = Object.keys(this.manifest.velocity).map(Number).filter(Number.isFinite).sort((a, b) => a - b)
+    return layers.length ? layers : undefined
   }
 
   private async fetchCachedBytes(file: string, contentType: string, preferNetwork = false): Promise<CachedBytes> {
@@ -323,14 +342,15 @@ export class PianoSampleBank {
     }
   }
 
-  private async loadOne(spec: PlannedSample): Promise<PianoSampleLoadResult> {
+  private async loadOne(spec: PlannedSample, quality: PianoQuality): Promise<PianoSampleLoadResult> {
     const cached = await this.fetchCachedBytes(spec.file, 'audio/ogg')
-    const decoded = await this.getDecodeContext().decodeAudioData(cached.bytes)
-    const buffer = truncateDecodedBuffer(this.getDecodeContext(), decoded, spec)
+    const ctx = this.getDecodeContext(quality)
+    const decoded = await ctx.decodeAudioData(cached.bytes)
+    const buffer = truncateDecodedBuffer(ctx, decoded, spec, quality)
     return { buffer, fromCache: cached.fromCache }
   }
 
-  private async loadSpecs(specs: PlannedSample[], generation: number): Promise<void> {
+  private async loadSpecs(specs: PlannedSample[], generation: number, quality: PianoQuality): Promise<void> {
     const pending = specs.filter((spec) => !this.decoded.has(spec.key))
     let cursor = 0
     const worker = async (): Promise<void> => {
@@ -341,7 +361,7 @@ export class PianoSampleBank {
         if (this.decoded.has(spec.key)) continue
         let promise = this.inFlight.get(spec.key)
         if (!promise) {
-          promise = this.loadOne(spec)
+          promise = this.loadOne(spec, quality)
           this.inFlight.set(spec.key, promise)
         }
         try {
@@ -378,6 +398,11 @@ export class PianoSampleBank {
         if (generation !== this.generation) return this.status
         plan = this.planForSong(song, refreshed, quality)
       }
+      if (this.decodedQuality !== plan.quality) {
+        this.decoded.clear()
+        this.inFlight.clear()
+        this.decodedQuality = plan.quality
+      }
       const alreadyLoaded = plan.specs.filter((spec) => this.decoded.has(spec.key))
       const alreadyBytes = alreadyLoaded.reduce((sum, spec) => sum + spec.bytes, 0)
       if (this.status.state === 'ready' && this.status.signature === plan.signature && alreadyLoaded.length === plan.specs.length) {
@@ -400,7 +425,7 @@ export class PianoSampleBank {
         signature: plan.signature,
         error: null,
       })
-      await this.loadSpecs(plan.specs, generation)
+      await this.loadSpecs(plan.specs, generation, plan.quality)
       if (generation !== this.generation) return this.status
       const missing = plan.specs.filter((spec) => !this.decoded.has(spec.key))
       if (missing.length) throw new Error(`钢琴采样缺少 ${missing.length} 个必需文件`)

@@ -1,3 +1,4 @@
+import { notifications } from '@mantine/notifications'
 import { useEffect, useRef, useState } from 'react'
 import {
   ActionIcon, Alert, Badge, Button, Collapse, Group, NumberInput, Paper, Progress, ScrollArea,
@@ -17,7 +18,7 @@ import { InfoTip } from './InfoTip'
 import { OfflineDinoGame } from './OfflineDinoGame'
 import { PianoSampleStatusLine } from './PianoSampleStatusLine'
 import { ScoreView, type ScorePageInfo, type ScoreViewHandle } from './ScoreView'
-import { OpenSheetMusicDisplay } from 'opensheetmusicdisplay'
+import { exportScoreToPdf } from '../lib/scorePdf'
 import { resolveScoreBars, scoreBeatToPerformanceTime } from '../lib/scoreSync'
 import { PlaybackEngine } from '../lib/visualizer/playback'
 import type { ScoreSettings } from '../lib/visualizer/settings'
@@ -57,7 +58,7 @@ export function InputStage({ dragging, onDragState, onFile, recent, onOpenProjec
             </div>
             <Group mt="lg">
               <Button size="md" color="felt" leftSection={<IconFileUpload size={18} />} onClick={() => inputRef.current?.click()}>选择音频 / 视频 / MIDI</Button>
-              <Button size="md" variant="light" color="dark" leftSection={<IconSparkles size={17} />} onClick={onDemo}>载入示例演奏</Button>
+              <Button size="md" variant="default" leftSection={<IconSparkles size={17} />} onClick={onDemo}>载入示例演奏</Button>
               <Button size="md" variant="subtle" color="gray" leftSection={<IconDeviceFloppy size={16} />} onClick={() => projectInputRef.current?.click()}>导入项目包</Button>
             </Group>
             <input ref={projectInputRef} hidden type="file" accept=".zip,.pianobell.zip,application/zip" onChange={(e) => { const f = e.currentTarget.files?.[0]; if (f) onImportProject(f); e.currentTarget.value = '' }} />
@@ -377,7 +378,7 @@ export function ReviewStage({ raw, playback, cleaned, cleanup, engraving, duet, 
           <h4>共用选项</h4>
           <Badge size="xs" variant="light" color="gray">piano-midi-cleanup</Badge>
         </div>
-        <Button size="xs" variant="light" color="dark" leftSection={<IconRefresh size={13} />} onClick={resetHandSplit} aria-label="恢复默认算法参数">恢复默认</Button>
+        <Button size="xs" variant="default" leftSection={<IconRefresh size={13} />} onClick={resetHandSplit} aria-label="恢复默认算法参数">恢复默认</Button>
       </div>
       <div className="algorithm-grid primary-grid">
         {PRIMARY_HAND_SPLIT_FIELDS.map(renderHandSplitField)}
@@ -435,7 +436,7 @@ export function ReviewStage({ raw, playback, cleaned, cleanup, engraving, duet, 
                 <Text size="xs" c="dimmed" mt={4}>DuET 双轨 Beat-Mapped Sheet MIDI（staff_0 右手 / staff_1 左手）：保留原起音、原力度与踏板，仅规整音符长短。导出 MIDI 也会同步为此版本。</Text>
                 <div className="duet-midi-notice">
                   <IconInfoCircle size={14} />
-                  <span>提示：在乐谱中播放或开启曲谱同步时，不建议关闭此选项。</span>
+                  <span>提示：如需左右手建议开启，跟弹或者演示使用的话可以关闭。</span>
                 </div>
               </div>
               <Switch
@@ -560,7 +561,7 @@ export function ReviewStage({ raw, playback, cleaned, cleanup, engraving, duet, 
 
           {!skipDuet && (
             <Paper className="engrave-paper" radius="md" p="lg">
-              <Group justify="space-between"><div><h3>DuET 可读化</h3></div><Button color="dark" variant="light" loading={busy} disabled={!duet} onClick={onReengrave} leftSection={<IconRefresh size={15} />}>重新排版</Button></Group>
+              <Group justify="space-between"><div><h3>DuET 可读化</h3></div><Button variant="default" loading={busy} disabled={!duet} onClick={onReengrave} leftSection={<IconRefresh size={15} />}>重新排版</Button></Group>
               <div className="engraving-switches"><Switch size="xs" color="felt" label="自动调号拟合" checked={engraving.auto_keys} onChange={(e) => setEngraving({ auto_keys: e.currentTarget.checked })} /><Switch size="xs" color="felt" label="调外音拼写" checked={engraving.auto_spelling} onChange={(e) => setEngraving({ auto_spelling: e.currentTarget.checked })} /><Switch size="xs" color="felt" label="快音与装饰音" checked={engraving.auto_runs} onChange={(e) => setEngraving({ auto_runs: e.currentTarget.checked })} /><Switch size="xs" color="felt" label="同奏和弦合并" checked={engraving.auto_chords} onChange={(e) => setEngraving({ auto_chords: e.currentTarget.checked })} /><Switch size="xs" color="felt" label="滑音线" checked={engraving.auto_gliss} onChange={(e) => setEngraving({ auto_gliss: e.currentTarget.checked })} /></div>
             </Paper>
           )}
@@ -585,88 +586,6 @@ export function ReviewStage({ raw, playback, cleaned, cleanup, engraving, duet, 
     </div></div>
   )
 }
-function PrintPagesRenderer({
-  musicxml,
-  totalMeasures,
-  measuresPerPage,
-  showMeasureNumbers,
-  zoom,
-  onReady,
-}: {
-  musicxml: string
-  totalMeasures: number
-  measuresPerPage: number
-  showMeasureNumbers: boolean
-  zoom: number
-  onReady: () => void
-}) {
-  const containerRef = useRef<HTMLDivElement>(null)
-  const totalPages = Math.max(1, Math.ceil(totalMeasures / measuresPerPage))
-
-  useEffect(() => {
-    const root = containerRef.current
-    if (!root) return
-    let cancelled = false
-    root.innerHTML = ''
-
-    const renderAll = async () => {
-      for (let p = 1; p <= totalPages; p++) {
-        if (cancelled) return
-        const pageDiv = document.createElement('div')
-        pageDiv.className = 'score-print-page'
-        const meta = document.createElement('div')
-        meta.className = 'score-print-page-footer'
-        const from = (p - 1) * measuresPerPage + 1
-        const to = Math.min(totalMeasures, p * measuresPerPage)
-        meta.textContent = `第 ${p} / ${totalPages} 页 · 小节 ${from}–${to}`
-        const host = document.createElement('div')
-        host.className = 'score-print-osmd-host'
-        pageDiv.appendChild(host)
-        pageDiv.appendChild(meta)
-        root.appendChild(pageDiv)
-
-        const osmd = new OpenSheetMusicDisplay(host, {
-          backend: 'svg',
-          autoResize: false,
-          drawTitle: p === 1,
-          drawSubtitle: false,
-          drawComposer: false,
-          drawLyricist: false,
-          drawPartNames: false,
-          drawCredits: false,
-          drawMeasureNumbers: showMeasureNumbers,
-          drawMeasureNumbersOnlyAtSystemStart: false,
-          followCursor: false,
-          renderSingleHorizontalStaffline: false,
-          drawFromMeasureNumber: from,
-          drawUpToMeasureNumber: to,
-          defaultColorMusic: '#111820',
-          defaultColorTitle: '#111820',
-          defaultColorLabel: '#111820',
-          defaultColorRest: '#111820',
-          defaultColorNotehead: '#111820',
-          defaultColorStem: '#111820',
-        } as any)
-        osmd.EngravingRules.RenderSingleHorizontalStaffline = false
-        osmd.EngravingRules.PageTopMargin = 2
-        osmd.EngravingRules.PageBottomMargin = 2
-        osmd.EngravingRules.PageLeftMargin = 2
-        osmd.EngravingRules.PageRightMargin = 2
-        osmd.Zoom = Math.max(0.55, Math.min(1.15, zoom * 0.9))
-        await osmd.load(musicxml)
-        if (cancelled) return
-        osmd.render()
-      }
-      if (!cancelled) onReady()
-    }
-
-    void renderAll().catch(() => { if (!cancelled) onReady() })
-    return () => { cancelled = true; root.innerHTML = '' }
-  }, [musicxml, totalMeasures, measuresPerPage, showMeasureNumbers, zoom, totalPages, onReady])
-
-  return <div ref={containerRef} className="score-print-pages" aria-hidden="true" />
-}
-
 export function ScoreStage({ duet, song, sourceUrl, sourceKind, audioSource, onAudioSourceChange, pianoQuality, onPianoQualityChange, clipStart = 0, clipEnd = null, scoreSettings, onScoreSettingsChange, onExportMusicXML, onExportScoreMidi, midiExportLabel = '导出当前 MIDI', onExportReview, onExportProject, onOpenPerform, onSaveProject }: {
   duet: DuetArtifacts | null
   song: ParsedMidi | null
@@ -709,7 +628,7 @@ export function ScoreStage({ duet, song, sourceUrl, sourceKind, audioSource, onA
   const [jumpInput, setJumpInput] = useState<string | number>(1)
   const [playbackRate, setPlaybackRate] = useState(1)
   const [preparingPdf, setPreparingPdf] = useState(false)
-  const [printMounted, setPrintMounted] = useState(false)
+  const [pdfStatus, setPdfStatus] = useState('')
   const [pageInfo, setPageInfo] = useState<ScorePageInfo>({ totalMeasures: 1, totalPages: 1, fromMeasure: 1, toMeasure: 1 })
 
   const measuresPerPage = Math.max(4, Math.min(64, Math.round(scoreSettings.measuresPerPage ?? 16)))
@@ -817,14 +736,7 @@ export function ScoreStage({ duet, song, sourceUrl, sourceKind, audioSource, onA
   }, [measuresPerPage, bars.length])
 
   // Cleanup print DOM after printing
-  useEffect(() => {
-    const onAfterPrint = () => {
-      setPrintMounted(false)
-      setPreparingPdf(false)
-    }
-    window.addEventListener('afterprint', onAfterPrint)
-    return () => window.removeEventListener('afterprint', onAfterPrint)
-  }, [])
+
 
   const toggle = () => {
     const e = engineRef.current; if (!e) return
@@ -869,21 +781,30 @@ export function ScoreStage({ duet, song, sourceUrl, sourceKind, audioSource, onA
     seek(scoreBeatToPerformanceTime(duet.sync, targetBar.startBeat, 0, bars))
   }
 
-  const handleExportPdf = () => {
+  const handleExportPdf = async () => {
     if (!duet || preparingPdf) return
     setPreparingPdf(true)
-    setPrintMounted(true)
-  }
-
-  const handlePrintPagesReady = () => {
-    window.setTimeout(() => {
-      window.print()
-      // Fallback cleanup in case afterprint doesn't fire in headless/edge browsers
-      window.setTimeout(() => {
-        setPreparingPdf(false)
-        setPrintMounted(false)
-      }, 400)
-    }, 100)
+    setPdfStatus('准备导出…')
+    try {
+      const title = duet.report && typeof (duet.report as any).summary?.title === 'string'
+        ? String((duet.report as any).summary.title)
+        : (song?.name || 'Piano-Score')
+      const res = await exportScoreToPdf({
+        musicxml: duet.musicxml,
+        title,
+        totalMeasures: pageInfo.totalMeasures,
+        measuresPerPage,
+        showMeasureNumbers,
+        zoom,
+        onProgress: (cur, total) => setPdfStatus(`正在生成 PDF（${cur}/${total} 页）…`),
+      })
+      notifications.show({ color: 'teal', title: 'PDF 已导出', message: `${res.filename} · 共 ${res.pageCount} 页` })
+    } catch (error) {
+      notifications.show({ color: 'red', title: 'PDF 导出失败', message: error instanceof Error ? error.message : String(error) })
+    } finally {
+      setPreparingPdf(false)
+      setPdfStatus('')
+    }
   }
 
   // Keyboard shortcuts on Score page
@@ -918,7 +839,7 @@ export function ScoreStage({ duet, song, sourceUrl, sourceKind, audioSource, onA
           <div className="score-sheet-head">
             <Group gap={8} wrap="nowrap">
               <ActionIcon
-                variant="light" color="dark" size="md" radius="md"
+                variant="default" size="md" radius="md"
                 disabled={page <= 1}
                 onClick={() => setPage((p) => Math.max(1, p - 1))}
                 aria-label="上一页"
@@ -927,7 +848,7 @@ export function ScoreStage({ duet, song, sourceUrl, sourceKind, audioSource, onA
               </ActionIcon>
               <span className="score-page-indicator mono">第 {page} / {pageInfo.totalPages} 页</span>
               <ActionIcon
-                variant="light" color="dark" size="md" radius="md"
+                variant="default" size="md" radius="md"
                 disabled={page >= pageInfo.totalPages}
                 onClick={() => setPage((p) => Math.min(pageInfo.totalPages, p + 1))}
                 aria-label="下一页"
@@ -993,7 +914,7 @@ export function ScoreStage({ duet, song, sourceUrl, sourceKind, audioSource, onA
               <ActionIcon size="lg" radius="xl" color="felt" onClick={toggle} aria-label={playing ? '暂停乐谱播放' : '播放乐谱'}>
                 {playing ? <IconPlayerPause size={20} /> : <IconPlayerPlay size={20} />}
               </ActionIcon>
-              <ActionIcon size="lg" radius="xl" variant="light" color="dark" onClick={stop} aria-label="停止乐谱播放">
+              <ActionIcon size="lg" radius="xl" variant="default" onClick={stop} aria-label="停止乐谱播放">
                 <IconPlayerStop size={18} />
               </ActionIcon>
             </Group>
@@ -1037,11 +958,10 @@ export function ScoreStage({ duet, song, sourceUrl, sourceKind, audioSource, onA
               leftSection={<IconFileTypePdf size={22} />}
               onClick={handleExportPdf}
             >
-              {preparingPdf ? '正在生成 PDF 页面…' : `导出 PDF（${pageInfo.totalPages} 页）`}
+              {preparingPdf ? (pdfStatus || '正在生成 PDF…') : `导出 PDF（${pageInfo.totalPages} 页）`}
             </Button>
             <Button
-              variant="light"
-              color="dark"
+              variant="default"
               fullWidth
               size="sm"
               rightSection={<IconArrowRight size={15} />}
@@ -1136,8 +1056,8 @@ export function ScoreStage({ duet, song, sourceUrl, sourceKind, audioSource, onA
                     value={pianoQuality}
                     onChange={(value) => onPianoQualityChange(value as PianoQuality)}
                     data={[
-                      { label: '快速 · 4 层', value: 'fast' },
-                      { label: '高质量 · 8 层', value: 'high' },
+                      { label: '快速 · 8 层', value: 'fast' },
+                      { label: '高质量 · 16 层', value: 'high' },
                     ]}
                   />
                   <PianoSampleStatusLine />
@@ -1149,26 +1069,17 @@ export function ScoreStage({ duet, song, sourceUrl, sourceKind, audioSource, onA
           <Paper radius="md" p="lg" className="review-side-card">
             <h3>文件与导出</h3>
             <Stack gap="xs" mt="md">
-              <Button variant="light" color="dark" onClick={onExportMusicXML} leftSection={<IconDownload size={15} />}>下载 MusicXML</Button>
-              <Button variant="light" color="dark" onClick={onExportScoreMidi} leftSection={<IconFileMusic size={15} />}>{midiExportLabel}</Button>
-              <Button variant="light" color="dark" onClick={onExportReview} leftSection={<IconInfoCircle size={15} />}>下载 review.json</Button>
-              <Button variant="light" color="dark" onClick={onExportProject} leftSection={<IconDeviceFloppy size={15} />}>导出项目包（含源文件）</Button>
+              <Button variant="default" onClick={onExportMusicXML} leftSection={<IconDownload size={15} />}>下载 MusicXML</Button>
+              <Button variant="default" onClick={onExportScoreMidi} leftSection={<IconFileMusic size={15} />}>{midiExportLabel}</Button>
+              <Button variant="default" onClick={onExportReview} leftSection={<IconInfoCircle size={15} />}>下载 review.json</Button>
+              <Button variant="default" onClick={onExportProject} leftSection={<IconDeviceFloppy size={15} />}>导出项目包（含源文件）</Button>
               <Button variant="subtle" color="gray" onClick={onSaveProject} leftSection={<IconDeviceFloppy size={15} />}>保存到本机项目库</Button>
             </Stack>
           </Paper>
         </aside>
       </div>
 
-      {printMounted && (
-        <PrintPagesRenderer
-          musicxml={duet.musicxml}
-          totalMeasures={pageInfo.totalMeasures}
-          measuresPerPage={measuresPerPage}
-          showMeasureNumbers={showMeasureNumbers}
-          zoom={zoom}
-          onReady={handlePrintPagesReady}
-        />
-      )}
+
     </div></div>
   )
 }

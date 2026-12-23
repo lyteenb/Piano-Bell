@@ -145,27 +145,14 @@ export class TranskunTranscriber {
       return this.mel.compute(segmentChannels.length === 1 ? segmentChannels[0] : segmentChannels)
     }
 
-    let nextMel: { features: Float32Array; nFrame: number } | null = null
     for (let i = 0; i < n; i += this.stepSamples) {
       const beginTime = i / this.fs - this.padSeconds
-      let curMel: { features: Float32Array; nFrame: number }
-      if (nextMel) {
-        curMel = nextMel
-        nextMel = null
-      } else {
-        onProgress?.({ segmentsDone: segIdx, segmentsTotal, stage: 'mel' })
-        curMel = computeMelAt(i)
-        await new Promise((r) => setTimeout(r, 0))
-      }
+      onProgress?.({ segmentsDone: segIdx, segmentsTotal, stage: 'mel' })
+      const curMel = computeMelAt(i)
+      await new Promise((r) => setTimeout(r, 0))
 
       onProgress?.({ segmentsDone: segIdx, segmentsTotal, stage: 'onnx' })
-      const onnxPromise = this.model.run(curMel.features, curMel.nFrame, this.nMels, this.nWindows)
-      // Overlap CPU mel feature extraction of segment i+1 while GPU runs segment i.
-      const nextOffset = i + this.stepSamples
-      if (nextOffset < n) {
-        nextMel = computeMelAt(nextOffset)
-      }
-      const { s, ctx, t } = await onnxPromise
+      const { s, ctx, t } = await this.model.run(curMel.features, curMel.nFrame, this.nMels, this.nWindows)
 
       onProgress?.({ segmentsDone: segIdx, segmentsTotal, stage: 'viterbi' })
       const intervals = semiCrfDecode(s, t, nSym, startPos)
@@ -314,9 +301,20 @@ export class TranskunTranscriber {
       const onset = Math.round(e.start * this.fs)
       const end = Math.round(e.end * this.fs)
       const duration = Math.max(1, end - onset)
-      notes.push({ pitch: e.pitch, onsetSample: onset, durationSample: duration, velocity: e.velocity })
+      notes.push({
+        pitch: e.pitch,
+        onsetSample: onset,
+        durationSample: duration,
+        velocity: e.velocity,
+        startSeconds: e.start,
+        endSeconds: e.end,
+      })
     }
-    notes.sort((a, b) => (a.onsetSample !== b.onsetSample ? a.onsetSample - b.onsetSample : a.pitch - b.pitch))
+    notes.sort((a, b) => {
+      const sa = a.startSeconds ?? a.onsetSample / this.fs
+      const sb = b.startSeconds ?? b.onsetSample / this.fs
+      return sa !== sb ? sa - sb : a.pitch - b.pitch
+    })
     return notes
   }
 
@@ -326,8 +324,8 @@ export class TranskunTranscriber {
     const pedal: PedalChange[] = []
     const sustainEvents = events.filter((e) => e.pitch === SUSTAIN_SYMBOL).sort((a, b) => a.start - b.start)
     for (const e of sustainEvents) {
-      pedal.push({ sample: Math.round(e.start * this.fs), on: true })
-      pedal.push({ sample: Math.round(e.end * this.fs), on: false })
+      pedal.push({ sample: Math.round(e.start * this.fs), on: true, timeSeconds: e.start })
+      pedal.push({ sample: Math.round(e.end * this.fs), on: false, timeSeconds: e.end })
     }
     return pedal
   }

@@ -20,7 +20,7 @@ import {
 const SYNTH_LOOKAHEAD_SECONDS = 0.75
 const MIN_NOTE_SECONDS = 0.04
 const MAX_SAMPLE_NOTE_SECONDS = 60
-const MAX_SAMPLED_VOICES = 64
+const MAX_SAMPLED_VOICES = 96
 const VOICE_STEAL_FADE_SECONDS = 0.04
 const VOICE_STEAL_PADDING_SECONDS = 0.06
 const SAMPLE_MASTER_GAIN = 0.82
@@ -188,10 +188,11 @@ export class SampledPiano {
     when: number,
     duration: number,
     offsetBufferSeconds = 0,
+    playbackRate = 1,
   ): void {
     const pitch = clampPianoPitch(Number(span.note.pitch))
     const root = nearestPianoRoot(pitch)
-    const choice = chooseVelocityLayer(Number(span.note.velocity), this.quality)
+    const choice = chooseVelocityLayer(Number(span.note.velocity), this.quality, pianoSampleBank.getAvailableLayers())
     const buffer = pianoSampleBank.getSample(pianoVelocitySampleKey(choice.layer, root))
     if (!buffer) return
 
@@ -212,12 +213,46 @@ export class SampledPiano {
     gain.gain.linearRampToValueAtTime(voiceGain, when + attack)
 
     const damper = damperSecondsForPitch(pitch)
+    const safeRate = Math.max(0.25, playbackRate)
     const soundDuration = Math.min(duration, remaining)
     const releaseAt = when + soundDuration
+    // Smooth partial damping envelope when a short note was caught by a slightly late pedal-down
+    let holdGain = voiceGain
+    let lastAnchorAt = when + attack
+    if (span.catchGainScale !== undefined && span.catchGainScale < 0.99 && span.keyOffTime !== undefined) {
+      const catchAt = when + Math.max(0.006, (span.keyOffTime - span.start - offsetBufferSeconds) / safeRate)
+      if (catchAt > lastAnchorAt && catchAt < releaseAt - 0.015) {
+        const catchEnd = Math.min(releaseAt - 0.005, catchAt + 0.045)
+        holdGain = Math.max(0.0005, voiceGain * span.catchGainScale)
+        gain.gain.setValueAtTime(voiceGain, catchAt)
+        gain.gain.exponentialRampToValueAtTime(holdGain, catchEnd)
+        lastAnchorAt = catchEnd
+      }
+    }
+    // Rapid pedal refresh (pedalUp -> pedalDown): partial felt damping dip + warm residual tail
+    if (span.repedalDip) {
+      const dipUpAt = when + (span.repedalDip.upTime - span.start - offsetBufferSeconds) / safeRate + 0.015
+      const dipDownAt = when + (span.repedalDip.downTime - span.start - offsetBufferSeconds) / safeRate
+      if (dipUpAt > lastAnchorAt + 0.005 && dipDownAt > dipUpAt + 0.008 && dipDownAt < releaseAt - 0.02) {
+        const repedalGain = Math.max(0.0005, holdGain * span.repedalDip.retainGainScale)
+        const tailGain = Math.max(0.0004, repedalGain * 0.42)
+        gain.gain.setValueAtTime(holdGain, dipUpAt)
+        gain.gain.exponentialRampToValueAtTime(repedalGain, dipDownAt)
+        gain.gain.exponentialRampToValueAtTime(tailGain, releaseAt)
+        holdGain = tailGain
+        lastAnchorAt = releaseAt
+      }
+    }
     const dampedBeforeSampleEnd = duration < remaining - 0.01
+    const releaseStart = releaseAt + (span.pedalReleased ? 0.018 : 0)
+    const damperTail = damper * 2.0
     if (dampedBeforeSampleEnd) {
-      gain.gain.setValueAtTime(voiceGain, releaseAt)
-      gain.gain.exponentialRampToValueAtTime(0.0001, releaseAt + damper)
+      if (releaseStart > lastAnchorAt + 0.001) {
+        gain.gain.setValueAtTime(holdGain, releaseStart)
+      }
+      // Natural 2-stage acoustic damper curve: felt contact damping -> soundboard residual tail
+      gain.gain.exponentialRampToValueAtTime(Math.max(0.0002, holdGain * 0.14), releaseStart + damper * 0.85)
+      gain.gain.exponentialRampToValueAtTime(0.0001, releaseStart + damperTail)
     }
     source.connect(gain)
     gain.connect(output.bus)
@@ -225,7 +260,7 @@ export class SampledPiano {
 
     let endAt: number
     if (dampedBeforeSampleEnd) {
-      const stopAt = releaseAt + damper + 0.06
+      const stopAt = releaseStart + damperTail + 0.06
       try { source.stop(stopAt) } catch { /* noop */ }
       endAt = stopAt + 0.04
     } else {
@@ -235,20 +270,21 @@ export class SampledPiano {
 
     if (!dampedBeforeSampleEnd) return
     const velocityNorm = Math.max(0.05, Math.min(1, Number(span.note.velocity) / 127))
+    const chordReleaseScale = span.pedalReleased ? 0.35 : 1.0
     const releaseNote = nearestReleaseNote(pitch)
     const releaseBuffer = pianoSampleBank.getSample(pianoReleaseSampleKey(releaseNote))
     if (releaseBuffer) {
       const releaseRate = 2 ** ((pitch - releaseNote) / 12)
-      const releaseGain = RELEASE_SAMPLE_GAIN * velocityNorm * (0.7 + this.random() * 0.3)
-      this.scheduleOneShot(ctx, output, releaseBuffer, releaseAt, releaseGain, releaseRate, 0.003)
+      const releaseGain = RELEASE_SAMPLE_GAIN * velocityNorm * chordReleaseScale * (0.7 + this.random() * 0.3)
+      this.scheduleOneShot(ctx, output, releaseBuffer, releaseStart, releaseGain, releaseRate, 0.003)
     }
     const harmonicRoot = nearestHarmonicRoot(pitch)
     if (harmonicRoot !== null) {
       const harmonicBuffer = pianoSampleBank.getSample(pianoHarmonicSampleKey(harmonicRoot))
       if (harmonicBuffer) {
         const harmonicRate = 2 ** ((pitch - harmonicRoot) / 12)
-        const harmonicGain = HARMONIC_SAMPLE_GAIN * velocityNorm * (0.65 + this.random() * 0.35)
-        this.scheduleOneShot(ctx, output, harmonicBuffer, releaseAt, harmonicGain, harmonicRate, 0.003)
+        const harmonicGain = HARMONIC_SAMPLE_GAIN * velocityNorm * chordReleaseScale * (0.65 + this.random() * 0.35)
+        this.scheduleOneShot(ctx, output, harmonicBuffer, releaseStart, harmonicGain, harmonicRate, 0.003)
       }
     }
   }
@@ -276,13 +312,13 @@ export class SampledPiano {
       if (span.end > time) {
         const pitch = clampPianoPitch(Number(span.note.pitch))
         const root = nearestPianoRoot(pitch)
-        const choice = chooseVelocityLayer(Number(span.note.velocity), quality)
+        const choice = chooseVelocityLayer(Number(span.note.velocity), quality, pianoSampleBank.getAvailableLayers())
         const buffer = pianoSampleBank.getSample(pianoVelocitySampleKey(choice.layer, root))
         const rate = 2 ** ((pitch - root) / 12)
         const elapsed = Math.max(0, time - span.start)
         const offset = buffer ? Math.min(Math.max(0, buffer.duration - 0.02), elapsed * rate) : 0
         const duration = Math.min(MAX_SAMPLE_NOTE_SECONDS, Math.max(MIN_NOTE_SECONDS, (span.end - time) / safeRate))
-        this.scheduleSampledVoice(ctx, output, span, ctx.currentTime + 0.02, duration, offset)
+        this.scheduleSampledVoice(ctx, output, span, ctx.currentTime + 0.02, duration, offset, safeRate)
       }
     }
     this.nextIndex = firstFuture
@@ -322,7 +358,7 @@ export class SampledPiano {
       const delay = Math.max(0, (span.start - currentTime) / safeRate)
       const when = ctx.currentTime + Math.max(0.015, delay + 0.01)
       const duration = Math.min(MAX_SAMPLE_NOTE_SECONDS, Math.max(MIN_NOTE_SECONDS, (span.end - Math.max(span.start, currentTime)) / safeRate))
-      this.scheduleSampledVoice(ctx, output, span, when, duration)
+      this.scheduleSampledVoice(ctx, output, span, when, duration, 0, safeRate)
     }
   }
 

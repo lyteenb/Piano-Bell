@@ -124,6 +124,7 @@ class DuETStepExport(nn.Module):
             embedding(token_ids[..., i]) * token_known[..., i, None]
             for i, embedding in enumerate(m.embeddings)
         )
+        x = x.unsqueeze(1)
         bos = m.bos_embedding.reshape(1, 1, -1).expand_as(x)
         x = torch.where(first_step[..., None], bos, x)
         x = x + m.decoder_region_embedding(context_note.long())

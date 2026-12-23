@@ -733,8 +733,8 @@ export function WaterfallStage({
                   <SliderSetting label="背景模糊" value={settings.background.blur} min={0} max={40} step={0.5} onChange={(v) => update((d) => { d.background.blur = v })} />
                   <SegmentedControl fullWidth size="xs" value={settings.background.fit} onChange={(v) => update((d) => { d.background.fit = v as any })} data={[{ label: 'Contain', value: 'contain' }, { label: 'Cover', value: 'cover' }]} />
                   <Group grow>
-                    <Button component="label" size="xs" variant="light" color="dark" leftSection={<IconPhoto size={14} />}>背景图片<input hidden type="file" accept="image/png,image/jpeg,image/webp" onChange={(e) => chooseBackgroundImage(e.currentTarget.files?.[0])} /></Button>
-                    <Button component="label" size="xs" variant="light" color="dark" leftSection={<IconVideo size={14} />}>背景视频<input hidden type="file" accept="video/mp4,video/mov,video/webm,video/mkv" onChange={(e) => chooseBackgroundVideo(e.currentTarget.files?.[0])} /></Button>
+                    <Button component="label" size="xs" variant="default" leftSection={<IconPhoto size={14} />}>背景图片<input hidden type="file" accept="image/png,image/jpeg,image/webp" onChange={(e) => chooseBackgroundImage(e.currentTarget.files?.[0])} /></Button>
+                    <Button component="label" size="xs" variant="default" leftSection={<IconVideo size={14} />}>背景视频<input hidden type="file" accept="video/mp4,video/mov,video/webm,video/mkv" onChange={(e) => chooseBackgroundVideo(e.currentTarget.files?.[0])} /></Button>
                   </Group>
                   <Text size="xs" c="dimmed">{settings.background.imageName || settings.background.video.name || '未选择外部背景素材'}</Text>
                   <SwitchSetting label="背景视频循环" checked={settings.background.video.loop} onChange={(v) => update((d) => { d.background.video.loop = v })} />
@@ -779,14 +779,14 @@ export function WaterfallStage({
                   </div>
                   {effectiveAudioSource === 'synth' && (
                     <div className="inspector-field-block">
-                      <div className="inspector-slider-head"><span>钢琴音质</span><span className="mono">{pianoQuality === 'high' ? '8 层' : '4 层'}</span></div>
+                      <div className="inspector-slider-head"><span>钢琴音质</span><span className="mono">{pianoQuality === 'high' ? '16 层' : '8 层'}</span></div>
                       <SegmentedControl
                         fullWidth size="xs" color="felt" aria-label="钢琴音质"
                         value={pianoQuality}
                         onChange={(value) => onPianoQualityChange(value as PianoQuality)}
                         data={[
-                          { label: '快速 · 4 层', value: 'fast' },
-                          { label: '高质量 · 8 层', value: 'high' },
+                          { label: '快速 · 8 层', value: 'fast' },
+                          { label: '高质量 · 16 层', value: 'high' },
                         ]}
                       />
                       <PianoSampleStatusLine compact />
@@ -796,8 +796,8 @@ export function WaterfallStage({
                     <SliderSetting label="音频偏移" value={settings.audio.offsetSeconds} min={-10} max={10} step={0.01} unit="s" onChange={(v) => update((d) => { d.audio.offsetSeconds = v })} />
                   )}
                   <Text size="xs" c="dimmed">源音频/视频：{sourceName || '无（MIDI 合成使用 Salamander Grand Piano V3）'}</Text>
-                  <Button size="xs" variant={midiEnabled ? 'filled' : 'light'} color={midiEnabled ? 'felt' : 'dark'} onClick={toggleMidi}>{midiEnabled ? `关闭 Web MIDI · ${midiName}` : '启用 Web MIDI 输出'}</Button>
-                  <Button size="xs" variant="light" color="dark" leftSection={<IconDeviceFloppy size={14} />} onClick={onSaveMidi}>{midiExportLabel}</Button>
+                  <Button size="xs" variant={midiEnabled ? 'filled' : 'default'} color={midiEnabled ? 'felt' : undefined} onClick={toggleMidi}>{midiEnabled ? `关闭 Web MIDI · ${midiName}` : '启用 Web MIDI 输出'}</Button>
+                  <Button size="xs" variant="default" leftSection={<IconDeviceFloppy size={14} />} onClick={onSaveMidi}>{midiExportLabel}</Button>
                 </Stack>
               </Accordion.Panel>
             </Accordion.Item>

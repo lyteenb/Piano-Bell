@@ -517,3 +517,21 @@ p { color: var(--muted); line-height: 1.7; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; scroll-behavior: auto !important; transition-duration: 0.01ms !important; }
 }
+
+/* Crisp secondary (default) buttons: clearly legible & distinct from disabled controls */
+.mantine-Button-root[data-variant="default"],
+.mantine-ActionIcon-root[data-variant="default"] {
+  background: #ffffff;
+  border-color: #cbd5d7;
+  color: var(--ink);
+  transition: background 140ms ease, border-color 140ms ease, box-shadow 140ms ease;
+}
+.mantine-Button-root[data-variant="default"]:hover:not([data-disabled]),
+.mantine-ActionIcon-root[data-variant="default"]:hover:not([data-disabled]) {
+  background: #f3f6f6;
+  border-color: #93a3a8;
+}
+.mantine-Button-root[data-disabled],
+.mantine-ActionIcon-root[data-disabled] {
+  opacity: 0.45;
+}

@@ -627,8 +627,9 @@ export function PianoBellApp({ routeMode }: { routeMode?: AppMode }) {
     const pedalChannels = [...new Set([...(splitHands ? [0, 2] : []), ...noteChannels])]
     const bytes = writeMidi(song.notes, {
       pedal: song.pedal,
-      ppq: 480,
-      tempoMicroseconds: 500000,
+      ppq: song.ppq || 960,
+      tempoMicroseconds: song.tempos[0]?.microsecondsPerBeat ?? 500000,
+      tempos: song.tempos,
       timeSignatures: song.timeSignatures,
       pedalChannels: pedalChannels.length ? pedalChannels : [0],
     })
@@ -730,7 +731,7 @@ export function PianoBellApp({ routeMode }: { routeMode?: AppMode }) {
         <Stack gap="lg">
           <Paper radius="md" p="md" className="drawer-card">
             <Group justify="space-between" mb="sm">
-              <div className="panel-title-row"><strong>当前设备</strong><InfoTip label="查看设备要求">完整体验要求桌面 Chrome / Edge 与 WebGPU。Transkun 使用 WebGPU 并在失败时回退 WASM；DuET FP32 默认使用高精度 WASM SIMD（与作者 Space 数值一致）。</InfoTip></div>
+              <div className="panel-title-row"><strong>当前设备</strong><InfoTip label="查看设备要求">完整体验要求桌面 Chrome / Edge 与 WebGPU。Transkun 与 DuET 均默认使用 WASM SIMD FP32 以保证与官方原版结果一致。</InfoTip></div>
               <Badge color={state.gpu.supported ? 'teal' : 'felt'} variant="light">{state.gpu.supported ? '可用' : '不可用'}</Badge>
             </Group>
             <Text size="sm" c="dimmed">{state.gpu.label}</Text>
@@ -753,23 +754,23 @@ export function PianoBellApp({ routeMode }: { routeMode?: AppMode }) {
           <div className="field-stack">
             <div className="field-label-row">
               <label htmlFor="model-source-piano">Salamander 钢琴采样包 URL</label>
-              <InfoTip label="查看 Salamander 采样包说明" width={430}>开发/本地预览默认使用 /local-models/piano/（gitignored，不进入构建）；生产环境优先从 hf-mirror 下载 ioprlef/Piano-Bell-Salamander-Piano，失败回退 Hugging Face。采样为 Salamander Grand Piano V3（Yamaha C5，Alexander Holm，CC BY 3.0），含快速 4 层（v1/v5/v10/v15）与高质量 8 层（v1/v3/v5/v7/v9/v11/v13/v16）、30 个根音、离键、踏板与 harmS 共鸣；运行时按需处理到 32 kHz 并截断长尾。可用 node scripts/models/prepare_salamander_piano.mjs 生成本地包。</InfoTip>
+              <InfoTip label="查看 Salamander 采样包说明" width={430}>开发/本地预览默认使用 /local-models/piano/（gitignored，不进入构建）；生产环境优先从 hf-mirror 下载 ioprlef/Piano-Bell-Salamander-Piano，失败回退 Hugging Face。采样为 Salamander Grand Piano V3（Yamaha C5，Alexander Holm，CC BY 3.0），含快速 8 层（v1/v3/v5/v7/v9/v11/v13/v16，32 kHz）与高质量 16 层（v1–v16，44.1 kHz）、30 个根音、离键、踏板与 harmS 共鸣。可用 node scripts/models/prepare_salamander_piano.mjs 生成本地包。</InfoTip>
             </div>
             <TextInput id="model-source-piano" aria-label="Salamander 钢琴采样包 URL" value={modelSources.pianoBase} onChange={(e) => setSources((s) => ({ ...s, pianoBase: e.currentTarget.value }))} />
           </div>
-          <Group grow><Button color="felt" onClick={applyModelSources}>保存并清空缓存</Button><Button variant="light" color="dark" onClick={() => { setSources(getDefaultModelSources()); }}>恢复默认</Button></Group>
+          <Group grow><Button color="felt" onClick={applyModelSources}>保存并清空缓存</Button><Button variant="default" onClick={() => { setSources(getDefaultModelSources()); }}>恢复默认</Button></Group>
           <Divider label={<span className="divider-with-help">模型说明<InfoTip label="查看模型与第三方许可" width={430}>Transkun：MIT，模型与论文来自 Yujia Yan 等；DuET：代码 MIT，Wayne42/DuET epoch83 权重 CC BY-NC 4.0；Salamander Grand Piano V3 采样：Alexander Holm，CC BY 3.0；piano-midi-cleanup 策略：AGPL-3.0-only；Trifle 视觉与交互参考：AGPL-3.0。本项目为非商业开源项目。</InfoTip></span>} labelPosition="left" />
         </Stack>
       </Drawer>
 
       <Modal opened={helpOpen} onClose={() => setHelpOpen(false)} size="lg" title="Piano Bell 使用说明" centered>
         <Stack gap={0} className="help-copy">
-          <div className="help-topic"><h3>输入 → 转写 → 整理 → 乐谱 → 演奏</h3><InfoTip label="查看工作流程说明" width={380}>音频/视频先由 MediaBunny + WebCodecs 在端侧提取 44.1 kHz 单声道 PCM，再由 Transkun 2.0.1 转成原始演奏 MIDI。MIDI 输入直接进入这条流水线。</InfoTip></div>
-          <div className="help-topic"><h3>清理边界</h3><InfoTip label="查看清理边界说明" width={400}>DuET 永远读取 Transkun / 导入的原始 MIDI。左右手分手默认开启（左手通道 3 / 右手通道 1），“轻量演奏清理”默认关闭；两者只生成用于瀑布流、Web MIDI 与“保存当前演奏 MIDI”的播放版本，不会改变 DuET 的输入或 MusicXML。卡片下方可调整全部算法参数并一键恢复上游默认值，配置随项目保存。</InfoTip></div>
+          <div className="help-topic"><h3>输入 → 转写 → 整理 → 乐谱 → 演奏</h3><InfoTip label="查看工作流程说明" width={380}>音频/视频先由 MediaBunny + WebCodecs 在端侧提取 44.1 kHz 立体声 PCM，再由 Transkun 2.0.1 转成原始演奏 MIDI。MIDI 输入直接进入这条流水线。</InfoTip></div>
+          <div className="help-topic"><h3>清理边界</h3><InfoTip label="查看清理边界说明" width={400}>DuET 永远读取 Transkun / 导入的原始 MIDI。有 DuET 结果时默认开启“使用由 DuET 输出的 MIDI”（staff_0 右手 / staff_1 左手），可叠加开启清理；跳过 DuET 时默认开启“左右手分手”（左手通道 3 / 右手通道 1），“轻量演奏清理”默认关闭。导出的 MIDI 会与当前整理页选择保持一致。</InfoTip></div>
           <div className="help-topic"><h3>原始 FP32 精度</h3><InfoTip label="查看 DuET FP32 说明" width={400}>DuET 的编码器与单步预测器由官方 epoch83 权重导出为 ONNX，保持 FP32；编码器处理 8 秒历史 + 32 秒窗口，预测器逐音约束预测，再把原始记录交给 Pyodide 中运行的 DuET 1.3.2 原版 Python 可读化引擎。</InfoTip></div>
-          <div className="help-topic"><h3>钢琴音源与踏板</h3><InfoTip label="查看钢琴音源说明" width={420}>MIDI 合成默认使用 Salamander Grand Piano V3（Yamaha C5，Alexander Holm，CC BY 3.0），可在「快速 · 4 层」与「高质量 · 8 层」间切换（按项目保存），支持 CC64 延音踏板、离键、踏板与 harmS 共鸣；首次按需加载并显示进度，之后复用 Cache Storage，失败时自动回退内置合成。乐谱与瀑布流可切换「MIDI 合成 / 原音频」，纯 MIDI 项目没有原音频。</InfoTip></div>
+          <div className="help-topic"><h3>钢琴音源与踏板</h3><InfoTip label="查看钢琴音源说明" width={420}>MIDI 合成默认使用 Salamander Grand Piano V3（Yamaha C5，Alexander Holm，CC BY 3.0），可在「快速 · 8 层」与「高质量 · 16 层」间切换（按项目保存），支持 CC64 延音踏板、离键、踏板与 harmS 共鸣；首次按需加载并显示进度，之后复用 Cache Storage，失败时自动回退内置合成。乐谱与瀑布流可切换「MIDI 合成 / 原音频」，纯 MIDI 项目没有原音频。</InfoTip></div>
           <div className="help-topic"><h3>舞台、效果与导出</h3><InfoTip label="查看舞台与导出说明" width={400}>舞台按 Trifle 的参数体系提供音符、键盘、接触线、发光、粒子、背景、曲谱同步、音频偏移、Web MIDI 与逐帧视频导出。视频导出使用同一个渲染器与 WebCodecs；H.265/4K/60 实际可用性由设备编码器决定，不支持时会明确报错。</InfoTip></div>
-          <div className="help-topic"><h3>首次加载速度</h3><InfoTip label="查看首次加载说明" width={380}>Transkun 约 57 MB，DuET FP32 包约 436 MB，Salamander 钢琴采样包约 49 MB（含快速 4 层与高质量 8 层；按当前 MIDI 用到的力度层/根音按需加载）；下载后浏览器会复用 Worker / Cache Storage 缓存。DuET 的 8 层双流 Transformer 主要计算在 WebGPU 上，短曲子会明显快于整首流行曲。</InfoTip></div>
+          <div className="help-topic"><h3>首次加载速度</h3><InfoTip label="查看首次加载说明" width={380}>Transkun 约 57 MB，DuET FP32 包约 436 MB，Salamander 钢琴采样包约 77 MB（含快速 8 层与高质量 16 层；按当前 MIDI 用到的力度层/根音按需加载）；下载后浏览器会复用 Worker / Cache Storage 缓存。Transkun 与 DuET 均默认使用高精度 WASM SIMD FP32（保证与官方原版结果一致）。</InfoTip></div>
           <Divider my="md" />
           <Text size="xs" c="dimmed">Piano Bell 是本地优先实验性工作台。请自行确认输入音频、视频和乐谱的版权；模型许可证与第三方声明见仓库 <Code>THIRD_PARTY_NOTICES.md</Code>。</Text>
         </Stack>

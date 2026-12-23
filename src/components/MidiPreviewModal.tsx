@@ -225,7 +225,7 @@ export function MidiPreviewModal({ opened, file, pianoQuality, onPianoQualityCha
                   <ActionIcon size="xl" radius="xl" color="felt" onClick={togglePlayback} aria-label={playing ? '暂停 MIDI 预览' : '播放 MIDI 预览'}>
                     {playing ? <IconPlayerPause size={20} /> : <IconPlayerPlay size={20} />}
                   </ActionIcon>
-                  <ActionIcon size="lg" radius="xl" variant="light" color="dark" onClick={restartPreview} aria-label="回到 MIDI 开头">
+                  <ActionIcon size="lg" radius="xl" variant="default" onClick={restartPreview} aria-label="回到 MIDI 开头">
                     <IconRotateClockwise size={18} />
                   </ActionIcon>
                   <Text size="xs" className="mono clip-time-readout">{formatClock(currentTime, true)} / {formatClock(parsed.duration, true)}</Text>
@@ -238,8 +238,8 @@ export function MidiPreviewModal({ opened, file, pianoQuality, onPianoQualityCha
                   value={pianoQuality}
                   onChange={(value) => onPianoQualityChange(value as PianoQuality)}
                   data={[
-                    { label: '快速 · 4 层', value: 'fast' },
-                    { label: '高质量 · 8 层', value: 'high' },
+                    { label: '快速 · 8 层', value: 'fast' },
+                    { label: '高质量 · 16 层', value: 'high' },
                   ]}
                 />
               </Group>

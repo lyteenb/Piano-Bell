@@ -109,11 +109,11 @@ async function loadSessions(base: string, emit: (progress: Record<string, unknow
   const root = withTrailingSlash(base)
   if (cached && cached.base === root) return cached
   emit({ stage: 'models', progress: 0.01, message: '读取 DuET 模型清单' })
-  const manifestRes = await fetch(root + 'manifest.json')
+  const manifestRes = await fetch(root + 'manifest.json', { cache: 'no-cache' })
   if (!manifestRes.ok) throw new Error(`DuET 模型清单下载失败（HTTP ${manifestRes.status}）`)
   const manifest = (await manifestRes.json()) as {
     weights_sha256?: string
-    files?: Array<{ file: string; bytes?: number; chunks?: Array<{ file: string; bytes: number }> }>
+    files?: Array<{ file: string; bytes?: number; sha256?: string; chunks?: Array<{ file: string; bytes: number }> }>
   }
   const files = manifest.files
   if (!files?.length) throw new Error('DuET 模型清单为空。')
@@ -131,6 +131,7 @@ async function loadSessions(base: string, emit: (progress: Record<string, unknow
     })
   }
   for (const file of files) {
+    const fileVersion = file.sha256 ? file.sha256.slice(0, 16) : cacheVersion
     const chunks = file.chunks
     if (chunks?.length) {
       const target = new Uint8Array(Number(file.bytes ?? chunks.reduce((n, c) => n + c.bytes, 0)))
@@ -148,7 +149,7 @@ async function loadSessions(base: string, emit: (progress: Record<string, unknow
           const chunk = chunks[ci]
           const data = await fetchWithProgress(
             root + chunk.file, report(file.file, ` · 分片 ${ci + 1}/${chunks.length}`), undefined, true,
-            `duet/${cacheVersion}/${file.file}/${chunk.file}`, warn,
+            `duet/${fileVersion}/${file.file}/${chunk.file}`, warn,
           )
           target.set(new Uint8Array(data), offsets[ci])
           completed += data.byteLength
@@ -161,7 +162,7 @@ async function loadSessions(base: string, emit: (progress: Record<string, unknow
       if (bytes > 0) {
         try {
           const ranged = await fetchRangeFile(root + file.file, bytes, {
-            cacheKeyBase: `duet/${cacheVersion}/${file.file}`,
+            cacheKeyBase: `duet/${fileVersion}/${file.file}`,
             onProgress: report(file.file),
             onCacheWarning: warn,
           })
@@ -169,12 +170,12 @@ async function loadSessions(base: string, emit: (progress: Record<string, unknow
           completed += bytes
         } catch (error) {
           if (!(error instanceof RangeNotSupportedError)) throw error
-          const data = await fetchWithProgress(root + file.file, report(file.file), undefined, true, `duet/${cacheVersion}/${file.file}`, warn)
+          const data = await fetchWithProgress(root + file.file, report(file.file), undefined, true, `duet/${fileVersion}/${file.file}`, warn)
           buffers.push(new Uint8Array(data))
           completed += data.byteLength
         }
       } else {
-        const data = await fetchWithProgress(root + file.file, report(file.file), undefined, true, `duet/${cacheVersion}/${file.file}`, warn)
+        const data = await fetchWithProgress(root + file.file, report(file.file), undefined, true, `duet/${fileVersion}/${file.file}`, warn)
         buffers.push(new Uint8Array(data))
         completed += data.byteLength
       }

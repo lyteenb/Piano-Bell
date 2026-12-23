@@ -637,7 +637,14 @@ export function fromBase64(value: string): Uint8Array {
 }
 
 export function notesFromTranskun(
-  notes: Array<{ pitch: number; onsetSample: number; durationSample: number; velocity: number }>,
+  notes: Array<{
+    pitch: number
+    onsetSample: number
+    durationSample: number
+    velocity: number
+    startSeconds?: number
+    endSeconds?: number
+  }>,
   sampleRate: number,
 ): MidiNoteEvent[] {
   return notes.map((n, index) => ({
@@ -647,7 +654,7 @@ export function notesFromTranskun(
     channel: 0,
     pitch: n.pitch,
     velocity: Math.max(1, Math.min(127, Math.round(n.velocity))),
-    start: n.onsetSample / sampleRate,
-    end: (n.onsetSample + n.durationSample) / sampleRate,
+    start: Number.isFinite(n.startSeconds) ? n.startSeconds! : n.onsetSample / sampleRate,
+    end: Number.isFinite(n.endSeconds) ? n.endSeconds! : (n.onsetSample + n.durationSample) / sampleRate,
   }))
 }

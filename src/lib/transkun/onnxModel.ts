@@ -5,6 +5,11 @@ ort.env.wasm.wasmPaths = 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.1/di
 ort.env.wasm.numThreads = typeof crossOriginIsolated !== 'undefined' && crossOriginIsolated ? 4 : 1
 ort.env.wasm.simd = true
 
+function isWebGpuRuntimeError(error: unknown): boolean {
+  const msg = error instanceof Error ? `${error.name} ${error.message}` : String(error)
+  return /webgpu|wgpu|mapasync|device.?lost|buffer_manager/i.test(msg)
+}
+
 async function createSession(source: string | Uint8Array, eps: string[]): Promise<ort.InferenceSession> {
   return ort.InferenceSession.create(source as any, {
     executionProviders: eps,
@@ -18,7 +23,8 @@ export class TranskunModel {
 
   constructor(private readonly source: string | Uint8Array) {}
 
-  async load(executionProviders: string[] = ['webgpu', 'wasm']): Promise<void> {
+  async load(executionProviders: string[] = ['wasm']): Promise<void> {
+    this.isWasmOnly = executionProviders.length === 1 && executionProviders[0] === 'wasm'
     try {
       this.session = await createSession(this.source, executionProviders)
     } catch (error) {
@@ -52,7 +58,11 @@ export class TranskunModel {
         t: sTensor.dims[0],
       }
     } catch (error) {
-      if (!this.isWasmOnly && String(error).includes('WebGPU')) {
+      if (!this.isWasmOnly && isWebGpuRuntimeError(error)) {
+        console.warn('Transkun WebGPU runtime error, falling back to WASM:', error)
+        const oldSession = this.session
+        this.session = null
+        await oldSession?.release?.().catch(() => {})
         this.isWasmOnly = true
         await this.load(['wasm'])
         return this.run(features, nFrame, nMels, nWindows)
@@ -68,15 +78,18 @@ export class TranskunModel {
 
 export class TranskunHeadsModel {
   private session: ort.InferenceSession | null = null
+  private isWasmOnly = false
 
   constructor(private readonly source: string | Uint8Array) {}
 
-  async load(executionProviders: string[] = ['webgpu', 'wasm']): Promise<void> {
+  async load(executionProviders: string[] = ['wasm']): Promise<void> {
+    this.isWasmOnly = executionProviders.length === 1 && executionProviders[0] === 'wasm'
     try {
       this.session = await createSession(this.source, executionProviders)
     } catch (error) {
       if (executionProviders[0] === 'webgpu') {
         console.warn('Transkun heads WebGPU session failed, falling back to WASM:', error)
+        this.isWasmOnly = true
         this.session = await createSession(this.source, ['wasm'])
       } else {
         throw error
@@ -98,6 +111,17 @@ export class TranskunHeadsModel {
         velLogits: new Float32Array(velTensor.data as Float32Array),
         ofRaw: new Float32Array(ofTensor.data as Float32Array),
       }
+    } catch (error) {
+      if (!this.isWasmOnly && isWebGpuRuntimeError(error)) {
+        console.warn('Transkun heads WebGPU runtime error, falling back to WASM:', error)
+        const oldSession = this.session
+        this.session = null
+        await oldSession?.release?.().catch(() => {})
+        this.isWasmOnly = true
+        await this.load(['wasm'])
+        return this.run(attr, n)
+      }
+      throw error
     } finally {
       velTensor?.dispose?.()
       ofTensor?.dispose?.()

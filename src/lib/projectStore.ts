@@ -1,5 +1,5 @@
 import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate'
-import { fromBase64, toBase64, writeMidi } from './midi'
+import { fromBase64, parseDuetScoreMidiForPlayback, toBase64, writeCleanedDuetScoreMidi, writeMidi } from './midi'
 import { framesToCsv } from './pipeline'
 import type { CleanedResult, DuetArtifacts, MidiNoteEvent, ParsedMidi, ProjectRecord } from './types'
 
@@ -118,15 +118,20 @@ export function buildProjectBundle(input: BundleInput): Uint8Array {
   if (input.performance) {
     files['performance.mid'] = writeMidi(input.performance.notes, {
       pedal: input.performance.pedal,
-      ppq: 480,
-      tempoMicroseconds: 500000,
+      ppq: input.performance.ppq || 960,
+      tempoMicroseconds: input.performance.tempos[0]?.microsecondsPerBeat ?? 500000,
+      tempos: input.performance.tempos,
+      timeSignatures: input.performance.timeSignatures,
+      pedalChannels: [0],
     })
   }
   if (input.cleaned) {
     files['performance.cleaned.mid'] = writeMidi(input.cleaned.notes, {
       pedal: input.cleaned.pedal,
-      ppq: 480,
-      tempoMicroseconds: 500000,
+      ppq: input.performance?.ppq || 960,
+      tempoMicroseconds: input.performance?.tempos[0]?.microsecondsPerBeat ?? 500000,
+      tempos: input.performance?.tempos,
+      timeSignatures: input.performance?.timeSignatures,
       pedalChannels: input.cleaned.handSplit ? [0, 2] : [0],
     })
     files['cleanup.report.json'] = strToU8(JSON.stringify(input.cleaned.report, null, 2))
@@ -134,6 +139,10 @@ export function buildProjectBundle(input: BundleInput): Uint8Array {
   if (input.duet) {
     files['score.musicxml'] = strToU8(input.duet.musicxml)
     files['score.mid'] = input.duet.scoreMidi
+    if (input.project.cleanupOptions?.useDuetMidi && input.project.cleanupOptions?.cleanDuetMidi && input.duet.scoreMidi?.byteLength && input.cleaned) {
+      const duetPlayback = parseDuetScoreMidiForPlayback(input.duet.scoreMidi, 'score.midi')
+      files['score.cleaned.midi'] = writeCleanedDuetScoreMidi(duetPlayback, input.cleaned.notes)
+    }
     files['review.json'] = strToU8(JSON.stringify(input.duet.review, null, 2))
     files['report.json'] = strToU8(JSON.stringify(input.duet.report, null, 2))
     files['sync.json'] = strToU8(JSON.stringify(input.duet.sync, null, 2))
@@ -154,15 +163,33 @@ export async function buildProjectBundleWithSource(input: BundleInput): Promise<
   }
   files['manifest.json'] = strToU8(JSON.stringify(manifest, null, 2))
   if (input.performance) {
-    files['performance.mid'] = writeMidi(input.performance.notes, { pedal: input.performance.pedal, ppq: 480, tempoMicroseconds: 500000 })
+    files['performance.mid'] = writeMidi(input.performance.notes, {
+      pedal: input.performance.pedal,
+      ppq: input.performance.ppq || 960,
+      tempoMicroseconds: input.performance.tempos[0]?.microsecondsPerBeat ?? 500000,
+      tempos: input.performance.tempos,
+      timeSignatures: input.performance.timeSignatures,
+      pedalChannels: [0],
+    })
   }
   if (input.cleaned) {
-    files['performance.cleaned.mid'] = writeMidi(input.cleaned.notes, { pedal: input.cleaned.pedal, ppq: 480, tempoMicroseconds: 500000, pedalChannels: input.cleaned.handSplit ? [0, 2] : [0] })
+    files['performance.cleaned.mid'] = writeMidi(input.cleaned.notes, {
+      pedal: input.cleaned.pedal,
+      ppq: input.performance?.ppq || 960,
+      tempoMicroseconds: input.performance?.tempos[0]?.microsecondsPerBeat ?? 500000,
+      tempos: input.performance?.tempos,
+      timeSignatures: input.performance?.timeSignatures,
+      pedalChannels: input.cleaned.handSplit ? [0, 2] : [0],
+    })
     files['cleanup.report.json'] = strToU8(JSON.stringify(input.cleaned.report, null, 2))
   }
   if (input.duet) {
     files['score.musicxml'] = strToU8(input.duet.musicxml)
     files['score.mid'] = input.duet.scoreMidi
+    if (input.project.cleanupOptions?.useDuetMidi && input.project.cleanupOptions?.cleanDuetMidi && input.duet.scoreMidi?.byteLength && input.cleaned) {
+      const duetPlayback = parseDuetScoreMidiForPlayback(input.duet.scoreMidi, 'score.midi')
+      files['score.cleaned.midi'] = writeCleanedDuetScoreMidi(duetPlayback, input.cleaned.notes)
+    }
     files['review.json'] = strToU8(JSON.stringify(input.duet.review, null, 2))
     files['report.json'] = strToU8(JSON.stringify(input.duet.report, null, 2))
     files['sync.json'] = strToU8(JSON.stringify(input.duet.sync, null, 2))

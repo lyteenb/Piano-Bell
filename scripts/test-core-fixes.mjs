@@ -440,3 +440,130 @@ console.log('\nAll core fix unit tests passed!')
   assert.equal(cleanedParsed.keySignatures[0].key, 'G')
   console.log('✓ Beat-Mapped Format-1 score.midi, parseDuetScoreMidiForPlayback & writeCleanedDuetScoreMidi round-trip OK')
 }
+
+// 12) Physical damper catch-pedal sustainment, same-pitch re-strike clamp, and 8/16-layer mapping
+{
+  const { buildPianoSpans, chooseVelocityLayer, PIANO_VELOCITY_LAYER_SETS } = await import('../src/lib/visualizer/pianoTimeline.ts')
+  assert.equal(PIANO_VELOCITY_LAYER_SETS.fast.length, 8)
+  assert.equal(PIANO_VELOCITY_LAYER_SETS.high.length, 16)
+  // Fallback when remote manifest only has 10 v2 layers
+  const fb = chooseVelocityLayer(100, 'high', [1, 3, 5, 7, 9, 10, 11, 13, 15, 16])
+  assert.ok([1, 3, 5, 7, 9, 10, 11, 13, 15, 16].includes(fb.layer))
+
+  const song = {
+    name: 'catch-pedal', format: 0, ppq: 480, tracks: [], tempos: [], timeSignatures: [], keySignatures: [], channelEvents: [],
+    duration: 5.0, endTime: 5.0,
+    cleanup: { inputNoteOnEvents: 4, retainedNotes: 4, unmatchedNoteOffEvents: 0, nonpositiveDurationNotes: 0, unclosedNoteOnEvents: 0 },
+    notes: [
+      { id: '0', track: 0, channel: 0, pitch: 40, velocity: 80, start: 0.5, end: 0.90 }, // bass ends 80ms before pedDown (0.98) -> CAUGHT!
+      { id: '1', track: 0, channel: 0, pitch: 72, velocity: 80, start: 0.5, end: 0.65 }, // ends 330ms before pedDown (0.98) -> NOT caught
+      { id: '2', track: 0, channel: 0, pitch: 60, velocity: 80, start: 1.0, end: 1.15 }, // during pedal -> sustained
+      { id: '3', track: 0, channel: 0, pitch: 60, velocity: 85, start: 1.5, end: 1.65 }, // re-strike clamps #2 to 1.5s
+    ],
+    pedal: [{ time: 0.98, value: 127 }, { time: 2.5, value: 0 }],
+  }
+  const spans = buildPianoSpans(song)
+  const byId = new Map(spans.map((s) => [s.note.id, s]))
+  assert.ok(Math.abs(byId.get('0').end - 2.5) < 1e-6, `bass catch-pedal should sustain to 2.5s, got ${byId.get('0').end}`)
+  assert.ok(byId.get('0').catchGainScale > 0.25 && byId.get('0').catchGainScale < 0.99, `expected catchGainScale attenuation, got ${byId.get('0').catchGainScale}`)
+  assert.ok(Math.abs(byId.get('1').end - 0.65) < 1e-6, `note ending 330ms early must NOT be caught, got ${byId.get('1').end}`)
+  assert.ok(Math.abs(byId.get('2').end - 1.5) < 1e-6, `re-strike must clamp previous C4 to 1.5s, got ${byId.get('2').end}`)
+  assert.ok(Math.abs(byId.get('3').end - 2.5) < 1e-6, `second C4 should sustain to 2.5s, got ${byId.get('3').end}`)
+  assert.equal(byId.get('3').pedalReleased, true)
+  console.log('✓ Physical damper catch-pedal, re-strike damping, and 8/16-layer piano mapping OK')
+}
+
+// 13) 960-PPQ Transkun performance quantization & rapid pedal-switch repedalDip
+{
+  const { registerHooks } = await import('node:module')
+  const { readFileSync } = await import('node:fs')
+  const { fileURLToPath } = await import('node:url')
+  registerHooks({
+    resolve(specifier, context, nextResolve) {
+      if (specifier.endsWith('.json')) {
+        return { url: new URL(specifier, context.parentURL).href, shortCircuit: true }
+      }
+      if (specifier.startsWith('./') && context.parentURL?.includes('/src/lib/') && !/\.[a-z]+$/.test(specifier)) {
+        try { return nextResolve(specifier + '.ts', context) } catch { /* fallthrough */ }
+      }
+      return nextResolve(specifier, context)
+    },
+    load(url, context, nextLoad) {
+      if (url.endsWith('.json')) {
+        return { format: 'module', source: `export default ${readFileSync(fileURLToPath(url), 'utf8')}`, shortCircuit: true }
+      }
+      if (url.endsWith('/src/lib/workers.ts')) {
+        return { format: 'module', source: 'export const preloadEngraving = () => {}; export const runDuetInference = async () => { throw new Error("stub") }; export const runEngraving = async () => { throw new Error("stub") };', shortCircuit: true }
+      }
+      return nextLoad(url, context)
+    },
+  })
+  const { performanceFromTranskun } = await import('../src/lib/pipeline.ts')
+  const { buildPianoSpans } = await import('../src/lib/visualizer/pianoTimeline.ts')
+  const perf = performanceFromTranskun({
+    sampleRate: 44100,
+    noteCount: 2,
+    notes: [
+      { pitch: 74, onsetSample: 44100, durationSample: 22050, velocity: 78 },
+      { pitch: 56, onsetSample: 44108, durationSample: 22050, velocity: 60 }, // within 0.18ms -> snaps to same 960-PPQ tick -> sorted pitch ascending
+    ],
+    pedal: [{ sample: 44105, on: true }, { sample: 88200, on: false }],
+  }, 'quant-test')
+  assert.equal(perf.ppq, 960)
+  assert.equal(perf.notes[0].pitch, 56)
+  assert.equal(perf.notes[1].pitch, 74)
+  assert.equal(perf.notes[0].start, perf.notes[1].start)
+  assert.ok(Math.abs(perf.notes[0].start * 1920 - Math.round(perf.notes[0].start * 1920)) < 1e-9)
+
+  // Verify single-step rounding avoids intermediate 44.1 kHz sample flip at .5 tick boundary
+  const boundarySec = 1000.499 / 1920 // sample = Math.round(22980.207) = 22980 -> 1000.490; try 1000.4995:
+  const flipSec = 1001.498 / 1920 // check sample rounding flip programmatically
+  let chosenSec = boundarySec
+  for (let tick = 100; tick < 5000; tick++) {
+    const s = (tick + 0.499) / 1920
+    const viaSample = Math.round((Math.round(s * 44100) / 44100) * 1920)
+    if (viaSample === tick + 1) { chosenSec = s; break }
+  }
+  const expectedTick = Math.round(chosenSec * 1920)
+  assert.notEqual(Math.round((Math.round(chosenSec * 44100) / 44100) * 1920), expectedTick, 'test timestamp should differ via intermediate sample rounding')
+  const exactPerf = performanceFromTranskun({
+    sampleRate: 44100,
+    noteCount: 1,
+    notes: [{
+      pitch: 60,
+      onsetSample: Math.round(chosenSec * 44100),
+      durationSample: 22050,
+      velocity: 80,
+      startSeconds: chosenSec,
+      endSeconds: chosenSec + 0.5,
+    }],
+    pedal: [{ sample: Math.round(chosenSec * 44100), on: true, timeSeconds: chosenSec }],
+  }, 'no-double-round')
+  assert.equal(Math.round(exactPerf.notes[0].start * 1920), expectedTick)
+  assert.equal(Math.round(exactPerf.pedal[0].time * 1920), expectedTick)
+
+  const repedalSong = {
+    name: 'repedal', format: 0, ppq: 960, tracks: [], tempos: [], timeSignatures: [], keySignatures: [], channelEvents: [],
+    duration: 5.0, endTime: 5.0,
+    cleanup: { inputNoteOnEvents: 3, retainedNotes: 3, unmatchedNoteOffEvents: 0, nonpositiveDurationNotes: 0, unclosedNoteOnEvents: 0 },
+    notes: [
+      { id: 'r0', track: 0, channel: 0, pitch: 48, velocity: 80, start: 0.2, end: 0.5 }, // sustained across rapid pedal refresh at 1.0 -> 1.08
+      { id: 'r1', track: 0, channel: 0, pitch: 60, velocity: 80, start: 0.2, end: 0.5 }, // clamped by re-strike at 1.04 -> clears repedalDip
+      { id: 'r2', track: 0, channel: 0, pitch: 60, velocity: 82, start: 1.04, end: 1.2 },
+    ],
+    pedal: [
+      { time: 0.1, value: 127 },
+      { time: 1.0, value: 0 },
+      { time: 1.08, value: 127 },
+      { time: 3.0, value: 0 },
+    ],
+  }
+  const rspans = new Map(buildPianoSpans(repedalSong).map((s) => [s.note.id, s]))
+  assert.equal(rspans.get('r0').pedalReleased, true)
+  assert.ok(rspans.get('r0').repedalDip, 'expected repedalDip on rapid pedal refresh')
+  assert.ok(rspans.get('r0').repedalDip.retainGainScale > 0.22 && rspans.get('r0').repedalDip.retainGainScale < 0.78)
+  assert.ok(rspans.get('r0').end > 1.08, `expected residual extension past pedalDown, got ${rspans.get('r0').end}`)
+  assert.ok(Math.abs(rspans.get('r1').end - 1.04) < 1e-6, 'same-pitch re-strike should clamp r1')
+  assert.equal(rspans.get('r1').repedalDip, undefined, 'clamping before repedalDip.downTime must clear repedalDip')
+  console.log('✓ 960-PPQ Transkun quantization & rapid pedal-switch repedalDip OK')
+}

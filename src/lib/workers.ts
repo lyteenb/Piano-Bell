@@ -84,7 +84,7 @@ export async function transcribePcm(
     ...(channelsCopy ? { channels: channelsCopy } : {}),
     sourceBase: sources.transkunBase,
     fallbackBase: isLocalModelSource(sources) ? DEFAULT_MODEL_SOURCES.transkunBase : FALLBACK_MODEL_SOURCES.transkunBase,
-    executionProvider: 'webgpu',
+    executionProvider: 'wasm',
   }, transfer, (p) => onProgress(p as unknown as TranskunProgress))
 }
 

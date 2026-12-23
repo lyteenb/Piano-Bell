@@ -50,8 +50,15 @@ export interface TranskunProgress {
 }
 
 export interface TranskunResult {
-  notes: Array<{ pitch: number; onsetSample: number; durationSample: number; velocity: number }>
-  pedal: Array<{ sample: number; on: boolean }>
+  notes: Array<{
+    pitch: number
+    onsetSample: number
+    durationSample: number
+    velocity: number
+    startSeconds?: number
+    endSeconds?: number
+  }>
+  pedal: Array<{ sample: number; on: boolean; timeSeconds?: number }>
   sampleRate: number
   noteCount: number
 }

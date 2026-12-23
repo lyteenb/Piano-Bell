@@ -3,8 +3,8 @@ import path from 'node:path'
 import { gunzipSync } from 'node:zlib'
 
 const VERSION = '1.0.5'
-const FAST_LAYERS = [1, 5, 10, 15]
-const HIGH_LAYERS = [1, 3, 5, 7, 9, 11, 13, 16]
+const FAST_LAYERS = [1, 3, 5, 7, 9, 11, 13, 16]
+const HIGH_LAYERS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
 const VELOCITY_LAYERS = [...new Set([...FAST_LAYERS, ...HIGH_LAYERS])].sort((a, b) => a - b)
 const PACKAGES = [
   ...VELOCITY_LAYERS.map((layer) => ({ name: `piano-velocity${layer}`, layer })),
@@ -98,13 +98,13 @@ This directory is a preprocessed OGG sample pack for Piano Bell's browser-side M
 - Sample license: CC BY 3.0 — https://creativecommons.org/licenses/by/3.0/
 - Sample source: https://archive.org/details/SalamanderGrandPianoV3
 - NPM OGG packaging: @audio-samples/piano-velocity{${VELOCITY_LAYERS.join(',')}}, piano-release, piano-pedals, piano-harmonics ${VERSION} (MIT wrapper)
-- Fast quality: 4 velocity layers (v${FAST_LAYERS.join(', v')}), matching @tonejs/piano velocitiesMap[4]
-- High quality: 8 velocity layers (v${HIGH_LAYERS.join(', v')}), matching @tonejs/piano velocitiesMap[8]
+- Fast quality: 8 velocity layers (v${FAST_LAYERS.join(', v')}), decoded at 32 kHz (6–10 s natural tail)
+- High quality: 16 velocity layers (v${HIGH_LAYERS.join(', v')}), decoded at 44.1 kHz (12–18 s natural tail)
 - Root notes: A0..C8 at minor thirds (MIDI 21..108, 30 roots)
 - Release: rel1..rel88 (MIDI 21..108)
 - Pedal: pedalD1/2, pedalU1/2
 - Harmonics: harmS subset (MIDI 21..87, 23 roots)
-- Modifications for Piano Bell: the OGG files are copied unmodified; the browser runtime decodes at 32 kHz, truncates long piano tones with a smooth fade (about 6–10 s depending on register), and plays only the layers/roots used by the current MIDI. Manifest format: ${manifest.format}.
+- Modifications for Piano Bell: the OGG files are copied unmodified; fast mode decodes at 32 kHz (6–10 s tail), high mode decodes at 44.1 kHz (12–18 s tail). Manifest format: ${manifest.format}.
 
 Upload this directory to Hugging Face as \`ioprlef/Piano-Bell-Salamander-Piano\` (or change the piano sample source in Piano Bell settings).
 `
@@ -183,10 +183,10 @@ async function main() {
   }
 
   const manifest = {
-    format: 'piano-bell-salamander-v2',
-    schemaVersion: 2,
+    format: 'piano-bell-salamander-v3',
+    schemaVersion: 3,
     instrument: 'Salamander Grand Piano V3',
-    description: 'Yamaha C5 sampled by Alexander Holm; 4-layer fast and 8-layer high quality sets, 30 minor-third roots, release/pedal/harmS samples.',
+    description: 'Yamaha C5 sampled by Alexander Holm; 8-layer fast (32 kHz) and 16-layer studio high (44.1 kHz) quality sets, 30 minor-third roots, release/pedal/harmS samples.',
     author: 'Alexander Holm',
     license: 'CC BY 3.0',
     licenseUrl: 'https://creativecommons.org/licenses/by/3.0/',

@@ -3,11 +3,14 @@ export interface MidiNote {
   onsetSample: number
   durationSample: number
   velocity: number // 1..127
+  startSeconds?: number
+  endSeconds?: number
 }
 
 export interface PedalChange {
   sample: number
   on: boolean
+  timeSeconds?: number
 }
 
 const TICKS_PER_QUARTER = 480
@@ -45,8 +48,7 @@ interface RawEvent {
  * tick units at a display tempo — the actual note timing is unaffected).
  */
 export function writeMidi(notes: MidiNote[], pedal: PedalChange[], sampleRate: number): Uint8Array {
-  const secondsToTicks = (sample: number) => {
-    const seconds = sample / sampleRate
+  const secondsToTicks = (seconds: number) => {
     return Math.round(seconds * (TICKS_PER_QUARTER / (TEMPO_US_PER_QUARTER / 1e6)))
   }
 
@@ -54,15 +56,18 @@ export function writeMidi(notes: MidiNote[], pedal: PedalChange[], sampleRate: n
   let order = 0
 
   for (const n of notes) {
-    const onTick = secondsToTicks(n.onsetSample)
-    const offTick = secondsToTicks(n.onsetSample + n.durationSample)
+    const startSec = Number.isFinite(n.startSeconds) ? n.startSeconds! : n.onsetSample / sampleRate
+    const endSec = Number.isFinite(n.endSeconds) ? n.endSeconds! : (n.onsetSample + n.durationSample) / sampleRate
+    const onTick = secondsToTicks(startSec)
+    const offTick = secondsToTicks(endSec)
     const vel = Math.max(1, Math.min(127, Math.round(n.velocity)))
     events.push({ tick: offTick, order: order++, bytes: [0x80, n.pitch & 0x7f, 0] }) // note off first at ties
     events.push({ tick: onTick, order: order++, bytes: [0x90, n.pitch & 0x7f, vel] })
   }
 
   for (const p of pedal) {
-    const tick = secondsToTicks(p.sample)
+    const timeSec = Number.isFinite(p.timeSeconds) ? p.timeSeconds! : p.sample / sampleRate
+    const tick = secondsToTicks(timeSec)
     events.push({ tick, order: order++, bytes: [0xb0, 64, p.on ? 127 : 0] })
   }
 

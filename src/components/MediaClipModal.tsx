@@ -384,7 +384,7 @@ export function MediaClipModal({ opened, file, url, kind, onCancel, onDismiss, o
               <ActionIcon size="xl" radius="xl" color="felt" disabled={duration <= 0} onClick={togglePreview} aria-label={playing ? '暂停预览' : '播放选中片段'}>
                 {playing ? <IconPlayerPause size={20} /> : <IconPlayerPlay size={20} />}
               </ActionIcon>
-              <ActionIcon size="lg" radius="xl" variant="light" color="dark" disabled={duration <= 0} onClick={restartPreview} aria-label="回到片段开头">
+              <ActionIcon size="lg" radius="xl" variant="default" disabled={duration <= 0} onClick={restartPreview} aria-label="回到片段开头">
                 <IconRotateClockwise size={18} />
               </ActionIcon>
               <Text size="xs" className="mono clip-time-readout">{formatClock(currentTime, true)} / {formatClock(duration, true)}</Text>
