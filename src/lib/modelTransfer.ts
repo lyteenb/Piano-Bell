@@ -9,17 +9,25 @@ export async function withLock<T>(key: string, action: () => Promise<T>) {
 const preferred = new Map<string, string>()
 export async function fromSource<T>(pack: Pack, base: string, file: string, consume: (response: Response) => Promise<T>, range?: string, signal?: AbortSignal): Promise<T> {
   const urls = roots(pack, base)
+  // Only retry the built-in mirror pair via our same-origin public file endpoint.
+  // Keep custom sources and local development files entirely client-side.
+  if (urls.length === 2) urls.push('/model-files/' + pack + '/')
   const remembered = preferred.get(base)
-  if (remembered && remembered === urls[1]) urls.reverse()
+  if (remembered && urls.includes(remembered)) {
+    urls.splice(urls.indexOf(remembered), 1)
+    urls.unshift(remembered)
+  }
   let last: unknown
   for (let attempt = 0; attempt < 2; attempt++) {
     for (const root of urls) {
-      signal?.throwIfAborted()
+      if (signal?.aborted) throw new DOMException('已取消', 'AbortError')
       const controller = new AbortController()
+      const abort = () => controller.abort()
+      signal?.addEventListener('abort', abort, { once: true })
       let timer = setTimeout(() => controller.abort(), 15000)
       try {
         const response = await fetch(root + file, {
-          mode: 'cors', headers: range ? { Range: range } : {}, signal: signal ? AbortSignal.any([signal, controller.signal]) : controller.signal,
+          mode: 'cors', headers: range ? { Range: range } : {}, signal: controller.signal,
         })
         clearTimeout(timer)
         timer = setTimeout(() => controller.abort(), range ? 600000 : 180000)
@@ -30,7 +38,10 @@ export async function fromSource<T>(pack: Pack, base: string, file: string, cons
       } catch (error) {
         if (error instanceof DOMException && error.name === 'QuotaExceededError') throw error
         last = error
-      } finally { clearTimeout(timer) }
+      } finally {
+        signal?.removeEventListener('abort', abort)
+        clearTimeout(timer)
+      }
     }
   }
   throw new Error(file + ' 下载失败，检查网络和模型源。' + (last instanceof Error ? last.message : ''))

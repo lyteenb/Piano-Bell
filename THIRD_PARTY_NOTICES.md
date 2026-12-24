@@ -7,7 +7,7 @@ Piano Bell is a non-commercial open-source project. Original application code in
 ### Transkun / TranskunWeb
 - Upstream model: Yujia Yan, Frank Cwitkowitz, Zhiyao Duan — `Yujia-Yan/Transkun` (MIT).
 - ONNX export and decode specification: `TuesdayCrowd/transkun-onnx` (MIT); C# reference decoder `TuesdayCrowd/audio-claudio` (Unlicense).
-- Browser TypeScript core: ported from `manh9011/TranskunWeb`. The repository does not contain a root LICENSE file; the underlying model/export/decoder sources are MIT / Unlicense. The original notices and model license are retained in this repository.
+- Browser TypeScript core: ported from [manh9011/TranskunWeb](https://github.com/manh9011/TranskunWeb). The repository does not contain a root LICENSE file; the underlying model/export/decoder sources are MIT / Unlicense. The original notices and model license are retained in this repository.
 
 ### DuET
 - Code: `wei-zeng98/DuET` (MIT). The readable engraving Python modules under `public/python/duet/readable/`, plus `codec.py`, `score.py`, and `assembly.py`, are copied from DuET and run unmodified in Pyodide.

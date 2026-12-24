@@ -91,6 +91,8 @@ function ProjectCredits() {
         <div><SourceLink href="https://github.com/Yujia-Yan/Transkun">Transkun</SourceLink>
           <Text size="xs" c="dimmed">音频转写 · MIT</Text></div>
         <SourceLink href="https://huggingface.co/TuesdayCrowd/transkun-onnx">ONNX 模型</SourceLink>
+        <Text size="xs" c="dimmed">浏览器端移植参考</Text>
+        <SourceLink href="https://github.com/manh9011/TranskunWeb">TranskunWeb</SourceLink>
       </div>
       <div className="credit-line">
         <div><SourceLink href="https://github.com/wei-zeng98/DuET">DuET</SourceLink>

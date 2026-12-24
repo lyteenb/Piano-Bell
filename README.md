@@ -2,7 +2,7 @@
 
 **端侧全本地钢琴工作台 All-in-One。** 上传音频、视频或 MIDI，即可在浏览器内完成 **Transkun 2.0.1** 立体声转写、**DuET epoch83 FP32** 乐谱规范化与原版可读化排版、分页乐谱与直接导出 A4 PDF、**Beat-Mapped 双轨 `*_score.midi`**、可选清理与左右手分手、**Salamander Grand Piano V3**（8 / 16 层）实时演奏与踏板物理建模、Trifle 风格瀑布流叠加曲谱同步，以及逐帧 MP4 / WebM 视频导出。
 
-Cloudflare Workers 仅托管前端应用壳，**不接收任何用户文件，也不托管模型权重或钢琴采样**。
+模型优先由浏览器直连下载。内置镜像和原站直连均失败时，Cloudflare Worker 仅转发指定的公开模型和采样文件，保留分片、并发和断点续传。自定义源不经转发。本站不接收用户音视频或 MIDI。
 
 - GitHub 仓库：[lyteenb/Piano-Bell](https://github.com/lyteenb/Piano-Bell)
 - DuET ONNX 模型包：[ioprlef/Piano-Bell-DuET-ONNX](https://huggingface.co/ioprlef/Piano-Bell-DuET-ONNX)（衍生自 [`Wayne42/DuET`](https://huggingface.co/Wayne42/DuET)）

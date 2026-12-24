@@ -5,10 +5,10 @@ export async function installPack(pack: Pack, base: string, signal: AbortSignal,
   if (!window.isSecureContext || !window.caches) throw new Error('请通过 HTTPS 或 localhost 下载模型')
   void navigator.storage?.persist?.().catch(() => false)
   return withLock(prefix(pack, base), async () => {
-    signal.throwIfAborted()
+    if (signal.aborted) throw new DOMException('已取消', 'AbortError')
     const cache = await caches.open(cacheName(pack))
     if (pack !== 'transkunBase') await getSmallFile(pack, base, 'manifest.json', 0, true, undefined, signal)
-    signal.throwIfAborted()
+    if (signal.aborted) throw new DOMException('已取消', 'AbortError')
     const files = await cachedAssets(cache, pack, base)
     const total = files.reduce((n, f) => n + f.bytes, 0)
     let loaded = 0
