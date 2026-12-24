@@ -6,6 +6,12 @@ export const packs: Pack[] = ['transkunBase', 'duetBase', 'pianoBase']
 export interface Asset { file: string; bytes: number; sha256?: string; chunks?: Asset[] }
 export interface Part { key: string; file: string; bytes: number; start: number; total: number }
 export const chunkSize = 16 * 1024 * 1024
+// The published weights may be imported before their manifest. Use the same
+// versioned cache keys as the downloader, but require the manifest for use.
+export const publishedDuet: Asset[] = [
+  { file: 'duet-encoder.onnx', bytes: 314353564, sha256: 'aeb56d0e2a37e4e42d27651d819e7d8b3b9257aaa833d3609651375684ed9c3d' },
+  { file: 'duet-step.onnx', bytes: 143372169, sha256: 'e317adf117ddaef5afd7b88ebe5f16b0eb8163ee9f96d61f72dd4bebe5c9fb92' },
+]
 const transkun: Asset[] = [
   { file: 'transkun.onnx', bytes: 53391226 },
   { file: 'transkun-heads.onnx', bytes: 3422740 },
@@ -118,12 +124,23 @@ export async function inspectPack(pack: Pack, base: string) {
   const root = prefix(pack, base)
   const keys = new Set((await cache.keys()).map(k => k.url).filter(url => url.startsWith(root)))
   const partial = keys.size > 0
-  if (!partial) return { ready: false, partial, loaded: 0, total: 0 }
-  const files = await cachedAssets(cache, pack, base).catch(() => [])
-  const expected = files.flatMap(f => parts(pack, base, f))
-  const present = expected.filter(part => keys.has(part.key))
-  return { ready: expected.length > 0 && present.length === expected.length, partial,
-    loaded: present.reduce((n, p) => n + p.bytes, 0), total: expected.reduce((n, p) => n + p.bytes, 0) }
+  const complete: string[] = []
+  if (!partial) return { ready: false, partial, loaded: 0, total: 0, complete }
+  const cached = await cachedAssets(cache, pack, base).catch(() => undefined)
+  const files = cached ?? (pack === 'duetBase' ? publishedDuet : [])
+  if (cached && pack === 'duetBase') complete.push('manifest.json')
+  let loaded = 0, total = 0, ready = !!cached && files.length > 0
+  for (const file of files) {
+    let saved = true
+    for (const part of parts(pack, base, file)) {
+      total += part.bytes
+      if (keys.has(part.key)) loaded += part.bytes
+      else saved = false
+    }
+    if (!saved) ready = false
+    else if (pack !== 'pianoBase') complete.push(file.file)
+  }
+  return { ready, partial, loaded, total, complete }
 }
 
 export async function removePack(pack: Pack, base: string) {

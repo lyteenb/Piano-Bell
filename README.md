@@ -2,7 +2,7 @@
 
 **端侧全本地钢琴工作台 All-in-One。** 上传音频、视频或 MIDI，即可在浏览器内完成 **Transkun 2.0.1** 立体声转写、**DuET epoch83 FP32** 乐谱规范化与原版可读化排版、分页乐谱与直接导出 A4 PDF、**Beat-Mapped 双轨 `*_score.midi`**、可选清理与左右手分手、**Salamander Grand Piano V3**（8 / 16 层）实时演奏与踏板物理建模、Trifle 风格瀑布流叠加曲谱同步，以及逐帧 MP4 / WebM 视频导出。
 
-内置模型和采样仅由浏览器直连镜像或 Hugging Face 下载。也可在模型源设置中手动下载并导入 Transkun 的 6 个文件、DuET 的 3 个文件或 [Salamander 音源 ZIP](https://huggingface.co/ioprlef/Piano-Bell-Salamander-Piano/resolve/main/Salamander-Piano-v3.zip?download=true)。导入时分块校验 SHA-256，复用在线下载缓存。本站不接收用户文件，也不转发模型请求。
+内置模型和采样仅由浏览器直连镜像或 Hugging Face 下载。也可在模型源设置中手动下载并导入 Transkun 的 6 个文件、DuET 的 3 个文件或 [Salamander 音源 ZIP](https://huggingface.co/ioprlef/Piano-Bell-Salamander-Piano/resolve/main/Salamander-Piano-v3.zip?download=true)。模型文件可按任意顺序逐个或批量导入，文件名旁的勾表示已保存。导入时分块校验 SHA-256，复用在线下载缓存。本站不接收用户文件，也不转发模型请求。
 
 - GitHub 仓库：[lyteenb/Piano-Bell](https://github.com/lyteenb/Piano-Bell)
 - DuET ONNX 模型包：[ioprlef/Piano-Bell-DuET-ONNX](https://huggingface.co/ioprlef/Piano-Bell-DuET-ONNX)（衍生自 [`Wayne42/DuET`](https://huggingface.co/Wayne42/DuET)）

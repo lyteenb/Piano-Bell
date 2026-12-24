@@ -47,7 +47,7 @@ export async function fromSource<T>(pack: Pack, base: string, file: string, cons
     }
   }
   if (networkFailure) {
-    throw new Error(file + ' 下载失败。请检查网络和模型源。如果浏览器曾拦截访问，请点击地址栏旁的站点图标，打开「网站设置」，允许本站「访问此设备上的其他应用和服务」或「本地网络访问」，刷新后重试。没有该选项或仍无法下载时，请展开「手动下载与导入」。')
+    throw new Error(file + ' 下载失败。如果弹出「访问此设备上的其他应用和服务」，请选择「允许」。若之前选了「阻止」，请点击地址栏左侧的站点图标，在「此网站的权限」中开启「设备上的应用」，刷新后重试。若没有此选项，请检查网络和模型源，或展开「手动下载与导入」。')
   }
   throw new Error(file + ' 下载失败。' + (last instanceof Error ? last.message + '。' : '') + '请检查模型源或展开「手动下载与导入」。')
 }

@@ -185,6 +185,7 @@ export function ModelSettings({ opened, setOpened, support, busy, library }: Pro
           const stat = inventory[pack]
           const current = job?.pack === pack ? job : undefined
           const piano = pack === 'pianoBase'
+          const saved = stat?.ready ? manualFiles[pack] : stat?.complete ?? []
           const total = current?.total || stat?.total || 0
           const loaded = current?.loaded ?? stat?.loaded ?? 0
           const label = current ? current.deleting ? '删除中' : current.importing ? '导入中' : '下载中' : stat?.ready ? '已下载' : stat?.partial ? '部分缓存' : piano ? '按需加载' : '未下载'
@@ -207,24 +208,30 @@ export function ModelSettings({ opened, setOpened, support, busy, library }: Pro
                   </Button>}
                 </Group>
               </Group>
-              {!stat?.ready && <details className="manual-model">
-                <summary style={{ cursor: 'pointer', fontSize: 'var(--mantine-font-size-sm)', color: 'var(--mantine-color-felt-7)' }}>手动下载与导入</summary>
+              {current && !current.deleting && !current.importing && <Alert color="blue" p="xs" role="status">
+                <Text size="xs">若浏览器询问是否允许「访问此设备上的其他应用和服务」，请选择「允许」。若已阻止，请在地址栏左侧的「此网站的权限」中开启「设备上的应用」，刷新后重试。</Text>
+              </Alert>}
+              <details className="manual-model">
+                <summary style={{ cursor: 'pointer', fontSize: 'var(--mantine-font-size-sm)', color: 'var(--mantine-color-felt-7)' }}>手动下载与导入 · {saved.length}/{manualFiles[pack].length}</summary>
                 <Stack gap={6} mt="xs">
-                  <Text size="xs" c="dimmed">{piano ? '任选一个地址下载音源 ZIP，保持原样，无需解压。' : '每行任选一个地址下载，保存全部 ' + manualFiles[pack].length + ' 个文件后一起选择。'}文件仅在本机校验和保存。</Text>
+                  <Text size="xs" c="dimmed">{piano ? '任选一个地址下载音源 ZIP，保持原样，无需解压。' : '每行任选一个地址下载，可逐个或批量导入，顺序不限。打勾表示已保存。'}文件仅在本机校验和保存。</Text>
                   {manualFiles[pack].map(name => <Group key={name} gap={6} justify="space-between">
-                    <Text size="xs" style={{ overflowWrap: 'anywhere' }}>{name}</Text>
+                    <Group gap={4} wrap="nowrap">
+                      <Text size="xs" style={{ overflowWrap: 'anywhere' }}>{name}</Text>
+                      {saved.includes(name) && <IconCheck size={16} stroke={3} color="var(--mantine-color-teal-7)" role="img" aria-label={name + ' 已保存'} />}
+                    </Group>
                     <Group gap="xs">
                       <Anchor size="xs" href={FALLBACK_MODEL_SOURCES[pack] + name + '?download=true'} target="_blank" rel="noreferrer">原站</Anchor>
                       <Anchor size="xs" href={DEFAULT_MODEL_SOURCES[pack] + name + '?download=true'} target="_blank" rel="noreferrer">镜像</Anchor>
                     </Group>
                   </Group>)}
-                  <FileButton multiple onChange={files => { if (files.length) void changePack(pack, false, files) }}>
+                  {!stat?.ready && <FileButton multiple onChange={files => { if (files.length) void changePack(pack, false, files) }}>
                     {props => <Button {...props} variant="default" size="xs" disabled={blocked || dirty || !stat || support?.cache === false}>
-                      {piano ? '导入音源 ZIP' : '选择文件并导入'}
+                      {piano ? '导入音源 ZIP' : '导入一个或多个文件'}
                     </Button>}
-                  </FileButton>
+                  </FileButton>}
                 </Stack>
-              </details>}
+              </details>
               {confirm === pack && <Alert color="red">
                 <Text size="sm">删除 {meta.name} 的本地缓存？{piano ? '之后将按曲目重新加载。' : '重新下载前无法使用该功能。'}已保存项目不受影响。</Text>
                 <Group justify="flex-end" mt="xs">

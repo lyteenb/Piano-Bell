@@ -1,11 +1,11 @@
-import { cacheName, chunkSize, inspectPack, parseManifest, parts, prefix, type Pack } from './modelAssets'
+import { cacheName, chunkSize, inspectPack, parseManifest, parts, prefix, publishedDuet, type Pack } from './modelAssets'
 import { withLock } from './modelTransfer'
 import { archiveSize, hashes } from './offlineHashes'
 
 export const pianoZip = 'Salamander-Piano-v3.zip'
 export const manualFiles: Record<Pack, string[]> = {
   transkunBase: parseManifest('transkunBase').map(item => item.file),
-  duetBase: ['manifest.json', 'duet-encoder.onnx', 'duet-step.onnx'],
+  duetBase: ['manifest.json', ...publishedDuet.map(item => item.file)],
   pianoBase: [pianoZip],
 }
 
@@ -35,9 +35,10 @@ export async function importPack(pack: Pack, base: string, selected: File[], sig
     if (files.has(name)) throw new Error('文件重复，请只选择一份 ' + name)
     files.set(name, file)
   }
-  const names = manualFiles[pack]
-  const missing = names.filter(name => !files.has(name))
-  if (missing.length) throw new Error('请一起选择全部文件，还缺少 ' + missing.join('、'))
+  const names = [...files.keys()]
+  const unknown = names.find(name => !manualFiles[pack].includes(name))
+  if (unknown !== undefined) throw new Error('文件不在当前资源清单中，请检查文件名和模型类型：' + unknown)
+  if (!names.length) return
   const total = names.reduce((n, name) => n + files.get(name)!.size, 0)
   let loaded = 0
   progress(0, total * 2)
@@ -59,9 +60,9 @@ export async function importPack(pack: Pack, base: string, selected: File[], sig
   }
   if (pack === 'pianoBase') await indexPiano(files.get(pianoZip)!, files)
   const manifest = files.get('manifest.json')
-  const assets = parseManifest(pack, pack !== 'transkunBase' && manifest ? JSON.parse(await manifest.text()) : undefined)
-  const entries = assets.flatMap(asset => parts(pack, base, asset))
-  if (pack !== 'transkunBase') entries.push({ file: 'manifest.json', key: prefix(pack, base) + 'manifest.json', start: 0, bytes: 0, total: 0 })
+  const assets = pack === 'duetBase' ? publishedDuet : parseManifest(pack, manifest ? JSON.parse(await manifest.text()) : undefined)
+  const entries = assets.filter(asset => files.has(asset.file)).flatMap(asset => parts(pack, base, asset))
+  if (manifest) entries.push({ file: 'manifest.json', key: prefix(pack, base) + 'manifest.json', start: 0, bytes: 0, total: 0 })
   await withLock(prefix(pack, base), async () => {
     const cache = await caches.open(cacheName(pack))
     for (const part of entries) {
@@ -72,6 +73,7 @@ export async function importPack(pack: Pack, base: string, selected: File[], sig
       await cache.put(part.key, new Response(await piece.arrayBuffer()))
       progress(loaded += piece.size, total * 2)
     }
-    if (!(await inspectPack(pack, base)).ready) throw new Error('缓存不完整，请检查浏览器剩余空间')
+    const status = await inspectPack(pack, base)
+    if (pack === 'pianoBase' ? !status.ready : !names.every(name => status.complete.includes(name))) throw new Error('缓存不完整，请检查浏览器剩余空间')
   })
 }
