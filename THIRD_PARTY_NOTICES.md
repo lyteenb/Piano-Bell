@@ -46,3 +46,7 @@ Piano Bell is a non-commercial open-source project. Original application code in
 - Tabler Icons — MIT
 
 All third-party trademarks and copyrights remain with their respective owners.
+
+## Princess Bubblegum easter egg
+
+The optional static [Princess Bubblegum illustration](https://www.vhv.rs/viewpic/ixbhhxh_adventure-time-princess-bubblegum-hd-png-download/) depicts a character from Adventure Time (Cartoon Network). The artwork and character belong to their respective rights holders and are excluded from the application's source code license.

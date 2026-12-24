@@ -4,48 +4,21 @@ import { loadPyodide, type PyodideInterface } from 'pyodide'
 declare const self: DedicatedWorkerGlobalScope
 
 const PYODIDE_INDEX = 'https://cdn.jsdelivr.net/pyodide/v314.0.8/full/'
-const PYTHON_FILES = [
-  'duet/__init__.py',
-  'duet/assembly.py',
-  'duet/codec.py',
-  'duet/score.py',
-  'duet/vocabulary.json',
-  'duet/readable/__init__.py',
-  'duet/readable/config.py',
-  'duet/readable/context.py',
-  'duet/readable/gliss.py',
-  'duet/readable/grid.py',
-  'duet/readable/hands.py',
-  'duet/readable/inputs.py',
-  'duet/readable/keyfit.py',
-  'duet/readable/layout.py',
-  'duet/readable/meter.py',
-  'duet/readable/musicxml.py',
-  'duet/readable/notation.py',
-  'duet/readable/pipeline.py',
-  'duet/readable/quantize.py',
-  'duet/readable/review.py',
-  'duet/readable/runs.py',
-  'duet/readable/spellfit.py',
-  'duet/readable/spelling.py',
-  'duet/readable/voices.py',
-  'duet_bridge.py',
-]
+// Include the sources only in the on-demand engraving worker.
+const pythonSources = import.meta.glob<string>('/public/python/**/*.{py,json}', {
+  eager: true, query: '?raw', import: 'default',
+})
 
 let pyodide: PyodideInterface | null = null
 let pyodidePromise: Promise<PyodideInterface> | null = null
 
-async function mountPythonFiles(py: PyodideInterface): Promise<void> {
-  py.FS.mkdirTree('/duet/readable')
-  await Promise.all(PYTHON_FILES.map(async (path) => {
-    const response = await fetch(`/python/${path}`)
-    if (!response.ok) throw new Error(`无法加载 ${path}（HTTP ${response.status}）`)
-    const content = await response.text()
-    const target = `/${path}`
+function mountPythonFiles(py: PyodideInterface): void {
+  for (const [path, content] of Object.entries(pythonSources)) {
+    const target = path.slice('/public/python'.length)
     const dir = target.slice(0, target.lastIndexOf('/'))
     if (dir) py.FS.mkdirTree(dir)
     py.FS.writeFile(target, content, { encoding: 'utf8' })
-  }))
+  }
 }
 
 async function ensurePyodide(emit: (progress: Record<string, unknown>) => void): Promise<PyodideInterface> {
@@ -57,7 +30,7 @@ async function ensurePyodide(emit: (progress: Record<string, unknown>) => void):
     emit({ stage: 'pyodide', progress: 0.28, message: '加载 NumPy（已内置轻量排版兼容壳）' })
     await py.loadPackage(['numpy'])
     emit({ stage: 'pyodide', progress: 0.72, message: '挂载 DuET 可读化引擎（1:1 原版）' })
-    await mountPythonFiles(py)
+    mountPythonFiles(py)
     py.runPython("import sys; sys.path.insert(0, '/'); import duet_bridge")
     pyodide = py
     return py

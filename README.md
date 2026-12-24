@@ -93,10 +93,12 @@ pnpm build
 
 ## Cloudflare 部署
 
-项目基于 TanStack Start + `@cloudflare/vite-plugin` + `cf` 1.2，仅使用 Static Assets / Worker SSR（无 D1 / R2 / Queues / Workers AI / Containers）：
+项目基于 TanStack Start + `@cloudflare/vite-plugin` + `cf` 1.2，首页和工作台在构建时预渲染，访问 `/` 和 `/studio`（含查询参数）时优先返回静态文件。两页共用带内容哈希的 JS 和 CSS。HTML 每次访问时重新校验，避免更新后引用旧资源。乐谱排版的 Python 模块与词表随排版线程按需加载。未匹配的浏览器导航使用静态 404 页，其他未命中资源的请求仍可能进入 Worker。
 
 ```bash
 pnpm cf:build
+node scripts/test-static-output.mjs
+# 确认发布时再执行
 pnpm cf:deploy
 ```
 

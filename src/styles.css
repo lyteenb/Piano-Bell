@@ -258,12 +258,11 @@ p { color: var(--muted); line-height: 1.7; }
 .waterfall-score .score-osmd-host { height: 100%; overflow: visible; padding: 0; }
 .waterfall-score .score-osmd-host svg { min-width: 0; }
 .waterfall-score .score-empty, .waterfall-score .score-error { display: none; }
-.stage-top-actions { position: absolute; z-index: 10; top: 64px; left: 16px; right: 16px; display: flex; align-items: center; justify-content: space-between; pointer-events: none; transition: top 180ms ease; }
+.stage-top-actions { position: absolute; z-index: 10; top: 64px; left: 16px; right: 16px; display: flex; align-items: center; justify-content: flex-end; pointer-events: none; transition: top 180ms ease; }
 .stage-top-actions > * { pointer-events: auto; }
 .stage-top-actions.is-fullscreen { top: 14px; }
 .stage-top-actions .mantine-ActionIcon-root { background: rgba(10, 22, 30, 0.82); color: #eaf4f5; border: 1px solid rgba(255, 255, 255, 0.16); }
 .stage-top-actions .mantine-ActionIcon-root:hover { background: rgba(255, 255, 255, 0.16); color: #fff; }
-.stage-top-actions .mantine-Badge-root { background: rgba(10, 22, 30, 0.86); color: #d9f2f4; border: 1px solid rgba(255, 255, 255, 0.12); }
 /* Wrap ActionIcon in a dedicated positioned container so Mantine's relative rule never shifts it left */
 .show-ui-fab-wrap { position: fixed; z-index: 140; top: 16px; right: 16px; left: auto; }
 .show-ui-fab-wrap .show-ui-fab { opacity: 0.62; background: rgba(10, 22, 30, 0.84); border: 1px solid rgba(255, 255, 255, 0.18); box-shadow: 0 8px 24px rgba(0, 0, 0, 0.32); transition: opacity 150ms ease, transform 150ms ease; }
@@ -309,7 +308,7 @@ p { color: var(--muted); line-height: 1.7; }
 .waterfall-transport-dock:hover .waterfall-transport,
 .waterfall-transport-dock.is-active .waterfall-transport,
 .waterfall-transport-dock.is-pinned .waterfall-transport,
-.waterfall-transport-dock:has(:focus-visible) .waterfall-transport {
+.waterfall-transport-dock:has(:focus-visible, .playback-rate input:active) .waterfall-transport {
   opacity: 1;
   visibility: visible;
   pointer-events: auto;
@@ -543,3 +542,53 @@ p { color: var(--muted); line-height: 1.7; }
   border-color: #dce1e4;
 }
 .hero-copy h1 { text-wrap: balance; }
+
+.hero-copy .candy-name {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  width: fit-content;
+  min-height: 44px;
+  padding: 0 17px;
+  margin: -10px 0 2px -17px;
+  gap: 8px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  font-size: 13px;
+  text-transform: none;
+  cursor: pointer;
+  transform: translateZ(0);
+  transition: background-color 140ms, color 140ms, box-shadow 140ms;
+}
+.candy-name:is(:hover, :focus-visible, [aria-expanded="true"]) {
+  background: #ffdeed;
+  color: #9a185b;
+  box-shadow: inset 0 0 0 1px #ed98bf, 0 3px 12px #b529681a;
+}
+.candy-name:is(:hover, :focus-visible, [aria-expanded="true"]) svg { fill: #ffc956; color: #94304d; }
+.candy-name:focus-visible { outline: 2px solid #a93863; outline-offset: 3px; }
+.candy-name:active { background: #ffc6df; }
+.candy-card.mantine-Popover-dropdown { text-align: center; background: #eddfeb; color: #803552; border-color: #f4bbd1; }
+.candy-card img { display: block; width: 148px; height: 196px; margin: 0 auto 8px; object-fit: cover; mix-blend-mode: darken; }
+.candy-card small { display: block; margin-top: 2px; font-size: 11px; }
+.credit-line { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 10px; align-items: center; padding: 10px 12px; }
+.credit-line + .credit-line { border-top: 1px solid var(--line); }
+.credit-line > :nth-child(even) { justify-self: end; }
+.credit-line > :nth-child(even).mantine-Anchor-root { font-size: 12px; color: var(--teal); }
+.project-credits a { font-weight: 600; overflow-wrap: anywhere; }
+.playback-rate { display: flex; flex: 0 0 auto; align-items: center; gap: 6px; }
+.playback-rate input { width: clamp(96px, 12vw, 156px); height: 28px; margin: 0; accent-color: var(--felt); cursor: pointer; touch-action: pan-y; }
+.playback-rate button { border: none; border-radius: 6px; background: #9c3f4a12; color: var(--felt-deep); font-size: 12px; font-weight: 600; font-variant-numeric: tabular-nums; width: 54px; height: 28px; cursor: pointer; }
+.waterfall-transport .playback-rate button { color: #fff; background: #ffffff18; }
+.waterfall-transport .playback-rate input { accent-color: #ed8993; }
+.playback-rate button:hover { text-decoration: underline; }
+@media (max-width: 780px) {
+  .waterfall-transport { flex-wrap: wrap; justify-content: center; gap: 6px; }
+  .waterfall-transport .waterfall-transport-bpm { display: none; }
+  .waterfall-transport .time-label { min-width: 0; }
+  .waterfall-transport .time-current { order: 1; }
+  .waterfall-transport .waterfall-time-range { order: 2; flex: 1 0 50%; }
+  .waterfall-transport .time-duration { order: 3; }
+  .waterfall-transport .playback-rate input { width: clamp(55px, calc(100vw - 254px), 140px); }
+}

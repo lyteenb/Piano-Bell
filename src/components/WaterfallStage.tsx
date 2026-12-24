@@ -1,3 +1,4 @@
+import { PlaybackRate, usePlaybackRate } from './PlaybackRate'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   Accordion, ActionIcon, Badge, Button, ColorInput, Group, NumberInput, Progress, SegmentedControl,
@@ -170,6 +171,7 @@ export function WaterfallStage({
   }
   const [isFullscreen, setIsFullscreen] = useState(false)
   const [dockPinned, setDockPinned] = useState(false)
+  const [playbackRate, setPlaybackRate] = usePlaybackRate(song)
   const [scrubbing, setScrubbing] = useState(false)
   const [inspectorOpen, setInspectorOpen] = useState(false)
   const bgImageUrlRef = useRef('')
@@ -225,6 +227,11 @@ export function WaterfallStage({
   useEffect(() => {
     engineRef.current?.setPianoQuality(pianoQuality)
   }, [pianoQuality])
+
+  useEffect(() => {
+    engineRef.current?.setPlaybackRate(playbackRate)
+    if (bgVideoRef.current) bgVideoRef.current.playbackRate = playbackRate
+  }, [playbackRate, bgVideoUrl])
 
   useEffect(() => {
     const engine = engineRef.current
@@ -329,7 +336,7 @@ export function WaterfallStage({
         if (hiddenUi) { setHiddenUi(false); return }
         return
       }
-      if (inInput) return
+      if (inInput || (target?.tagName === 'BUTTON' && event.code === 'Space')) return
       if (event.code === 'Space') { event.preventDefault(); togglePlay() }
       else if (event.key === 'ArrowLeft') { event.preventDefault(); seek((engineRef.current?.getTime() ?? 0) - 5) }
       else if (event.key === 'ArrowRight') { event.preventDefault(); seek((engineRef.current?.getTime() ?? 0) + 5) }
@@ -645,7 +652,7 @@ export function WaterfallStage({
           {sourceKind === 'video' && sourceUrl && <video ref={mediaRef as any} src={sourceUrl} preload="auto" playsInline className="media-proxy" />}
           {sourceKind === 'audio' && sourceUrl && <audio ref={mediaRef as any} src={sourceUrl} preload="auto" className="media-proxy" />}
           {(bgImageUrl || bgVideoUrl) && <div className="bg-assets-proxy" aria-hidden>{bgImageUrl && <img ref={bgImageRef} src={bgImageUrl} alt="" />}{bgVideoUrl && <video ref={bgVideoRef} src={bgVideoUrl} muted loop={settings.background.video.loop} playsInline
-                onLoadedData={() => renderOnceRef.current()} onSeeked={() => { if (!playingRef.current) renderOnceRef.current() }} />}</div>}
+                onLoadedData={e => { e.currentTarget.playbackRate = playbackRate; renderOnceRef.current() }} onSeeked={() => { if (!playingRef.current) renderOnceRef.current() }} />}</div>}
           {settings.score.enabled && musicxml && (
             <div
               className={`waterfall-score ${settings.score.removeBackground ? 'transparent' : ''}`}
@@ -679,7 +686,6 @@ export function WaterfallStage({
           )}
           {!hiddenUi && (
             <div className={`stage-top-actions ${isFullscreen ? 'is-fullscreen' : ''}`}>
-              <Badge variant="light" color="teal" size="sm">{playing ? '播放中' : '已就绪'} · {sourceKind === 'midi' ? '内置钢琴' : sourceName}</Badge>
               <Group gap={4}>
                 <Button size="compact-xs" radius="md" color={settings.practiceMode ? 'teal.7' : 'gray.7'} variant="filled"
                   aria-label="跟弹模式"
@@ -718,6 +724,7 @@ export function WaterfallStage({
                   aria-label="播放时间"
                 />
                 <span className="mono time-label time-duration">{formatTime(totalDuration)}</span>
+                <PlaybackRate value={playbackRate} onChange={setPlaybackRate} />
                 <Badge variant="outline" color="gray" size="sm" className="waterfall-transport-bpm">{tempoBpm} BPM</Badge>
                 <Tooltip label={dockPinned ? '取消固定控制栏' : '固定控制栏'}>
                   <ActionIcon size="md" radius="xl" variant="subtle" color={dockPinned ? 'teal' : 'gray'} className="transport-secondary" aria-label={dockPinned ? '取消固定控制栏' : '固定控制栏'} onClick={() => setDockPinned((v) => !v)}>

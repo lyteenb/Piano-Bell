@@ -80,39 +80,50 @@ function Device({ support, library }: Pick<Props, 'support' | 'library'>) {
 }
 
 function SourceLink({ href, children }: { href: string; children: string }) {
-  return <Anchor href={href} target="_blank" rel="noopener noreferrer" c="felt.8" size="sm" underline="always">{children}</Anchor>
+  return <Anchor href={href} target="_blank" rel="noopener noreferrer" c="felt.8" size="sm" underline="hover">{children}</Anchor>
 }
 
 function ProjectCredits() {
-  return <Stack gap={6}>
+  return <section className="project-credits" aria-label="模型与项目来源">
     <Text fw={600} size="sm">模型与项目来源</Text>
-    <Text size="sm" c="dimmed">
-      <SourceLink href="https://github.com/Yujia-Yan/Transkun">Transkun</SourceLink> · MIT
-      {' · '}<SourceLink href="https://huggingface.co/TuesdayCrowd/transkun-onnx">ONNX 模型</SourceLink>
-    </Text>
-    <Text size="sm" c="dimmed">
-      <SourceLink href="https://github.com/wei-zeng98/DuET">DuET</SourceLink> · MIT
-      {' · '}<SourceLink href="https://huggingface.co/Wayne42/DuET">epoch83 权重</SourceLink> · CC BY-NC 4.0
-      {' · '}<SourceLink href="https://huggingface.co/ioprlef/Piano-Bell-DuET-ONNX">ONNX 模型</SourceLink>
-    </Text>
-    <Text size="sm" c="dimmed">
-      <SourceLink href="https://huggingface.co/ioprlef/Piano-Bell-Salamander-Piano">Salamander Grand Piano V3</SourceLink> · Alexander Holm
-      {' · '}<SourceLink href="https://creativecommons.org/licenses/by/3.0/">CC BY 3.0</SourceLink>
-    </Text>
-    <Text size="sm" c="dimmed">
-      <SourceLink href="https://github.com/hibikiwtnb/piano-midi-cleanup">piano-midi-cleanup</SourceLink> · AGPL-3.0-only
-    </Text>
-    <Text size="sm" c="dimmed"><SourceLink href="https://github.com/luoyily/Trifle">Trifle</SourceLink> · AGPL-3.0</Text>
-    <Paper withBorder radius="md" p="sm" mt={4}>
-      <Group gap="xs" wrap="nowrap">
-        <IconBrandGithub size={22} aria-hidden />
-        <div>
-          <SourceLink href="https://github.com/lyteenb/Piano-Bell">github.com/lyteenb/Piano-Bell</SourceLink>
-          <Text size="xs" c="dimmed">Piano Bell · 非商业开源项目</Text>
-        </div>
-      </Group>
+    <Paper withBorder radius="md" mt="xs">
+      <div className="credit-line">
+        <div><SourceLink href="https://github.com/Yujia-Yan/Transkun">Transkun</SourceLink>
+          <Text size="xs" c="dimmed">音频转写 · MIT</Text></div>
+        <SourceLink href="https://huggingface.co/TuesdayCrowd/transkun-onnx">ONNX 模型</SourceLink>
+      </div>
+      <div className="credit-line">
+        <div><SourceLink href="https://github.com/wei-zeng98/DuET">DuET</SourceLink>
+          <Text size="xs" c="dimmed">制谱 · MIT</Text></div>
+        <SourceLink href="https://huggingface.co/ioprlef/Piano-Bell-DuET-ONNX">ONNX 模型</SourceLink>
+        <Text size="xs" c="dimmed">权重 · CC BY-NC 4.0</Text>
+        <SourceLink href="https://huggingface.co/Wayne42/DuET">epoch83</SourceLink>
+      </div>
+      <div className="credit-line">
+        <div><SourceLink href="https://huggingface.co/ioprlef/Piano-Bell-Salamander-Piano">Salamander Grand Piano V3</SourceLink>
+          <Text size="xs" c="dimmed">钢琴采样 · Alexander Holm</Text></div>
+        <SourceLink href="https://creativecommons.org/licenses/by/3.0/">CC BY 3.0</SourceLink>
+      </div>
     </Paper>
-  </Stack>
+    <Text size="xs" c="dimmed" mt="md" mb={5}>参考项目</Text>
+    <Paper withBorder radius="md">
+      <div className="credit-line">
+        <SourceLink href="https://github.com/hibikiwtnb/piano-midi-cleanup">piano-midi-cleanup</SourceLink>
+        <Text size="xs" c="dimmed">AGPL-3.0-only</Text>
+      </div>
+      <div className="credit-line">
+        <SourceLink href="https://github.com/luoyily/Trifle">Trifle</SourceLink>
+        <Text size="xs" c="dimmed">AGPL-3.0</Text>
+      </div>
+    </Paper>
+    <Group gap="xs" wrap="nowrap" mt="md">
+      <IconBrandGithub size={22} aria-hidden />
+      <div>
+        <SourceLink href="https://github.com/lyteenb/Piano-Bell">github.com/lyteenb/Piano-Bell</SourceLink>
+        <Text size="xs" c="dimmed">Piano Bell · 非商业开源项目</Text>
+      </div>
+    </Group>
+  </section>
 }
 
 export function ModelSettings({ opened, setOpened, support, busy, library }: Props) {

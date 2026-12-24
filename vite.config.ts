@@ -81,7 +81,12 @@ export default defineConfig({
     localModelsPlugin(),
     cloudflare({ viteEnvironment: { name: 'ssr' } }),
     tailwindcss(),
-    tanstackStart(),
+    tanstackStart({
+      // Both routes use the same workbench. Keep the PDF and worker imports lazy.
+      router: { codeSplittingOptions: { defaultBehavior: [] } },
+      pages: [{ path: '/' }, { path: '/studio' }],
+      prerender: { enabled: true, autoStaticPathsDiscovery: false, autoSubfolderIndex: false, crawlLinks: false },
+    }),
     viteReact(),
     {
       name: 'piano-bell-drop-unused-ort-wasm',

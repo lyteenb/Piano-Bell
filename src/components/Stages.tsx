@@ -1,11 +1,13 @@
+import bubblegum from '../assets/bubblegum.png'
+import { PlaybackRate, usePlaybackRate } from './PlaybackRate'
 import { notifications } from '@mantine/notifications'
 import { useEffect, useRef, useState } from 'react'
 import {
-  ActionIcon, Alert, Badge, Button, Collapse, Group, NumberInput, Paper, Progress, ScrollArea,
+  ActionIcon, Alert, Badge, Button, Collapse, Group, NumberInput, Paper, Popover, Progress, ScrollArea,
   SegmentedControl, Slider, Stack, Switch, Text, ThemeIcon, Tooltip,
 } from '@mantine/core'
 import {
-  IconAlertCircle, IconArrowRight, IconCheck, IconChevronDown, IconChevronLeft, IconChevronRight,
+  IconAlertCircle, IconArrowRight, IconCrown, IconCheck, IconChevronDown, IconChevronLeft, IconChevronRight,
   IconDeviceFloppy, IconDownload, IconFileMusic, IconFileTypePdf,
   IconFileUpload, IconHistory, IconInfoCircle, IconPlayerPause,
   IconPlayerPlay, IconPlayerStop, IconRefresh, IconSparkles, IconTrash, IconWaveSine,
@@ -52,7 +54,18 @@ export function InputStage({ canInfer, transkunReady, duetReady, onModels, dragg
       <div className="stage-container input-stage">
         <section className="input-hero">
           <div className="hero-copy">
-            <span className="eyebrow">Piano Bell</span>
+            <Popover position="bottom-start" shadow="md" radius="lg" withArrow transitionProps={{ duration: 0 }}>
+              <Popover.Target>
+                <button type="button" className="eyebrow candy-name">
+                  Princess Bubblegum <IconCrown size={17} aria-hidden />
+                </button>
+              </Popover.Target>
+              <Popover.Dropdown className="candy-card">
+                <img src={bubblegum} alt="Adventure Time · 泡泡糖公主挥手" width={148} height={196} />
+                <strong>Greetings from Ooo!</strong>
+                <small>Adventure Time · Princess Bubblegum</small>
+              </Popover.Dropdown>
+            </Popover>
             <div className="hero-title-row">
               <h1>把一段演奏，铺成能看、能听、能改的谱。</h1>
               <InfoTip label="了解 Piano Bell 的端侧流程" width={400}>
@@ -639,7 +652,7 @@ export function ScoreStage({ duet, song, sourceUrl, sourceKind, audioSource, onA
   const [page, setPage] = useState(1)
   const [activeMeasure, setActiveMeasure] = useState(1)
   const [jumpInput, setJumpInput] = useState<string | number>(1)
-  const [playbackRate, setPlaybackRate] = useState(1)
+  const [playbackRate, setPlaybackRate] = usePlaybackRate(song)
   const [preparingPdf, setPreparingPdf] = useState(false)
   const [pdfStatus, setPdfStatus] = useState('')
   const [pageInfo, setPageInfo] = useState<ScorePageInfo>({ totalMeasures: 1, totalPages: 1, fromMeasure: 1, toMeasure: 1, pages: [{ fromMeasure: 1, toMeasure: 1 }] })
@@ -940,19 +953,7 @@ export function ScoreStage({ duet, song, sourceUrl, sourceKind, audioSource, onA
               aria-label="乐谱播放时间"
             />
             <span className="mono time-label">{formatDuration(totalDuration)}</span>
-            <SegmentedControl
-              size="xs"
-              color="dark"
-              value={String(playbackRate)}
-              onChange={(v) => setPlaybackRate(Number(v) || 1)}
-              aria-label="播放倍速"
-              data={[
-                { label: '0.5×', value: '0.5' },
-                { label: '0.75×', value: '0.75' },
-                { label: '1×', value: '1' },
-                { label: '1.25×', value: '1.25' },
-              ]}
-            />
+            <PlaybackRate value={playbackRate} onChange={setPlaybackRate} />
           </div>
         </Paper>
 
