@@ -9,10 +9,6 @@ export async function withLock<T>(key: string, action: () => Promise<T>) {
 const preferred = new Map<string, string>()
 export async function fromSource<T>(pack: Pack, base: string, file: string, consume: (response: Response) => Promise<T>, range?: string, signal?: AbortSignal): Promise<T> {
   const urls = roots(pack, base)
-  // Only retry the built-in mirror pair via our same-origin public file endpoint.
-  // Keep custom sources and local development files entirely client-side.
-  const relay = '/model-files/' + pack + '/'
-  if (urls.length === 2) urls.push(relay)
   const remembered = preferred.get(base)
   if (remembered && urls.includes(remembered)) {
     urls.splice(urls.indexOf(remembered), 1)
@@ -32,27 +28,8 @@ export async function fromSource<T>(pack: Pack, base: string, file: string, cons
         })
         clearTimeout(timer)
         if (!response.ok || response.headers.get('Content-Type')?.includes('text/html')) throw new Error('HTTP ' + response.status)
-        // A slow connection can still be making progress long after a fixed
-        // deadline. Only time out a relay stream when it actually stalls.
-        let source = response
-        if (root === relay && response.body) {
-          const reader = response.body.getReader()
-          const body = new ReadableStream<Uint8Array>({
-            async pull(stream) {
-              timer = setTimeout(abort, 90000)
-              try {
-                const next = await reader.read()
-                if (next.done) stream.close()
-                else stream.enqueue(next.value)
-              } finally { clearTimeout(timer) }
-            },
-            cancel: reason => reader.cancel(reason),
-          })
-          source = new Response(body, { status: response.status, headers: response.headers })
-        } else {
-          timer = setTimeout(abort, range ? 600000 : 180000)
-        }
-        const result = await consume(source)
+        timer = setTimeout(abort, range ? 600000 : 180000)
+        const result = await consume(response)
         preferred.set(base, root)
         return result
       } catch (error) {
@@ -64,7 +41,7 @@ export async function fromSource<T>(pack: Pack, base: string, file: string, cons
       }
     }
   }
-  throw new Error(file + ' 下载失败，检查网络和模型源。' + (last instanceof Error ? last.message : ''))
+  throw new Error(file + ' 下载失败，请检查模型源或展开「手动下载与导入」。' + (last instanceof Error ? last.message : ''))
 }
 
 export function validate(pack: Pack, file: string, bytes: ArrayBuffer, expected: number) {

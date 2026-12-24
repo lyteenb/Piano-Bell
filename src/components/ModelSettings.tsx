@@ -1,9 +1,10 @@
 import { useEffect, useState } from 'react'
-import { Accordion, Alert, Anchor, Badge, Button, Drawer, Group, Modal, Paper, Progress, Stack, Text, TextInput } from '@mantine/core'
+import { Accordion, Alert, Anchor, Badge, Button, FileButton, Drawer, Group, Modal, Paper, Progress, Stack, Text, TextInput } from '@mantine/core'
 import { IconArrowRight, IconBrandGithub, IconCheck, IconDownload, IconPlayerPause, IconTrash } from '@tabler/icons-react'
 import { packs, type Pack } from '../lib/modelAssets'
 import { changePack, pauseDownload, refreshLibrary, saveSources, type useModelLibrary } from '../lib/modelLibrary'
-import { formatBytes, getDefaultModelSources } from '../lib/modelSource'
+import { manualFiles } from '../lib/modelImport'
+import { formatBytes, getDefaultModelSources, DEFAULT_MODEL_SOURCES, FALLBACK_MODEL_SOURCES } from '../lib/modelSource'
 import type { BrowserSupport } from '../lib/browserSupport'
 
 const welcomeKey = 'piano-bell.welcome.v1'
@@ -174,7 +175,7 @@ export function ModelSettings({ opened, setOpened, support, busy, library }: Pro
       position="right" size={480} title={<Text span fw={700} size="lg">模型源设置</Text>} zIndex={240} overlayProps={{ backgroundOpacity: 0.35, blur: 2 }}>
       <Stack gap="md">
         <div>
-          <Text size="sm">下载完成后，对应功能自动开启。关闭设置可继续下载，请保留此页面。</Text>
+          <Text size="sm">可直接下载，也可手动导入。完成后对应功能自动开启。关闭设置可继续下载，请保留此页面。</Text>
           <Text size="xs" mt={5} c="dimmed">{storage?.quota ? '本站已用 ' + formatBytes(storage.usage ?? 0) + ' · 可用约 ' + formatBytes(storage.quota - (storage.usage ?? 0)) + ' · ' : ''}
             {persisted ? '已获持久存储权限' : '空间不足时浏览器可能清理缓存'}</Text>
         </div>
@@ -186,7 +187,7 @@ export function ModelSettings({ opened, setOpened, support, busy, library }: Pro
           const piano = pack === 'pianoBase'
           const total = current?.total || stat?.total || 0
           const loaded = current?.loaded ?? stat?.loaded ?? 0
-          const label = current ? current.deleting ? '删除中' : '下载中' : stat?.ready ? '已下载' : stat?.partial ? '部分缓存' : piano ? '按需加载' : '未下载'
+          const label = current ? current.deleting ? '删除中' : current.importing ? '导入中' : '下载中' : stat?.ready ? '已下载' : stat?.partial ? '部分缓存' : piano ? '按需加载' : '未下载'
           return <Paper key={pack} data-pack={pack} withBorder radius="md" p="md">
             <Stack gap="xs">
               <Group justify="space-between" gap={6}>
@@ -199,13 +200,31 @@ export function ModelSettings({ opened, setOpened, support, busy, library }: Pro
               <Group justify="space-between" gap={6}>
                 <Text size="xs" c="dimmed">{total ? (stat?.ready ? '' : formatBytes(loaded) + ' / ') + formatBytes(total) : '约 ' + meta.size}</Text>
                 <Group gap={6}>
-                  {current && !current.deleting && <Button variant="light" size="xs" color="gray" onClick={pauseDownload} leftSection={<IconPlayerPause size={14}/>}>暂停</Button>}
+                  {current && !current.deleting && <Button variant="light" size="xs" color="gray" onClick={pauseDownload} leftSection={<IconPlayerPause size={14}/>}>{current.importing ? '取消' : '暂停'}</Button>}
                   {!current && stat?.partial && <Button size="xs" color="red" variant="subtle" disabled={blocked} onClick={() => setConfirm(pack)} leftSection={<IconTrash size={14} />}>删除</Button>}
                   {!current && !stat?.ready && <Button color="felt" size="xs" disabled={blocked || dirty || !stat || support?.cache === false || (!piano && support?.wasm === false)} onClick={() => void changePack(pack)} leftSection={<IconDownload size={14} />}>
                     {piano ? '完整下载' : stat?.partial ? '继续下载' : '下载模型'}
                   </Button>}
                 </Group>
               </Group>
+              {!stat?.ready && <details className="manual-model">
+                <summary style={{ cursor: 'pointer', fontSize: 'var(--mantine-font-size-sm)', color: 'var(--mantine-color-felt-7)' }}>手动下载与导入</summary>
+                <Stack gap={6} mt="xs">
+                  <Text size="xs" c="dimmed">{piano ? '任选一个地址下载音源 ZIP，保持原样，无需解压。' : '每行任选一个地址下载，保存全部 ' + manualFiles[pack].length + ' 个文件后一起选择。'}文件仅在本机校验和保存。</Text>
+                  {manualFiles[pack].map(name => <Group key={name} gap={6} justify="space-between">
+                    <Text size="xs" style={{ overflowWrap: 'anywhere' }}>{name}</Text>
+                    <Group gap="xs">
+                      <Anchor size="xs" href={FALLBACK_MODEL_SOURCES[pack] + name + '?download=true'} target="_blank" rel="noreferrer">原站</Anchor>
+                      <Anchor size="xs" href={DEFAULT_MODEL_SOURCES[pack] + name + '?download=true'} target="_blank" rel="noreferrer">镜像</Anchor>
+                    </Group>
+                  </Group>)}
+                  <FileButton multiple onChange={files => { if (files.length) void changePack(pack, false, files) }}>
+                    {props => <Button {...props} variant="default" size="xs" disabled={blocked || dirty || !stat || support?.cache === false}>
+                      {piano ? '导入音源 ZIP' : '选择文件并导入'}
+                    </Button>}
+                  </FileButton>
+                </Stack>
+              </details>}
               {confirm === pack && <Alert color="red">
                 <Text size="sm">删除 {meta.name} 的本地缓存？{piano ? '之后将按曲目重新加载。' : '重新下载前无法使用该功能。'}已保存项目不受影响。</Text>
                 <Group justify="flex-end" mt="xs">

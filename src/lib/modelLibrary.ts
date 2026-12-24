@@ -10,7 +10,7 @@ type Inventory = Partial<Record<Pack, Awaited<ReturnType<typeof inspectPack>>>>
 interface Library {
   sources: ModelSources
   inventory: Inventory
-  job?: { pack: Pack; deleting: boolean; loaded: number; total: number }
+  job?: { pack: Pack; deleting: boolean; importing: boolean; loaded: number; total: number }
   error?: string
   checked?: boolean
   storage?: StorageEstimate
@@ -106,10 +106,10 @@ export function saveSources(draft: ModelSources) {
 
 export function pauseDownload() { controller?.abort() }
 
-export async function changePack(pack: Pack, deleting = false) {
+export async function changePack(pack: Pack, deleting = false, files?: File[]) {
   if (state.job) return
   const base = state.sources[pack]
-  const job = { pack, deleting, loaded: 0, total: 0 }
+  const job = { pack, deleting, importing: !!files, loaded: 0, total: 0 }
   const task = new AbortController()
   controller = task
   update({ job, error: undefined })
@@ -122,6 +122,11 @@ export async function changePack(pack: Pack, deleting = false) {
         } else clearWorkerCaches()
         await removePack(pack, base)
       })
+    } else if (files) {
+      const { importPack } = await import('./modelImport')
+      await importPack(pack, base, files, task.signal, (loaded, total) => update({ job: { ...job, loaded, total } }))
+      if (pack === 'pianoBase') await pianoSampleBank.clear()
+      else clearWorkerCaches()
     } else {
       await installPack(pack, base, task.signal, (loaded, total) => update({ job: { ...job, loaded, total } }))
     }
