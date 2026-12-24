@@ -11,7 +11,8 @@ export async function fromSource<T>(pack: Pack, base: string, file: string, cons
   const urls = roots(pack, base)
   // Only retry the built-in mirror pair via our same-origin public file endpoint.
   // Keep custom sources and local development files entirely client-side.
-  if (urls.length === 2) urls.push('/model-files/' + pack + '/')
+  const relay = '/model-files/' + pack + '/'
+  if (urls.length === 2) urls.push(relay)
   const remembered = preferred.get(base)
   if (remembered && urls.includes(remembered)) {
     urls.splice(urls.indexOf(remembered), 1)
@@ -30,9 +31,28 @@ export async function fromSource<T>(pack: Pack, base: string, file: string, cons
           mode: 'cors', headers: range ? { Range: range } : {}, signal: controller.signal,
         })
         clearTimeout(timer)
-        timer = setTimeout(() => controller.abort(), range ? 600000 : 180000)
         if (!response.ok || response.headers.get('Content-Type')?.includes('text/html')) throw new Error('HTTP ' + response.status)
-        const result = await consume(response)
+        // A slow connection can still be making progress long after a fixed
+        // deadline. Only time out a relay stream when it actually stalls.
+        let source = response
+        if (root === relay && response.body) {
+          const reader = response.body.getReader()
+          const body = new ReadableStream<Uint8Array>({
+            async pull(stream) {
+              timer = setTimeout(abort, 90000)
+              try {
+                const next = await reader.read()
+                if (next.done) stream.close()
+                else stream.enqueue(next.value)
+              } finally { clearTimeout(timer) }
+            },
+            cancel: reason => reader.cancel(reason),
+          })
+          source = new Response(body, { status: response.status, headers: response.headers })
+        } else {
+          timer = setTimeout(abort, range ? 600000 : 180000)
+        }
+        const result = await consume(source)
         preferred.set(base, root)
         return result
       } catch (error) {
