@@ -44,7 +44,7 @@ interface TransientVoice {
 }
 
 interface SampledOutput {
-  context: AudioContext
+  context: BaseAudioContext
   bus: GainNode
   compressor: DynamicsCompressorNode
   master: GainNode
@@ -60,7 +60,7 @@ function disconnectNodes(nodes: AudioNode[], source?: AudioBufferSourceNode): vo
 }
 
 export class SampledPiano {
-  private ctx: AudioContext | null = null
+  private ctx: BaseAudioContext | null = null
   private output: SampledOutput | null = null
   private spans: PianoNoteSpan[] = []
   private nextIndex = 0
@@ -72,9 +72,9 @@ export class SampledPiano {
   private quality: PianoQuality = 'fast'
   private random = () => Math.random()
 
-  constructor(private readonly getContext: () => AudioContext) {}
+  constructor(private readonly getContext: () => BaseAudioContext) {}
 
-  private createOutput(ctx: AudioContext): SampledOutput {
+  private createOutput(ctx: BaseAudioContext): SampledOutput {
     if (this.output) {
       try { this.output.bus.disconnect() } catch { /* noop */ }
       try { this.output.compressor.disconnect() } catch { /* noop */ }
@@ -96,7 +96,7 @@ export class SampledPiano {
     return { context: ctx, bus, compressor, master }
   }
 
-  private ensureOutput(): { ctx: AudioContext; output: SampledOutput } {
+  private ensureOutput(): { ctx: BaseAudioContext; output: SampledOutput } {
     const ctx = this.getContext()
     if (this.ctx !== ctx || !this.output || this.output.context !== ctx) {
       this.ctx = ctx
@@ -116,7 +116,7 @@ export class SampledPiano {
     this.nextIndex = 0
   }
 
-  private pruneVoices(ctx: AudioContext): void {
+  private pruneVoices(ctx: BaseAudioContext): void {
     if (!this.voices.length) return
     const now = ctx.currentTime
     let write = 0
@@ -127,7 +127,7 @@ export class SampledPiano {
     this.voices.length = write
   }
 
-  private pruneTransients(ctx: AudioContext): void {
+  private pruneTransients(ctx: BaseAudioContext): void {
     if (!this.transients.length) return
     const now = ctx.currentTime
     let write = 0
@@ -138,7 +138,7 @@ export class SampledPiano {
     this.transients.length = write
   }
 
-  private enforceVoiceLimit(ctx: AudioContext): void {
+  private enforceVoiceLimit(ctx: BaseAudioContext): void {
     let liveVoices = 0
     for (const voice of this.voices) if (!voice.stealing) liveVoices += 1
     while (liveVoices >= MAX_SAMPLED_VOICES) {
@@ -157,7 +157,7 @@ export class SampledPiano {
   }
 
   private scheduleOneShot(
-    ctx: AudioContext,
+    ctx: BaseAudioContext,
     output: SampledOutput,
     buffer: AudioBuffer,
     when: number,
@@ -182,7 +182,7 @@ export class SampledPiano {
   }
 
   private scheduleSampledVoice(
-    ctx: AudioContext,
+    ctx: BaseAudioContext,
     output: SampledOutput,
     span: PianoNoteSpan,
     when: number,
@@ -201,7 +201,7 @@ export class SampledPiano {
     const remaining = (buffer.duration - offset) / rate
     if (remaining <= 0.02) return
 
-    this.enforceVoiceLimit(ctx)
+    if (!(ctx instanceof OfflineAudioContext)) this.enforceVoiceLimit(ctx)
     const source = ctx.createBufferSource()
     source.buffer = buffer
     source.playbackRate.value = rate
@@ -318,7 +318,7 @@ export class SampledPiano {
         const elapsed = Math.max(0, time - span.start)
         const offset = buffer ? Math.min(Math.max(0, buffer.duration - 0.02), elapsed * rate) : 0
         const duration = Math.min(MAX_SAMPLE_NOTE_SECONDS, Math.max(MIN_NOTE_SECONDS, (span.end - time) / safeRate))
-        this.scheduleSampledVoice(ctx, output, span, ctx.currentTime + 0.02, duration, offset, safeRate)
+        this.scheduleSampledVoice(ctx, output, span, ctx instanceof OfflineAudioContext ? 0 : ctx.currentTime + 0.02, duration, offset, safeRate)
       }
     }
     this.nextIndex = firstFuture
@@ -332,7 +332,9 @@ export class SampledPiano {
     const safeRate = Number.isFinite(playbackRate) ? Math.max(0.25, Math.min(2, playbackRate)) : 1
     this.pruneVoices(ctx)
     this.pruneTransients(ctx)
-    const horizon = currentTime + SYNTH_LOOKAHEAD_SECONDS * safeRate
+    // Offline contexts schedule the complete interval before the clock starts.
+    const offline = ctx instanceof OfflineAudioContext
+    const horizon = currentTime + (offline ? ctx.length / ctx.sampleRate : SYNTH_LOOKAHEAD_SECONDS * safeRate)
 
     while (this.pedalNextIndex < this.pedalTransitions.length) {
       const transition = this.pedalTransitions[this.pedalNextIndex]
@@ -340,7 +342,7 @@ export class SampledPiano {
       this.pedalNextIndex += 1
       if (transition.time < currentTime - 0.02) continue
       const delay = Math.max(0, (transition.time - currentTime) / safeRate)
-      const when = ctx.currentTime + Math.max(0.015, delay + 0.01)
+      const when = offline ? delay : ctx.currentTime + Math.max(0.015, delay + 0.01)
       const names = transition.down ? ['down1', 'down2'] : ['up1', 'up2']
       const buffer = pianoSampleBank.getSample(pianoPedalSampleKey(names[this.random() > 0.5 ? 1 : 0]))
       if (!buffer) continue
@@ -356,7 +358,7 @@ export class SampledPiano {
       this.nextIndex += 1
       if (span.end <= currentTime) continue
       const delay = Math.max(0, (span.start - currentTime) / safeRate)
-      const when = ctx.currentTime + Math.max(0.015, delay + 0.01)
+      const when = offline ? delay : ctx.currentTime + Math.max(0.015, delay + 0.01)
       const duration = Math.min(MAX_SAMPLE_NOTE_SECONDS, Math.max(MIN_NOTE_SECONDS, (span.end - Math.max(span.start, currentTime)) / safeRate))
       this.scheduleSampledVoice(ctx, output, span, when, duration, 0, safeRate)
     }

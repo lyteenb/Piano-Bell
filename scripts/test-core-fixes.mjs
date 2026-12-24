@@ -637,3 +637,25 @@ console.log('\nAll core fix unit tests passed!')
   assert.equal(findPageForMeasure([], 5), 1)
   console.log('✓ planVerticalSlices greedy A4 packing & findPageForMeasure OK')
 }
+
+// Key motion is evaluated directly from the note interval, including after long holds.
+{
+  const { keyTravel } = await import('../src/lib/visualizer/renderer.ts')
+  const held = (time) => keyTravel(time, 1, 8)
+  assert.equal(held(0.9), 0)
+  assert.ok(held(1.02) > 0 && held(1.02) < held(1.04))
+  assert.equal(held(7.99), 1)
+  assert.equal(held(8), 1)
+  assert.ok(held(8.04) > 0 && held(8.04) < 1)
+  assert.equal(held(8.09), 0)
+  let previous = 1
+  for (let ms = 1; ms <= 200; ms++) {
+    const position = held(8 + ms / 1000)
+    assert.ok(position >= 0 && position <= previous, 'key must return without bouncing')
+    previous = position
+  }
+  assert.equal(held(8.2), 0)
+  assert.ok(keyTravel(1.035, 1, 1.02) > 0, 'a short note must still return after note-off')
+  assert.equal(keyTravel(1, 1, 1), 0)
+  console.log('Key attack, long hold, release and short note travel OK')
+}

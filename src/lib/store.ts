@@ -41,7 +41,6 @@ export interface StudioState {
   engravingConfig: EngravingConfig
   visualSettings: VisualSettings
   recentProjects: ProjectRecord[]
-  gpu: { checked: boolean; supported: boolean; label: string }
   settingsOpen: boolean
   helpOpen: boolean
 }
@@ -73,7 +72,6 @@ export const initialStudioState: StudioState = {
   engravingConfig: { ...DEFAULT_ENGRAVING_CONFIG },
   visualSettings: cloneSettings(DEFAULT_VISUAL_SETTINGS),
   recentProjects: [],
-  gpu: { checked: false, supported: false, label: '尚未检测' },
   settingsOpen: false,
   helpOpen: false,
 }
@@ -105,8 +103,7 @@ export function setProgress(stage: string, progress: number, message: string, st
 
 export function resetStudio(keepRecent = true): void {
   const recent = keepRecent ? studioStore.state.recentProjects : []
-  const gpu = studioStore.state.gpu
-  studioStore.setState(() => ({ ...initialStudioState, recentProjects: recent, gpu }))
+  studioStore.setState(() => ({ ...initialStudioState, recentProjects: recent }))
 }
 
 export function applyVisualSettings(settings: VisualSettings): void {

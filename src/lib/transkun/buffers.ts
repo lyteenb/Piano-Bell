@@ -1,3 +1,4 @@
+import { readTranskun } from '../modelAssets'
 import { DEFAULT_PARAMS, type TranskunParams } from './params'
 
 export interface TranskunBuffers {
@@ -16,27 +17,12 @@ export interface TranskunBuffers {
   melWeights: Float32Array
 }
 
-async function fetchBinary(url: string): Promise<ArrayBuffer> {
-  const res = await fetch(url)
-  if (!res.ok) {
-    throw new Error(`Failed to fetch ${url} (HTTP ${res.status}). Check network connection or CORS.`)
-  }
-  return res.arrayBuffer()
-}
-
-export async function loadTranskunBuffers(baseUrl: string): Promise<TranskunBuffers> {
-  const base = baseUrl.endsWith('/') ? baseUrl : baseUrl + '/'
-
-  const [paramsRes, freq2melsBuf, windowsBuf, symbolsBuf] = await Promise.all([
-    fetch(base + 'params.json').then((r) => {
-      if (!r.ok) throw new Error(`Failed to fetch params.json (HTTP ${r.status}).`)
-      return r.json() as Promise<Partial<TranskunParams>>
-    }),
-    fetchBinary(base + 'freq2mels.f32'),
-    fetchBinary(base + 'windows.f32'),
-    fetchBinary(base + 'symbols.i32')
-  ])
-
+export async function loadTranskunBuffers(base: string): Promise<TranskunBuffers> {
+  const [paramsBytes, freqBytes, winBytes, symbolBytes] = await Promise.all(
+    ['params.json', 'freq2mels.f32', 'windows.f32', 'symbols.i32'].map(name => readTranskun(base, name)),
+  )
+  const paramsRes = JSON.parse(new TextDecoder().decode(paramsBytes)) as Partial<TranskunParams>
+  const [freq2melsBuf, windowsBuf, symbolsBuf] = [freqBytes.buffer, winBytes.buffer, symbolBytes.buffer]
   const params: TranskunParams = { ...DEFAULT_PARAMS, ...paramsRes }
 
   const freq2mels = new Float32Array(freq2melsBuf)

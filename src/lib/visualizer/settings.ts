@@ -31,6 +31,7 @@ export interface BackgroundSettings {
   fit: BackgroundFit
   gradient: BackgroundGradient
   endColor: string
+  rainEnabled?: boolean
 }
 
 export interface NoteAppearance {
@@ -126,9 +127,13 @@ export interface AudioSettings {
 }
 
 export interface VisualSettings {
-  effectControlsVersion: 2
+  effectControlsVersion: 3
   firstPitch: number
   lastPitch: number
+  practiceMode?: boolean
+  introEnabled?: boolean
+  introSubtitle?: string
+  introCredits?: string
   lookAheadSeconds: number
   colorMode: NoteColorMode
   channelColors: Record<number, string>
@@ -152,61 +157,65 @@ export interface ExportSettings {
   height: number
   fps: number
   encoder: 'h264' | 'h265' | 'vp9' | 'av1'
-  crf: number
-  preset: 'ultrafast' | 'superfast' | 'veryfast' | 'faster' | 'fast' | 'medium' | 'slow' | 'slower' | 'veryslow'
-  audioBitrateKbps: 128 | 192 | 256 | 320
+  preset: 'low' | 'medium' | 'high' | 'highest'
+  audioQuality: '320' | 'lossless'
 }
 
 export const TRIFLE_CHANNEL_COLORS: string[] = [
-  '69d2ffff', 'ff89b7ff', 'ffc76bff', '8ce1b0ff', 'b99dffff', '66e2dcff', 'ffa38cff', 'd6e58bff',
-  '92b8ffff', 'ed9ae5ff', 'deb987ff', '9ed1a3ff', '9c9ae9ff', '78cbd6ff', 'e5a19bff', 'bdd7a8ff',
+  '74e2ffff', '62c8ffff', '4682ffff', '82b4ffff', '6ee7d8ff', '9f92ffff', 'ff89b7ff', 'ffc76bff',
+  '8ce1b0ff', '92b8ffff', 'ed9ae5ff', 'deb987ff', '9ed1a3ff', '9c9ae9ff', 'e5a19bff', 'bdd7a8ff',
 ]
 
 export const DEFAULT_VISUAL_SETTINGS: VisualSettings = {
-  effectControlsVersion: 2,
+  effectControlsVersion: 3,
   firstPitch: 21,
   lastPitch: 108,
-  lookAheadSeconds: 6,
+  practiceMode: false,
+  introEnabled: true,
+  introSubtitle: '',
+  introCredits: '',
+  lookAheadSeconds: 3,
   colorMode: 'channel',
   channelColors: Object.fromEntries(TRIFLE_CHANNEL_COLORS.map((c, i) => [i, c])),
   trackColors: {},
   keyboard: {
     x: 0,
-    y: 900 / 1080,
+    y: 804 / 1080,
     width: 1,
-    height: 180 / 1080,
-    whiteColor: 'e8e9e6ff',
-    blackColor: '202329ff',
+    height: 248 / 1080,
+    whiteColor: 'f2f5f9ff',
+    blackColor: '181d26ff',
   },
   background: {
     type: 'gradient',
     opacity: 1,
     brightness: 1,
     blur: 0,
-    color: '0b1320ff',
+    color: '040811ff',
     imageName: '',
     video: { name: '', previewHeight: 720, previewFps: 30, loop: true, offsetSeconds: 0 },
     fit: 'contain',
     gradient: 'vertical',
-    endColor: '203551ff',
+    endColor: '0c1b2eff',
+    rainEnabled: true,
   },
-  note: { shape: 'rectangle', cornerRadius: 6, opacity: 1, brightness: 1, emission: 0, emissionEnabled: true },
-  glow: { enabled: true, intensity: 0.9 },
+  note: { shape: 'rounded', cornerRadius: 10, opacity: 1, brightness: 1.05, emission: 0.4, emissionEnabled: true },
+  glow: { enabled: true, intensity: 1.15 },
   keyboardLights: {
     keyboardEnabled: true, hitEnabled: true, nearEnabled: true, keyLightEnabled: true,
-    keyboardEmission: 0, hitEmission: 0, hitDecay: 0.3, releaseDecay: 0.22,
-    nearStrength: 0, nearDistance: 140, activeNoteEnabled: false, activeNoteStrength: 0.8,
-    keyLightStrength: 0.9, keyLightRadius: 2.5,
+    keyboardEmission: 0.25, hitEmission: 0.55, hitDecay: 0.28, releaseDecay: 0.2,
+    nearStrength: 0.25, nearDistance: 120, activeNoteEnabled: true, activeNoteStrength: 0.65,
+    keyLightStrength: 1.0, keyLightRadius: 2.5,
   },
   contactLine: {
-    lineEnabled: true, haloEnabled: true, haloEmission: 0.4, lineColor: '769eadff', haloColor: '769eadff',
-    haloFollowsLine: true, tintWithNotes: true, lineContactBoost: 0.8, lineEmission: 0.4,
-    lineWidth: 18, lineWave: 1.8, lineCoreWidth: 3.5,
+    lineEnabled: true, haloEnabled: true, haloEmission: 0.55, lineColor: '8ce6ffff', haloColor: '48b4ffff',
+    haloFollowsLine: true, tintWithNotes: true, lineContactBoost: 0.95, lineEmission: 0.72,
+    lineWidth: 16, lineWave: 1.2, lineCoreWidth: 2.2,
   },
   particles: {
-    enabled: false, amount: 40, lifetime: 1.6, speed: 180, size: 4.8, emission: 1, turbulence: 0.45,
-    beam: false, curves: false, glow: 0.85, glowRadius: 2.4, flowStrength: 1, densityVariation: 0.85,
-    curveLength: 0.65, curveStrength: 0.7, curveWidth: 6, lateralSpread: 1, curveDeformation: 0.5,
+    enabled: true, amount: 34, lifetime: 1.35, speed: 195, size: 2.2, emission: 1.0, turbulence: 0.35,
+    beam: true, curves: false, glow: 0.75, glowRadius: 2.2, flowStrength: 1, densityVariation: 0.7,
+    curveLength: 0.65, curveStrength: 0.7, curveWidth: 6, lateralSpread: 1.15, curveDeformation: 0.5,
     curveChance: 0.55, curveEmission: 1, curveGlow: 0.85,
   },
   score: {
@@ -225,9 +234,8 @@ export const DEFAULT_EXPORT_SETTINGS: ExportSettings = {
   height: 1080,
   fps: 30,
   encoder: 'h264',
-  crf: 18,
-  preset: 'fast',
-  audioBitrateKbps: 192,
+  preset: 'high',
+  audioQuality: '320',
 }
 
 export function cloneSettings<T>(value: T): T {
@@ -246,14 +254,35 @@ function mergeSettings(target: Record<string, unknown>, source: Record<string, u
   }
 }
 
-/** Restore a saved visual profile while enforcing the current full-bleed keyboard layout. */
+/** Restore a saved visual profile while migrating older themes to the Petrichor v3 visual defaults. */
 export function normalizeVisualSettings(saved?: Record<string, unknown> | Partial<VisualSettings> | null): VisualSettings {
   const visual = cloneSettings(DEFAULT_VISUAL_SETTINGS)
-  if (isRecord(saved)) mergeSettings(visual as unknown as Record<string, unknown>, saved as Record<string, unknown>)
-  visual.effectControlsVersion = 2
+  if (isRecord(saved)) {
+    const savedVersion = Number(saved.effectControlsVersion ?? 0)
+    if (savedVersion >= 3) {
+      mergeSettings(visual as unknown as Record<string, unknown>, saved as Record<string, unknown>)
+    } else {
+      // Preserve non-theme user preferences while upgrading legacy projects to the v3 Petrichor theme.
+      if (isRecord(saved.score)) mergeSettings(visual.score as unknown as Record<string, unknown>, saved.score)
+      if (isRecord(saved.audio)) mergeSettings(visual.audio as unknown as Record<string, unknown>, saved.audio)
+      if (typeof saved.scoreMeasureOffset === 'number' && Number.isFinite(saved.scoreMeasureOffset)) {
+        visual.scoreMeasureOffset = saved.scoreMeasureOffset
+      }
+      if (isRecord(saved.background) && (saved.background.type === 'image' || saved.background.type === 'video')) {
+        mergeSettings(visual.background as unknown as Record<string, unknown>, saved.background)
+      }
+    }
+  }
+  visual.effectControlsVersion = 3
+  // Only upgrade the exact keyboard preset used in the first v3 preview.
+  if (visual.keyboard.y === 838 / 1080 && visual.keyboard.height === 230 / 1080) {
+    visual.keyboard.y = DEFAULT_VISUAL_SETTINGS.keyboard.y
+    visual.keyboard.height = DEFAULT_VISUAL_SETTINGS.keyboard.height
+  }
   visual.keyboard.x = 0
   visual.keyboard.width = 1
   visual.score.displayEffect = 'cursorLine'
+  visual.background.rainEnabled = visual.background.rainEnabled ?? true
   return visual
 }
 

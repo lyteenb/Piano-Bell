@@ -1,3 +1,4 @@
+import { prepareModels } from './model-setup.mjs'
 import { chromium } from '@playwright/test'
 import fs from 'node:fs'
 import os from 'node:os'
@@ -100,6 +101,7 @@ page.on('pageerror', (e) => errors.push(e.message))
 page.on('console', (m) => { if (m.type() === 'error' && !m.text().includes('onnxruntime') && !m.text().includes('ERR_FILE_NOT_FOUND')) errors.push(m.text()) })
 await page.addInitScript(installAudioProbe)
 await page.goto(url, { waitUntil: 'networkidle', timeout: 60000 })
+await prepareModels(page, ['transkunBase', 'duetBase'])
 
 // 1) Selecting media opens the clip editor and starts audio prep; explicit Cancel aborts and clears the task.
 await setAudioPrepHold(page, 2500)

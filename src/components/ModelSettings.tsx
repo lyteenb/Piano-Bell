@@ -1,0 +1,228 @@
+import { useEffect, useState } from 'react'
+import { Accordion, Alert, Anchor, Badge, Button, Drawer, Group, Modal, Paper, Progress, Stack, Text, TextInput } from '@mantine/core'
+import { IconArrowRight, IconBrandGithub, IconCheck, IconDownload, IconPlayerPause, IconTrash } from '@tabler/icons-react'
+import { packs, type Pack } from '../lib/modelAssets'
+import { changePack, pauseDownload, refreshLibrary, saveSources, type useModelLibrary } from '../lib/modelLibrary'
+import { formatBytes, getDefaultModelSources } from '../lib/modelSource'
+import type { BrowserSupport } from '../lib/browserSupport'
+
+const welcomeKey = 'piano-bell.welcome.v1'
+let welcomed = false
+const details = {
+  transkunBase: { name: 'Transkun', size: '57 MB', action: '音视频转写', description: '从钢琴音频或视频中识别音高、力度和踏板，生成演奏 MIDI。已有 MIDI 可跳过。' },
+  duetBase: { name: 'DuET', size: '437 MB', action: '生成五线谱', description: '将演奏 MIDI 整理成节拍、小节和声部，生成可跟随播放的乐谱。只看瀑布流可跳过。' },
+  pianoBase: { name: 'Salamander', size: '77 MB', action: '钢琴音源', description: '用三角钢琴采样播放 MIDI 和合成导出音轨，包含力度层、离键、踏板和共鸣。' },
+}
+type Props = {
+  opened: boolean
+  setOpened: (open: boolean) => void
+  support?: BrowserSupport
+  busy: boolean
+  library: ReturnType<typeof useModelLibrary>
+}
+
+const checks: [keyof BrowserSupport, string, string][] = [
+  ['wasm', 'WASM SIMD', '音视频转写、生成乐谱'],
+  ['audio', 'Web Audio', '音频解码、MIDI 播放与合成'],
+  ['encoder', 'WebCodecs 视频编码', '导出 MKV，具体编码按设置检测'],
+  ['secure', '安全上下文', '模型下载、视频导出，需 HTTPS 或 localhost'],
+  ['cache', 'Cache Storage', '保存模型和复用钢琴采样'],
+  ['projects', 'IndexedDB', '保存和恢复本地项目'],
+]
+
+function Device({ support, library }: Pick<Props, 'support' | 'library'>) {
+  const { storage, inventory } = library
+  const available = storage?.quota === undefined ? undefined : Math.max(0, storage.quota - (storage.usage ?? 0))
+  const need = packs.reduce((sum, pack, i) => {
+    const item = inventory[pack]
+    return sum + (item?.ready ? 0 : Math.max(0, (item?.total || [58790000, 457725733, 81175264][i]) - (item?.loaded || 0)))
+  }, 0)
+  const checking = !support || (!library.checked && !library.error)
+  const complete = support && checks.every(([key]) => support[key] === true) && available !== undefined && available >= need
+  return <Accordion variant="separated" radius="md">
+    <Accordion.Item value="browser-support">
+      <Accordion.Control>
+        <Group justify="space-between" gap="xs" wrap="nowrap">
+          <Text span fw={600} size="sm">浏览器功能支持</Text>
+          <Badge color={checking ? 'gray' : complete ? 'teal' : 'orange'} variant="light" aria-live="polite">
+            {checking ? '检测中' : complete ? '完全支持' : '部分支持'}
+          </Badge>
+        </Group>
+      </Accordion.Control>
+      <Accordion.Panel>
+        <Stack gap="xs">
+          {checks.map(([key, name, feature]) => {
+            const result = support?.[key]
+            return <Group justify="space-between" key={key} gap={6} wrap="nowrap">
+              <div>
+                <Text size="sm" fw={500}>{name}</Text>
+                <Text size="xs" c={result === false ? 'red.8' : 'dimmed'}>{result === false && '受影响的功能 · '}{feature}</Text>
+              </div>
+              <Badge style={{ flexShrink: 0 }} variant="light" color={result ? 'teal' : result === false ? 'orange' : 'gray'}>
+                {!support ? '检测中' : result === undefined ? '未确认' : result ? '支持' : '不可用'}
+              </Badge>
+            </Group>
+          })}
+          <Group justify="space-between" gap={6} wrap="nowrap">
+            <div>
+              <Text size="sm" fw={500}>可用存储空间</Text>
+              <Text size="xs" c="dimmed">{need ? '完整下载还需约 ' + formatBytes(need) : '三套资源均已下载'}
+                {available !== undefined && available < need && '，空间不足，请按需选择'}</Text>
+            </div>
+            <Text size="sm" fw={600} c={available !== undefined && available < need ? 'orange.9' : 'dimmed'} style={{ flexShrink: 0 }}>
+              {available === undefined ? '无法估算' : '约 ' + formatBytes(available)}
+            </Text>
+          </Group>
+        </Stack>
+      </Accordion.Panel>
+    </Accordion.Item>
+  </Accordion>
+}
+
+function SourceLink({ href, children }: { href: string; children: string }) {
+  return <Anchor href={href} target="_blank" rel="noopener noreferrer" c="felt.8" size="sm" underline="always">{children}</Anchor>
+}
+
+function ProjectCredits() {
+  return <Stack gap={6}>
+    <Text fw={600} size="sm">模型与项目来源</Text>
+    <Text size="sm" c="dimmed">
+      <SourceLink href="https://github.com/Yujia-Yan/Transkun">Transkun</SourceLink> · MIT
+      {' · '}<SourceLink href="https://huggingface.co/TuesdayCrowd/transkun-onnx">ONNX 模型</SourceLink>
+    </Text>
+    <Text size="sm" c="dimmed">
+      <SourceLink href="https://github.com/wei-zeng98/DuET">DuET</SourceLink> · MIT
+      {' · '}<SourceLink href="https://huggingface.co/Wayne42/DuET">epoch83 权重</SourceLink> · CC BY-NC 4.0
+      {' · '}<SourceLink href="https://huggingface.co/ioprlef/Piano-Bell-DuET-ONNX">ONNX 模型</SourceLink>
+    </Text>
+    <Text size="sm" c="dimmed">
+      <SourceLink href="https://huggingface.co/ioprlef/Piano-Bell-Salamander-Piano">Salamander Grand Piano V3</SourceLink> · Alexander Holm
+      {' · '}<SourceLink href="https://creativecommons.org/licenses/by/3.0/">CC BY 3.0</SourceLink>
+    </Text>
+    <Text size="sm" c="dimmed">
+      <SourceLink href="https://github.com/hibikiwtnb/piano-midi-cleanup">piano-midi-cleanup</SourceLink> · AGPL-3.0-only
+    </Text>
+    <Text size="sm" c="dimmed"><SourceLink href="https://github.com/luoyily/Trifle">Trifle</SourceLink> · AGPL-3.0</Text>
+    <Paper withBorder radius="md" p="sm" mt={4}>
+      <Group gap="xs" wrap="nowrap">
+        <IconBrandGithub size={22} aria-hidden />
+        <div>
+          <SourceLink href="https://github.com/lyteenb/Piano-Bell">github.com/lyteenb/Piano-Bell</SourceLink>
+          <Text size="xs" c="dimmed">Piano Bell · 非商业开源项目</Text>
+        </div>
+      </Group>
+    </Paper>
+  </Stack>
+}
+
+export function ModelSettings({ opened, setOpened, support, busy, library }: Props) {
+  const { sources, inventory, job, error, storage, persisted } = library
+  const [welcome, setWelcome] = useState(false)
+  const [confirm, setConfirm] = useState<Pack>()
+  const [draft, setDraft] = useState(sources)
+  useEffect(() => {
+    if (welcomed) return
+    try { setWelcome(!localStorage.getItem(welcomeKey)) } catch { setWelcome(true) }
+  }, [])
+  useEffect(() => {
+    if (opened) {
+      setDraft(sources)
+      setConfirm(undefined)
+      void refreshLibrary()
+    }
+  }, [opened])
+  function entered() {
+    if (!welcome) return
+    welcomed = true
+    try { localStorage.setItem(welcomeKey, '1') } catch { /* only remember this session */ }
+    setWelcome(false)
+  }
+  const dirty = packs.some(key => draft[key] !== sources[key])
+  const blocked = !!job || busy
+  return <>
+    <Modal opened={welcome} onClose={() => {}} withCloseButton={false} closeOnEscape={false} closeOnClickOutside={false}
+      centered size="lg" title={<Text span fw={700} size="xl">欢迎使用 Piano Bell</Text>} overlayProps={{ blur: 4 }}>
+      <Stack gap="md">
+        <Text size="sm">把钢琴演奏转为 MIDI、五线谱和瀑布流视频。文件在浏览器内处理，首次使用按需下载模型。</Text>
+        <Device support={support} library={library} />
+        <Stack gap={7}>
+          <Text fw={600} size="sm">从哪一步开始？</Text>
+          <Text size="sm">① 有音频或视频，先下载 Transkun。已有 MIDI 可直接导入。</Text>
+          <Text size="sm">② 想生成五线谱，再下载 DuET。只想跟弹，可直接进入瀑布流。</Text>
+          <Text size="sm">③ 钢琴音源默认按曲目加载。网络不稳定时，建议提前下载完整采样。</Text>
+        </Stack>
+        <Text size="xs" c="dimmed">建议使用桌面版 Chrome 或 Edge。模型保存在当前浏览器，清除站点数据会移除模型和本地项目，请定期导出项目包备份。</Text>
+        <Group justify="flex-end">
+          <Button color="felt" rightSection={<IconArrowRight size={16} />} onClick={() => setOpened(true)}>打开模型设置</Button>
+        </Group>
+      </Stack>
+    </Modal>
+    <Drawer opened={opened} onClose={() => { if (!welcome) setOpened(false) }} onEnterTransitionEnd={entered}
+      position="right" size={480} title={<Text span fw={700} size="lg">模型源设置</Text>} zIndex={240} overlayProps={{ backgroundOpacity: 0.35, blur: 2 }}>
+      <Stack gap="md">
+        <div>
+          <Text size="sm">下载完成后，对应功能自动开启。关闭设置可继续下载，请保留此页面。</Text>
+          <Text size="xs" mt={5} c="dimmed">{storage?.quota ? '本站已用 ' + formatBytes(storage.usage ?? 0) + ' · 可用约 ' + formatBytes(storage.quota - (storage.usage ?? 0)) + ' · ' : ''}
+            {persisted ? '已获持久存储权限' : '空间不足时浏览器可能清理缓存'}</Text>
+        </div>
+        {error && <Alert color="red" title="模型存储与下载">{error}</Alert>}
+        {packs.map(pack => {
+          const meta = details[pack]
+          const stat = inventory[pack]
+          const current = job?.pack === pack ? job : undefined
+          const piano = pack === 'pianoBase'
+          const total = current?.total || stat?.total || 0
+          const loaded = current?.loaded ?? stat?.loaded ?? 0
+          const label = current ? current.deleting ? '删除中' : '下载中' : stat?.ready ? '已下载' : stat?.partial ? '部分缓存' : piano ? '按需加载' : '未下载'
+          return <Paper key={pack} data-pack={pack} withBorder radius="md" p="md">
+            <Stack gap="xs">
+              <Group justify="space-between" gap={6}>
+                <Text fw={650}>{meta.name} · {meta.action}</Text>
+                <Badge variant="light" color={stat?.ready ? 'teal' : current || stat?.partial ? 'blue' : 'gray'}>{label}</Badge>
+              </Group>
+              <Text size="sm">{meta.description}</Text>
+              {piano && !stat?.ready && <Text size="xs" c="dimmed">可暂不下载完整音源。MIDI 合成时只加载本曲需要的采样，之后复用。首次播放、换曲或提高音质可能需要等待。离线缺少采样时可能回退到内置音色。</Text>}
+              {total > 0 && !stat?.ready && <Progress value={100 * loaded / total} size="sm" color="teal" animated={!!current} />}
+              <Group justify="space-between" gap={6}>
+                <Text size="xs" c="dimmed">{total ? (stat?.ready ? '' : formatBytes(loaded) + ' / ') + formatBytes(total) : '约 ' + meta.size}</Text>
+                <Group gap={6}>
+                  {current && !current.deleting && <Button variant="light" size="xs" color="gray" onClick={pauseDownload} leftSection={<IconPlayerPause size={14}/>}>暂停</Button>}
+                  {!current && stat?.partial && <Button size="xs" color="red" variant="subtle" disabled={blocked} onClick={() => setConfirm(pack)} leftSection={<IconTrash size={14} />}>删除</Button>}
+                  {!current && !stat?.ready && <Button color="felt" size="xs" disabled={blocked || dirty || !stat || support?.cache === false || (!piano && support?.wasm === false)} onClick={() => void changePack(pack)} leftSection={<IconDownload size={14} />}>
+                    {piano ? '完整下载' : stat?.partial ? '继续下载' : '下载模型'}
+                  </Button>}
+                </Group>
+              </Group>
+              {confirm === pack && <Alert color="red">
+                <Text size="sm">删除 {meta.name} 的本地缓存？{piano ? '之后将按曲目重新加载。' : '重新下载前无法使用该功能。'}已保存项目不受影响。</Text>
+                <Group justify="flex-end" mt="xs">
+                  <Button size="xs" variant="default" onClick={() => setConfirm(undefined)}>取消</Button>
+                  <Button size="xs" color="red" disabled={blocked} onClick={() => { setConfirm(undefined); void changePack(pack, true) }}>确认删除</Button>
+                </Group>
+              </Alert>}
+            </Stack>
+          </Paper>
+        })}
+        <Accordion variant="separated">
+          <Accordion.Item value="sources">
+            <Accordion.Control>自定义模型源</Accordion.Control>
+            <Accordion.Panel><Stack gap="sm">
+              <Text size="xs" c="dimmed">保存后使用新目录。旧目录的缓存会保留，切回后可继续使用或删除。请仅使用可信的模型源。</Text>
+              {packs.map(pack => <TextInput key={pack} id={'model-source-' + pack.replace('Base', '')} disabled={blocked} label={details[pack].name + ' 模型目录 URL'} value={draft[pack]}
+                onChange={event => setDraft({ ...draft, [pack]: event.currentTarget.value })} />)}
+              <Group justify="space-between">
+                <Button variant="default" size="xs" disabled={blocked} onClick={() => setDraft(getDefaultModelSources())}>恢复默认</Button>
+                <Button size="xs" color="felt" disabled={blocked || !dirty} leftSection={<IconCheck size={14}/>} onClick={() => {
+                  const saved = saveSources(draft)
+                  if (saved) setDraft(saved)
+                }}>保存模型源</Button>
+              </Group>
+            </Stack></Accordion.Panel>
+          </Accordion.Item>
+        </Accordion>
+        <Device support={support} library={library} />
+        <ProjectCredits />
+      </Stack>
+    </Drawer>
+  </>
+}

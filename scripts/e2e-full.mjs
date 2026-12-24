@@ -1,3 +1,4 @@
+import { prepareModels, importScoreFixture } from './model-setup.mjs'
 import { chromium } from '@playwright/test'
 import fs from 'node:fs'
 import os from 'node:os'
@@ -70,8 +71,8 @@ const errors = []
 page.on('pageerror', (e) => errors.push(e.message))
 page.on('console', (m) => { if (m.type() === 'error' && !m.text().includes('onnxruntime')) errors.push(m.text()) })
 await page.goto(URL, { waitUntil: 'networkidle', timeout: 60000 })
-console.log('gpu', await page.evaluate(async () => ({ isolated: crossOriginIsolated, adapter: !!(navigator.gpu && await navigator.gpu.requestAdapter()) })))
-await page.getByRole('button', { name: '载入示例演奏' }).click()
+await prepareModels(page, ['duetBase'])
+await importScoreFixture(page)
 const started = Date.now(); let last = ''
 for (let i = 0; i < 180; i++) {
   await page.waitForTimeout(2500)

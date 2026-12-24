@@ -1,3 +1,4 @@
+import { prepareModels, importScoreFixture } from './model-setup.mjs'
 import { chromium } from '@playwright/test'
 import fs from 'node:fs'
 import os from 'node:os'
@@ -25,7 +26,8 @@ page.on('console', (m) => {
 
 try {
   await page.goto(URL, { waitUntil: 'networkidle', timeout: 60000 })
-  await page.getByRole('button', { name: '载入示例演奏' }).click()
+  await prepareModels(page, ['duetBase'])
+  await importScoreFixture(page)
 
   const started = Date.now()
   let last = ''

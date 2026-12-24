@@ -223,21 +223,6 @@ export async function decodeAudioFileFallback(file: File | Blob, targetSampleRat
   }
 }
 
-export async function checkWebGpuSupport(): Promise<{ supported: boolean; adapterInfo: string }> {
-  if (typeof navigator === 'undefined' || !('gpu' in navigator) || !navigator.gpu) {
-    return { supported: false, adapterInfo: 'navigator.gpu 不可用' }
-  }
-  try {
-    const adapter = await navigator.gpu.requestAdapter()
-    if (!adapter) return { supported: false, adapterInfo: '未找到可用的 WebGPU 适配器' }
-    const info = (adapter as any).info
-    const label = info ? [info.vendor, info.architecture, info.description].filter(Boolean).join(' ') : 'WebGPU Adapter'
-    return { supported: true, adapterInfo: label || 'WebGPU Adapter' }
-  } catch (error) {
-    return { supported: false, adapterInfo: error instanceof Error ? error.message : 'WebGPU 初始化失败' }
-  }
-}
-
 export function isVideoFile(file: File): boolean {
   return file.type.startsWith('video/') || /\.(mp4|mov|m4v|webm|mkv|avi)$/i.test(file.name)
 }

@@ -2,7 +2,8 @@
 import { loadTranskunBuffers, type TranskunBuffers } from '../lib/transkun/buffers'
 import { TranskunHeadsModel, TranskunModel } from '../lib/transkun/onnxModel'
 import { TranskunTranscriber } from '../lib/transkun/transcriber'
-import { fetchRangeFile, fetchWithProgress, RangeNotSupportedError, withTrailingSlash } from '../lib/modelSource'
+import { withTrailingSlash } from '../lib/modelSource'
+import { readTranskun } from '../lib/modelAssets'
 import type { TranskunProgress, TranskunResult } from '../lib/types'
 
 declare const self: DedicatedWorkerGlobalScope
@@ -24,33 +25,13 @@ async function loadEngine(
 ): Promise<Engine> {
   const root = withTrailingSlash(base)
   if (cachedEngine && cachedEngine.base === root && cachedEngine.provider === source) return cachedEngine
-  emit({ stage: 'models', segmentsDone: 0, segmentsTotal: 0, progress: 0.02, message: '下载 Transkun 前端参数' })
+  emit({ stage: 'models', segmentsDone: 0, segmentsTotal: 0, progress: 0.02, message: '读取 Transkun 前端参数' })
   const buffers = await loadTranskunBuffers(root)
-  emit({ stage: 'models', segmentsDone: 0, segmentsTotal: 0, progress: 0.1, message: '下载 Transkun 主模型（约 57 MB）' })
-  const warn = (message: string) => emit({ stage: 'models', segmentsDone: 0, segmentsTotal: 0, progress: 0.1, message })
-  let modelBytes: Uint8Array
-  try {
-    const ranged = await fetchRangeFile(root + 'transkun.onnx', 53_391_226, {
-      cacheKeyBase: 'transkun-onnx/transkun.onnx',
-      onCacheWarning: warn,
-      onProgress: (loaded, total) => {
-        const p = total ? loaded / total : 0.5
-        emit({ stage: 'models', segmentsDone: 0, segmentsTotal: 0, progress: 0.1 + p * 0.55, message: `下载 Transkun 主模型 ${(p * 100).toFixed(0)}%` })
-      },
-    })
-    modelBytes = ranged.buffer
-  } catch (error) {
-    if (!(error instanceof RangeNotSupportedError)) throw error
-    const full = await fetchWithProgress(root + 'transkun.onnx', (loaded, total) => {
-      const p = total ? loaded / total : 0.5
-      emit({ stage: 'models', segmentsDone: 0, segmentsTotal: 0, progress: 0.1 + p * 0.55, message: `下载 Transkun 主模型 ${(p * 100).toFixed(0)}%` })
-    }, undefined, true, 'transkun-onnx/transkun.onnx', warn)
-    modelBytes = new Uint8Array(full)
-  }
-  emit({ stage: 'models', segmentsDone: 0, segmentsTotal: 0, progress: 0.66, message: '下载 Transkun 属性头' })
-  const headsBuffer = await fetchWithProgress(root + 'transkun-heads.onnx', undefined, undefined, true, 'transkun-onnx/transkun-heads.onnx', warn)
+  emit({ stage: 'models', segmentsDone: 0, segmentsTotal: 0, progress: 0.1, message: '读取 Transkun 主模型（约 57 MB）' })
+  const modelBytes = await readTranskun(root, 'transkun.onnx')
+  const headsBuffer = await readTranskun(root, 'transkun-heads.onnx')
   const model = new TranskunModel(modelBytes)
-  const heads = new TranskunHeadsModel(new Uint8Array(headsBuffer))
+  const heads = new TranskunHeadsModel(headsBuffer)
   const eps = source === 'wasm' ? ['wasm'] : ['webgpu', 'wasm']
   await model.load(eps)
   await heads.load(eps)
@@ -65,7 +46,6 @@ self.onmessage = async (event: MessageEvent) => {
     pcm?: Float32Array
     channels?: Float32Array[]
     sourceBase?: string
-    fallbackBase?: string
     executionProvider?: 'webgpu' | 'wasm'
   }
   if (data.type === 'clear-cache') {
@@ -76,15 +56,7 @@ self.onmessage = async (event: MessageEvent) => {
   if (data.type !== 'transcribe' || !data.pcm || !data.sourceBase) return
   const emit = (progress: TranskunProgress) => self.postMessage({ type: 'progress', id: data.id, progress })
   try {
-    let engine: Engine
-    try {
-      engine = await loadEngine(data.sourceBase, data.executionProvider ?? 'wasm', emit)
-    } catch (primaryError) {
-      if (!data.fallbackBase || data.fallbackBase === data.sourceBase) throw primaryError
-      emit({ stage: 'models', segmentsDone: 0, segmentsTotal: 0, progress: 0.02, message: `主模型源不可用，切换备用源：${primaryError instanceof Error ? primaryError.message : String(primaryError)}` })
-      cachedEngine = null
-      engine = await loadEngine(data.fallbackBase, data.executionProvider ?? 'wasm', emit)
-    }
+    const engine = await loadEngine(data.sourceBase, data.executionProvider ?? 'wasm', emit)
     const transcriber = new TranskunTranscriber(engine.buffers, engine.model, engine.heads)
     const audioInput: Float32Array | Float32Array[] =
       Array.isArray(data.channels) && data.channels.length > 1 ? data.channels : data.pcm

@@ -4,8 +4,8 @@ import { useNavigate } from '@tanstack/react-router'
 import { useStore } from '@tanstack/react-store'
 import { strFromU8 } from 'fflate'
 import {
-  Alert, Badge, Button, Code, Divider, Drawer, Group, Modal, Paper, Progress,
-  Stack, Text, TextInput,
+  Alert, Button, Code, Divider, Group, Modal, Progress,
+  Stack, Text,
 } from '@mantine/core'
 import { notifications } from '@mantine/notifications'
 import { IconAlertCircle, IconHelpCircle, IconSettings } from '@tabler/icons-react'
@@ -13,7 +13,7 @@ import type { AppMode, AudioSourceMode, CleanupOptions, EngravingConfig, ParsedM
 import { DEFAULT_ENGRAVING_CONFIG, defaultCleanupOptions, normalizeCleanupOptions } from '../lib/types'
 import { buildProjectRecord, normalizeAudioSource, normalizePianoQuality, patchStudio, setProgress, studioStore } from '../lib/store'
 import {
-  checkWebGpuSupport, computePcmPeaks, isMidiFile, isVideoFile, sliceMonoAudio, type MonoAudio,
+  computePcmPeaks, isMidiFile, isVideoFile, sliceMonoAudio, type MonoAudio,
 } from '../lib/media'
 import {
   audioPrepLabel, audioPrepOverallProgress, cancelAudioPrepTask, ensureAudioPrepTask, markAudioPrepSubmitted,
@@ -28,11 +28,11 @@ import {
   downloadText, duetFromProjectRecord, duetToProjectRecord, listProjects, loadProjectMedia, newProjectId,
   safeDownloadBase, saveProject, saveProjectMedia,
 } from '../lib/projectStore'
-import { cancelAllWorkers, clearWorkerCaches, preloadEngraving, transcribePcm } from '../lib/workers'
-import { createDemoPerformance } from '../lib/demo'
-import { getDefaultModelSources, getModelSources, setModelSources, type ModelSources } from '../lib/modelSource'
+import { cancelAllWorkers, preloadEngraving, transcribePcm } from '../lib/workers'
+import { checkBrowserSupport } from '../lib/browserSupport'
+import { useModelLibrary } from '../lib/modelLibrary'
+import { ModelSettings } from './ModelSettings'
 import { cloneSettings, DEFAULT_VISUAL_SETTINGS, normalizeVisualSettings, type VisualSettings } from '../lib/visualizer/settings'
-import { pianoSampleBank } from '../lib/visualizer/pianoSamples'
 import { InputStage, ReviewStage, ScoreStage, TranscribeStage } from './Stages'
 import { InfoTip } from './InfoTip'
 import { MediaClipModal, type MediaClipSelection } from './MediaClipModal'
@@ -108,7 +108,11 @@ export function PianoBellApp({ routeMode }: { routeMode?: AppMode }) {
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [helpOpen, setHelpOpen] = useState(false)
   const [stageUiHidden, setStageUiHidden] = useState(false)
-  const [modelSources, setSources] = useState<ModelSources>(() => getDefaultModelSources())
+  const library = useModelLibrary()
+  const { data: support } = useQuery({ queryKey: ['browser-support'], queryFn: checkBrowserSupport, enabled: typeof window !== 'undefined', staleTime: 60_000 })
+  const canInfer = support?.wasm !== false
+  const transkunReady = canInfer && !!library.inventory.transkunBase?.ready && !(library.job?.pack === 'transkunBase' && library.job.deleting)
+  const duetReady = canInfer && !!library.inventory.duetBase?.ready && !(library.job?.pack === 'duetBase' && library.job.deleting)
   const [pendingMedia, setPendingMedia] = useState<PendingMedia | null>(null)
   const pendingMediaRef = useRef<PendingMedia | null>(null)
   const [pendingMidi, setPendingMidi] = useState<File | null>(null)
@@ -118,14 +122,6 @@ export function PianoBellApp({ routeMode }: { routeMode?: AppMode }) {
   const runTokenRef = useRef(0)
   const recentQuery = useQuery({ queryKey: ['recent-projects'], queryFn: listProjects, staleTime: 0 })
 
-  useEffect(() => { setSources(getModelSources()) }, [])
-  useEffect(() => {
-    let alive = true
-    checkWebGpuSupport().then((gpu) => {
-      if (alive) patchStudio({ gpu: { checked: true, supported: gpu.supported, label: gpu.adapterInfo } })
-    })
-    return () => { alive = false }
-  }, [])
   useEffect(() => { patchStudio({ recentProjects: recentQuery.data ?? [] }) }, [recentQuery.data])
   useEffect(() => {
     if (routeMode && studioStore.state.projectId && routeMode !== studioStore.state.mode) {
@@ -187,6 +183,7 @@ export function PianoBellApp({ routeMode }: { routeMode?: AppMode }) {
 
   const runDuet = async (performance?: ParsedMidi, baseProgress = 0) => {
     const current = studioStore.state
+    if (!duetReady) { setSettingsOpen(true); return }
     const perf = performance ?? current.performanceMidi
     const title = current.projectName || projectNameFromFile(current.sourceName)
     const token = ++runTokenRef.current
@@ -262,13 +259,14 @@ export function PianoBellApp({ routeMode }: { routeMode?: AppMode }) {
   }
 
   const processSourceFile = async (file: File, kind: 'audio' | 'video' | 'midi', url: string, options: ProcessMediaOptions) => {
+    if (kind !== 'midi' && !transkunReady) { setSettingsOpen(true); return }
     const oldUrl = studioStore.state.sourceUrl
     if (oldUrl) URL.revokeObjectURL(oldUrl)
     runTokenRef.current += 1
     savedMediaIdRef.current = null
     const id = newProjectId()
     const name = projectNameFromFile(file.name)
-    const skipDuet = options.skipDuet
+    const skipDuet = options.skipDuet || !duetReady
     const initialClipStart = kind === 'midi' ? 0 : Math.max(0, options.start)
     const initialClipEnd = kind === 'midi' ? null : options.end
     const cleanupOptions = defaultCleanupOptions(skipDuet)
@@ -425,6 +423,7 @@ export function PianoBellApp({ routeMode }: { routeMode?: AppMode }) {
     if (/\.zip$/i.test(file.name)) { void importProjectBundle(file); return }
     const kind = isMidiFile(file) || /\.(mid|midi)$/i.test(file.name) ? 'midi' : isVideoFile(file) ? 'video' : 'audio'
     if (kind === 'midi') { openMidiPreview(file); return }
+    if (!transkunReady) { setSettingsOpen(true); return }
     openMediaPreview(file, kind)
   }
 
@@ -479,23 +478,6 @@ export function PianoBellApp({ routeMode }: { routeMode?: AppMode }) {
     scheduleSave()
   }
 
-  const handleDemo = async () => {
-    const oldUrl = studioStore.state.sourceUrl
-    if (oldUrl) URL.revokeObjectURL(oldUrl)
-    const perf = createDemoPerformance()
-    const id = newProjectId()
-    const cleanupOptions = normalizeCleanupOptions()
-    const { playback, cleaned } = updatePlaybackFromCleanup(cleanupOptions, perf)
-    patchStudio({
-      projectId: id, projectName: 'Piano Bell 示例演奏', sourceFile: null, sourceBlob: null, sourceUrl: null, sourceKind: 'midi', audioSource: 'synth', pianoQuality: 'fast',
-      sourceName: 'piano-bell-demo.mid', clipStart: 0, clipEnd: null, skipDuet: false, performanceMidi: perf, playbackMidi: playback, transkunResult: null, cleanedResult: cleaned,
-      duetArtifacts: null, cleanupOptions, engravingConfig: { ...DEFAULT_ENGRAVING_CONFIG },
-      visualSettings: cloneSettings(DEFAULT_VISUAL_SETTINGS), waveform: Array.from({ length: 160 }, (_, i) => 0.25 + (Math.sin(i * 0.33) + 1) * 0.18),
-      error: null, busy: true, mode: 'review', progress: { stage: 'duet', progress: 0.05, message: '准备示例演奏' },
-    })
-    await saveNow(true)
-    await runDuet(perf, 0.05)
-  }
   const openProject = async (record: ProjectRecord) => {
     const oldUrl = studioStore.state.sourceUrl
     if (oldUrl) URL.revokeObjectURL(oldUrl)
@@ -641,29 +623,12 @@ export function PianoBellApp({ routeMode }: { routeMode?: AppMode }) {
     notifications.show({ color: 'teal', title: 'MIDI 已导出', message })
   }
 
-  const applyModelSources = () => {
-    const currentSources = getModelSources()
-    const cleaned: ModelSources = {
-      transkunBase: modelSources.transkunBase.trim() || getDefaultModelSources().transkunBase,
-      duetBase: modelSources.duetBase.trim() || getDefaultModelSources().duetBase,
-      pianoBase: modelSources.pianoBase.trim() || getDefaultModelSources().pianoBase,
-    }
-    const pianoChanged = cleaned.pianoBase !== currentSources.pianoBase
-    setModelSources(cleaned); setSources(cleaned); clearWorkerCaches()
-    if (pianoChanged) void pianoSampleBank.clear(true)
-    notifications.show({
-      color: 'teal',
-      title: '模型源已保存',
-      message: pianoChanged ? '已清空 Worker 缓存与采样钢琴缓存，下一次任务使用新地址。' : '已清空当前 Worker 会话缓存，下一次任务使用新地址。',
-    })
-  }
-
   const canReview = !!state.performanceMidi
   const canScore = !!state.duetArtifacts
   const canPerform = !!state.playbackMidi
   const tabs: Array<{ mode: AppMode; label: string; disabled: boolean }> = [
     { mode: 'input', label: '输入', disabled: false },
-    { mode: 'transcribe', label: '转写', disabled: !state.sourceKind || state.sourceKind === 'midi' },
+    { mode: 'transcribe', label: '转写', disabled: !transkunReady || !state.sourceKind || state.sourceKind === 'midi' },
     { mode: 'review', label: '整理', disabled: !canReview },
     { mode: 'score', label: '乐谱', disabled: !canScore },
     { mode: 'perform', label: '演奏', disabled: !canPerform },
@@ -702,15 +667,16 @@ export function PianoBellApp({ routeMode }: { routeMode?: AppMode }) {
       <div className="app-body">
         <main className="app-main">
           {state.error && mode !== 'transcribe' && <Alert className="global-alert" color="red" icon={<IconAlertCircle size={18} />} title="当前任务没有完成" withCloseButton onClose={() => patchStudio({ error: null })}><Text size="sm">{state.error}</Text></Alert>}
-          {mode === 'input' && <InputStage dragging={dragging} onDragState={setDragging} onFile={handleFile} recent={state.recentProjects} onOpenProject={openProject} onDeleteProject={removeProject} onDemo={handleDemo} onImportProject={importProjectBundle} />}
-          {mode === 'transcribe' && <TranscribeStage busy={state.busy} progress={state.progress} waveform={state.waveform} performance={state.performanceMidi} hasTranskun={!!state.transkunResult || !!state.performanceMidi} hasDuet={!!state.duetArtifacts} skipDuet={state.skipDuet} onRetryDuet={() => runDuet(undefined, state.sourceKind === 'midi' ? 0.4 : 0.5)} onCancel={handleCancelTask} error={state.error} />}
-          {mode === 'review' && <ReviewStage raw={state.performanceMidi} playback={state.playbackMidi} cleaned={state.cleanedResult} cleanup={state.cleanupOptions} engraving={state.engravingConfig} duet={state.duetArtifacts} skipDuet={state.skipDuet} busy={state.busy} onCleanupChange={handleCleanupChange} onEngravingChange={handleEngravingChange} onRunDuet={() => runDuet(undefined, 0.1)} onReengrave={handleReengrave} onOpenScore={() => navigateMode('score')} />}
+          {mode === 'input' && <InputStage canInfer={canInfer} transkunReady={transkunReady} duetReady={duetReady} onModels={() => setSettingsOpen(true)} dragging={dragging} onDragState={setDragging} onFile={handleFile} recent={state.recentProjects} onOpenProject={openProject} onDeleteProject={removeProject} onImportProject={importProjectBundle} />}
+          {mode === 'transcribe' && <TranscribeStage duetReady={duetReady} busy={state.busy} progress={state.progress} waveform={state.waveform} performance={state.performanceMidi} hasTranskun={!!state.transkunResult || !!state.performanceMidi} hasDuet={!!state.duetArtifacts} skipDuet={state.skipDuet} onRetryDuet={() => runDuet(undefined, state.sourceKind === 'midi' ? 0.4 : 0.5)} onCancel={handleCancelTask} error={state.error} />}
+          {mode === 'review' && <ReviewStage duetReady={duetReady} raw={state.performanceMidi} playback={state.playbackMidi} cleaned={state.cleanedResult} cleanup={state.cleanupOptions} engraving={state.engravingConfig} duet={state.duetArtifacts} skipDuet={state.skipDuet} busy={state.busy} onCleanupChange={handleCleanupChange} onEngravingChange={handleEngravingChange} onRunDuet={() => runDuet(undefined, 0.1)} onReengrave={handleReengrave} onOpenScore={() => navigateMode('score')} />}
           {mode === 'score' && <ScoreStage duet={state.duetArtifacts} song={state.playbackMidi} sourceUrl={state.sourceUrl} sourceKind={state.sourceKind} audioSource={state.audioSource} onAudioSourceChange={handleAudioSourceChange} pianoQuality={state.pianoQuality} onPianoQualityChange={handlePianoQualityChange} clipStart={state.clipStart} clipEnd={state.clipEnd} scoreSettings={state.visualSettings.score} onScoreSettingsChange={handleScoreSettingsChange} onExportMusicXML={exportMusicXML} onExportScoreMidi={exportActiveMidi} midiExportLabel={activeMidiExportLabel} onExportReview={exportReview} onExportProject={exportProject} onOpenPerform={() => navigateMode('perform')} onSaveProject={() => saveNow(false)} />}
           {mode === 'perform' && state.playbackMidi && <WaterfallStage song={state.playbackMidi} sourceUrl={state.sourceUrl} sourceKind={state.sourceKind} audioSource={state.audioSource} onAudioSourceChange={handleAudioSourceChange} pianoQuality={state.pianoQuality} onPianoQualityChange={handlePianoQualityChange} sourceFile={state.sourceBlob} sourceName={state.sourceName} title={state.projectName} clipStart={state.clipStart} clipEnd={state.clipEnd} musicxml={state.duetArtifacts?.musicxml} sync={state.duetArtifacts?.sync} settings={state.visualSettings} onSettingsChange={handleVisualSettings} onSaveMidi={exportActiveMidi} midiExportLabel={activeMidiExportLabel} uiHidden={stageUiHidden} onUiHiddenChange={setStageUiHidden} />}
           {mode !== 'transcribe' && <GlobalBusyBanner onCancel={handleCancelTask} />}
         </main>
       </div>
       <MediaClipModal
+        duetReady={duetReady}
         opened={!!pendingMedia}
         file={pendingMedia?.file ?? null}
         url={pendingMedia?.url ?? null}
@@ -720,6 +686,7 @@ export function PianoBellApp({ routeMode }: { routeMode?: AppMode }) {
         onConfirm={confirmMediaPreview}
       />
       <MidiPreviewModal
+        duetReady={duetReady}
         opened={!!pendingMidi}
         file={pendingMidi}
         pianoQuality={state.pianoQuality}
@@ -727,42 +694,7 @@ export function PianoBellApp({ routeMode }: { routeMode?: AppMode }) {
         onCancel={cancelMidiPreview}
         onConfirm={confirmMidiPreview}
       />
-      <Drawer opened={settingsOpen} onClose={() => setSettingsOpen(false)} position="right" size="md" title="模型、设备与本地数据" overlayProps={{ backgroundOpacity: 0.35, blur: 2 }}>
-        <Stack gap="lg">
-          <Paper radius="md" p="md" className="drawer-card">
-            <Group justify="space-between" mb="sm">
-              <div className="panel-title-row"><strong>当前设备</strong><InfoTip label="查看设备要求">完整体验要求桌面 Chrome / Edge 与 WebGPU。Transkun 与 DuET 均默认使用 WASM SIMD FP32 以保证与官方原版结果一致。</InfoTip></div>
-              <Badge color={state.gpu.supported ? 'teal' : 'felt'} variant="light">{state.gpu.supported ? '可用' : '不可用'}</Badge>
-            </Group>
-            <Text size="sm" c="dimmed">{state.gpu.label}</Text>
-          </Paper>
-          <Divider label="模型源（端侧直连）" labelPosition="left" />
-          <div className="field-stack">
-            <div className="field-label-row">
-              <label htmlFor="model-source-transkun">Transkun 模型目录 URL</label>
-              <InfoTip label="查看 Transkun 模型源说明" width={380}>开发/本地预览默认使用 /local-models/transkun/（gitignored，不进入构建）；生产环境默认优先 hf-mirror。目录内包含 transkun.onnx、transkun-heads.onnx、params.json 与 .f32/.i32 前端缓冲。hf-mirror 请求失败时，Transkun Worker 会自动切换到 huggingface.co 官方地址。</InfoTip>
-            </div>
-            <TextInput id="model-source-transkun" aria-label="Transkun 模型目录 URL" value={modelSources.transkunBase} onChange={(e) => setSources((s) => ({ ...s, transkunBase: e.currentTarget.value }))} />
-          </div>
-          <div className="field-stack">
-            <div className="field-label-row">
-              <label htmlFor="model-source-duet">DuET ONNX FP32 模型包 URL</label>
-              <InfoTip label="查看 DuET 模型包说明" width={400}>开发/本地预览默认使用 /local-models/duet-onnx-v1/；生产环境从 hf-mirror 下载由原版 epoch83 权重导出的 FP32 ONNX 包（ioprlef/Piano-Bell-DuET-ONNX，约 436 MB），失败时回退 Hugging Face 官方地址。模型不托管在 Cloudflare 或 GitHub；下载完成后才会初始化。可改为任何镜像目录。</InfoTip>
-            </div>
-            <TextInput id="model-source-duet" aria-label="DuET ONNX FP32 模型包 URL" value={modelSources.duetBase} onChange={(e) => setSources((s) => ({ ...s, duetBase: e.currentTarget.value }))} />
-          </div>
-          <div className="field-stack">
-            <div className="field-label-row">
-              <label htmlFor="model-source-piano">Salamander 钢琴采样包 URL</label>
-              <InfoTip label="查看 Salamander 采样包说明" width={430}>开发/本地预览默认使用 /local-models/piano/（gitignored，不进入构建）；生产环境优先从 hf-mirror 下载 ioprlef/Piano-Bell-Salamander-Piano，失败回退 Hugging Face。采样为 Salamander Grand Piano V3（Yamaha C5，Alexander Holm，CC BY 3.0），含快速 8 层（v1/v3/v5/v7/v9/v11/v13/v16，32 kHz）与高质量 16 层（v1–v16，44.1 kHz）、30 个根音、离键、踏板与 harmS 共鸣。可用 node scripts/models/prepare_salamander_piano.mjs 生成本地包。</InfoTip>
-            </div>
-            <TextInput id="model-source-piano" aria-label="Salamander 钢琴采样包 URL" value={modelSources.pianoBase} onChange={(e) => setSources((s) => ({ ...s, pianoBase: e.currentTarget.value }))} />
-          </div>
-          <Group grow><Button color="felt" onClick={applyModelSources}>保存并清空缓存</Button><Button variant="default" onClick={() => { setSources(getDefaultModelSources()); }}>恢复默认</Button></Group>
-          <Divider label={<span className="divider-with-help">模型说明<InfoTip label="查看模型与第三方许可" width={430}>Transkun：MIT，模型与论文来自 Yujia Yan 等；DuET：代码 MIT，Wayne42/DuET epoch83 权重 CC BY-NC 4.0；Salamander Grand Piano V3 采样：Alexander Holm，CC BY 3.0；piano-midi-cleanup 策略：AGPL-3.0-only；Trifle 视觉与交互参考：AGPL-3.0。本项目为非商业开源项目。</InfoTip></span>} labelPosition="left" />
-        </Stack>
-      </Drawer>
-
+      <ModelSettings opened={settingsOpen} setOpened={setSettingsOpen} support={support} busy={state.busy} library={library} />
       <Modal opened={helpOpen} onClose={() => setHelpOpen(false)} size="lg" title="Piano Bell 使用说明" centered>
         <Stack gap={0} className="help-copy">
           <div className="help-topic"><h3>输入 → 转写 → 整理 → 乐谱 → 演奏</h3><InfoTip label="查看工作流程说明" width={380}>音频/视频先由 MediaBunny + WebCodecs 在端侧提取 44.1 kHz 立体声 PCM，再由 Transkun 2.0.1 转成原始演奏 MIDI。MIDI 输入直接进入这条流水线。</InfoTip></div>

@@ -634,21 +634,43 @@ assert.deepEqual(bestPreviousLines([0, 0, 0]), [0, 1, 2])
   const leftColor = renderer.noteColor(left, DEFAULT_VISUAL_SETTINGS)
   const rightColor = renderer.noteColor(right, DEFAULT_VISUAL_SETTINGS)
   assert.notEqual(leftColor, rightColor, 'left/right hand channels must use distinct waterfall colors')
-  assert.equal(leftColor, 'rgba(255, 199, 107, 1)')
-  assert.equal(rightColor, 'rgba(105, 210, 255, 1)')
+  assert.equal(leftColor, 'rgba(70, 130, 255, 1)')
+  assert.equal(rightColor, 'rgba(116, 226, 255, 1)')
 }
-// 10b) Keyboard defaults and migrated profiles are edge-to-edge with no horizontal gutters.
+// 10b) Keyboard defaults, legacy v2->v3 Petrichor migration, and edge-to-edge enforcement.
 {
   assert.equal(DEFAULT_VISUAL_SETTINGS.keyboard.x, 0)
   assert.equal(DEFAULT_VISUAL_SETTINGS.keyboard.width, 1)
-  const migrated = normalizeVisualSettings({
+  const legacy = normalizeVisualSettings({
     keyboard: { x: 0.5, width: 0.5, y: 0.82, height: 0.21, whiteColor: 'ffffffff', blackColor: '101010ff' },
   })
-  assert.equal(migrated.keyboard.x, 0, 'legacy keyboard x should be normalized to the left edge')
-  assert.equal(migrated.keyboard.width, 1, 'legacy keyboard width should be normalized to full bleed')
-  assert.equal(migrated.keyboard.y, 0.82, 'unrelated saved keyboard fields should be preserved')
-  assert.equal(migrated.keyboard.height, 0.21, 'unrelated saved keyboard fields should be preserved')
-  assert.equal(migrated.keyboard.whiteColor, 'ffffffff', 'unrelated saved keyboard colors should be preserved')
+  assert.equal(legacy.effectControlsVersion, 3, 'legacy profiles should migrate to v3 Petrichor defaults')
+  assert.equal(legacy.keyboard.x, 0)
+  assert.equal(legacy.keyboard.width, 1)
+  assert.equal(legacy.keyboard.y, DEFAULT_VISUAL_SETTINGS.keyboard.y)
+  assert.equal(legacy.keyboard.height, DEFAULT_VISUAL_SETTINGS.keyboard.height)
+
+  const preview = normalizeVisualSettings({
+    effectControlsVersion: 3,
+    keyboard: { y: 838 / 1080, height: 230 / 1080 },
+    lookAheadSeconds: 5,
+    introEnabled: false,
+  })
+  assert.equal(preview.keyboard.y, 804 / 1080)
+  assert.equal(preview.keyboard.height, 248 / 1080)
+  assert.equal(preview.lookAheadSeconds, 5)
+  assert.equal(preview.introEnabled, false)
+  assert.equal(DEFAULT_VISUAL_SETTINGS.lookAheadSeconds, 3)
+
+  const v3 = normalizeVisualSettings({
+    effectControlsVersion: 3,
+    keyboard: { x: 0.5, width: 0.5, y: 0.82, height: 0.21, whiteColor: 'ffffffff', blackColor: '101010ff' },
+  })
+  assert.equal(v3.keyboard.x, 0, 'v3 keyboard x should be normalized to the left edge')
+  assert.equal(v3.keyboard.width, 1, 'v3 keyboard width should be normalized to full bleed')
+  assert.equal(v3.keyboard.y, 0.82, 'v3 keyboard y should be preserved')
+  assert.equal(v3.keyboard.height, 0.21, 'v3 keyboard height should be preserved')
+  assert.equal(v3.keyboard.whiteColor, 'ffffffff', 'v3 keyboard color should be preserved')
 }
 
 // 8) 3144-note performance benchmark (must stay in the millisecond range on this desktop target).

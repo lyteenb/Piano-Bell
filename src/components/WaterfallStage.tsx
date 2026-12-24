@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   Accordion, ActionIcon, Badge, Button, ColorInput, Group, NumberInput, Progress, SegmentedControl,
-  Select, Slider, Stack, Switch, Text, Tooltip,
+  RangeSlider, Select, Slider, Stack, Switch, Text, TextInput, Tooltip,
 } from '@mantine/core'
 import { notifications } from '@mantine/notifications'
 import {
@@ -12,13 +12,15 @@ import type { AudioSourceMode, ParsedMidi, PianoQuality, SyncMap } from '../lib/
 import { canUseOriginalAudio, normalizeAudioSource } from '../lib/store'
 import {
   cloneSettings, cssColor, DEFAULT_EXPORT_SETTINGS, DEFAULT_VISUAL_SETTINGS, fromHexInput, toHexInput,
-  TRIFLE_CHANNEL_COLORS, type ExportSettings, type VisualSettings,
+  type ExportSettings, type VisualSettings,
 } from '../lib/visualizer/settings'
 import { TrifleRenderer, type StageAssets } from '../lib/visualizer/renderer'
 import { PlaybackEngine } from '../lib/visualizer/playback'
 import { effectiveSongDuration } from '../lib/visualizer/pianoTimeline'
+import { measureIndexAtBeat, performanceTimeToScoreBeat, resolveScoreBars } from '../lib/scoreSync'
 import { WebMidiOut } from '../lib/visualizer/webMidi'
-import { decodeAudioBufferForExport, encoderSupport, exportFrameCount, exportWaterfallVideo, sliceAudioBuffer } from '../lib/visualizer/export'
+import { encoderSupport, videoCapability, type VideoOptions, exportFrameCount, exportWaterfallVideo, VIDEO_LABELS, VIDEO_PRESETS } from '../lib/visualizer/export'
+import { LOSSLESS_KBPS } from '../lib/visualizer/exportAudio'
 import { PianoSampleStatusLine } from './PianoSampleStatusLine'
 import { ScoreView, type ScoreViewHandle } from './ScoreView'
 
@@ -67,7 +69,66 @@ function formatTime(t: number): string {
   return `${String(m).padStart(2, '0')}:${s.toFixed(2).padStart(5, '0')}`
 }
 
-type InspectorSection = 'notes' | 'keyboard' | 'contact' | 'glow' | 'background' | 'score' | 'audio' | 'export'
+const codecs = Object.keys(VIDEO_LABELS) as ExportSettings['encoder'][]
+
+type InspectorSection = 'background' | 'score' | 'audio' | 'export'
+
+// Keep the expensive first-frame check off the playback and editing paths.
+function EncoderHint({ options, playing }: { options: VideoOptions; playing: boolean }) {
+  const ref = useRef<HTMLDivElement>(null)
+  const [visible, setVisible] = useState(false)
+  const [status, setStatus] = useState<'waiting' | 'checking' | 'ready' | 'unsupported' | 'failed'>('waiting')
+  useEffect(() => {
+    let inView = false
+    const syncVisibility = () => setVisible(inView && !document.hidden)
+    const observer = new IntersectionObserver(([entry]) => {
+      inView = entry.isIntersecting
+      syncVisibility()
+    })
+    observer.observe(ref.current!)
+    document.addEventListener('visibilitychange', syncVisibility)
+    return () => {
+      observer.disconnect()
+      document.removeEventListener('visibilitychange', syncVisibility)
+    }
+  }, [])
+  const { encoder, width, height, fps, preset } = options
+  useEffect(() => {
+    if (!visible || playing) {
+      setStatus(old => old === 'checking' ? 'waiting' : old)
+      return
+    }
+    let cancelled = false
+    let timer = window.setTimeout(async () => {
+      const config = { encoder, width, height, fps, preset }
+      if (document.hidden) return
+      const possible = await videoCapability(config).catch(() => true)
+      if (cancelled) return
+      if (!possible) return setStatus('unsupported')
+      timer = window.setTimeout(async () => {
+        if (document.hidden) return
+        setStatus('checking')
+        const ok = await encoderSupport(config)
+        if (!cancelled) setStatus(ok ? 'ready' : 'failed')
+      }, 1000)
+    }, 200)
+    return () => {
+      cancelled = true
+      window.clearTimeout(timer)
+    }
+  }, [visible, playing, encoder, width, height, fps, preset])
+  const messages = {
+    waiting: playing ? '暂停播放后自动检测' : '等待自动检测，可直接点击导出',
+    checking: '正在验证编码…',
+    ready: '当前视频设置已验证',
+    unsupported: '当前设置不支持，请更换编码或降低分辨率',
+    failed: '试编失败，可更换编码或点击导出重试',
+  }
+  return <Text ref={ref} size="xs" role="status"
+    c={status === 'ready' ? 'teal' : status === 'failed' || status === 'unsupported' ? 'red' : 'dimmed'}>
+    {messages[status]}
+  </Text>
+}
 
 export function WaterfallStage({
   song, sourceUrl, sourceKind, audioSource, onAudioSourceChange, pianoQuality, onPianoQualityChange, sourceFile, sourceName, title, clipStart = 0, clipEnd = null, musicxml, sync,
@@ -118,17 +179,33 @@ export function WaterfallStage({
   const startLoopRef = useRef<() => void>(() => undefined)
   const stopLoopRef = useRef<() => void>(() => undefined)
   const totalDuration = useMemo(() => Math.max(effectiveSongDuration(song), sync?.duration ?? 0), [song, sync?.duration])
+  const bars = useMemo(() => (sync ? resolveScoreBars(sync, musicxml) : []), [sync, musicxml])
   const songDurationRef = useRef(totalDuration)
   songDurationRef.current = totalDuration
+  const hiddenUiRef = useRef(hiddenUi)
+  hiddenUiRef.current = hiddenUi
+  const hudMetaRef = useRef({ title, sync, bars, hasScore: !!musicxml && !!sync })
+  hudMetaRef.current = { title, sync, bars, hasScore: !!musicxml && !!sync }
   const [exporting, setExporting] = useState(false)
   const [exportProgress, setExportProgress] = useState(0)
   const [exportMessage, setExportMessage] = useState('')
-  const [exportSettings, setExportSettings] = useState<ExportSettings>(() => ({ ...DEFAULT_EXPORT_SETTINGS, startSeconds: 0, endSeconds: Math.min(totalDuration, 30) }))
+  const [exportSettings, setExportSettings] = useState<ExportSettings>(() => ({ ...DEFAULT_EXPORT_SETTINGS, startSeconds: 0, endSeconds: totalDuration }))
   const [bgImageUrl, setBgImageUrl] = useState('')
   const [bgVideoUrl, setBgVideoUrl] = useState('')
   const [midiEnabled, setMidiEnabled] = useState(false)
   const [midiName, setMidiName] = useState('')
-  const [exportAbort, setExportAbort] = useState<AbortController | null>(null)
+  const { width, height, fps, preset } = exportSettings
+  const exportUnavailable = typeof window === 'undefined' ? undefined
+    : !window.isSecureContext ? '请通过 localhost 或 HTTPS 打开网页后导出。'
+    : typeof VideoEncoder === 'undefined' ? '此浏览器没有可用的 WebCodecs 编码器。' : undefined
+  const exportController = useRef<AbortController | null>(null)
+  useEffect(() => () => exportController.current?.abort(), [song, sourceUrl])
+  const lastFrame = Math.max(1, Math.ceil(totalDuration * fps - 1e-9))
+  const rangeTime = (frame: number) => frame >= lastFrame ? totalDuration : frame / fps
+  const trimRange: [number, number] = [
+    Math.max(0, Math.min(lastFrame - 1, Math.round(exportSettings.startSeconds * fps))),
+    Math.min(lastFrame, Math.ceil(exportSettings.endSeconds * fps - 1e-9)),
+  ]
   const canUseOriginal = canUseOriginalAudio(sourceKind, sourceUrl)
   const effectiveAudioSource = normalizeAudioSource(audioSource, sourceKind, sourceUrl)
   const setPlayingState = (value: boolean) => { playingRef.current = value; setPlaying(value) }
@@ -163,11 +240,13 @@ export function WaterfallStage({
     syncTimeDom(0)
     dirtyCanvasRef.current = true
     renderOnceRef.current()
-    setExportSettings((e) => ({ ...e, startSeconds: 0, endSeconds: Math.min(totalDuration, 30) }))
+    setExportSettings((e) => ({ ...e, startSeconds: 0, endSeconds: totalDuration }))
   }, [song, sourceUrl, sourceKind, clipStart, clipEnd])
 
   useEffect(() => {
     engineRef.current?.setDuration(totalDuration)
+    setExportSettings(e => e.endSeconds > totalDuration || !e.endSeconds
+      ? { ...e, startSeconds: 0, endSeconds: totalDuration } : e)
     syncTimeDom(engineRef.current?.getTime() ?? 0)
   }, [totalDuration])
 
@@ -217,7 +296,7 @@ export function WaterfallStage({
   useEffect(() => {
     dirtyCanvasRef.current = true
     renderOnceRef.current()
-  }, [settings, song, bgImageUrl, bgVideoUrl, sourceKind, sourceUrl])
+  }, [settings, song, bgImageUrl, bgVideoUrl, sourceKind, sourceUrl, hiddenUi])
 
   useEffect(() => () => {
     if (bgImageUrlRef.current) URL.revokeObjectURL(bgImageUrlRef.current)
@@ -314,7 +393,25 @@ export function WaterfallStage({
           backgroundImage: bgImageRef.current?.src ? bgImageRef.current : null,
           backgroundVideo: bgVideoRef.current?.src ? bgVideoRef.current : (sourceKind === 'video' ? mediaRef.current as HTMLVideoElement : null),
         }
-        rendererRef.current.drawWaterfall(ctx, w, h, song, t, s, assets, { live: true })
+        const hm = hudMetaRef.current
+        let currentBar: number | undefined
+        let totalBars: number | undefined
+        if (hm.sync && hm.bars.length > 0) {
+          const beat = performanceTimeToScoreBeat(hm.sync, t, s.scoreMeasureOffset, hm.bars)
+          const idx = measureIndexAtBeat(hm.bars, beat)
+          currentBar = hm.bars[idx]?.number ?? (idx + 1)
+          totalBars = hm.bars.length
+        }
+        rendererRef.current.drawWaterfall(ctx, w, h, song, t, s, assets, {
+          live: true,
+          hud: {
+            showTopHud: hiddenUiRef.current && !(s.score.enabled && hm.hasScore),
+            title: hm.title,
+            currentBar,
+            totalBars,
+            progress: songDurationRef.current > 0 ? Math.max(0, Math.min(1, t / songDurationRef.current)) : 0,
+          },
+        })
         dirtyCanvasRef.current = false
       }
       if (forceCanvas || playingNow || now - lastScoreSyncRef.current >= 16) {
@@ -323,14 +420,16 @@ export function WaterfallStage({
       }
       webMidiRef.current.tick(song, t, playingNow)
       const bgVideo = bgVideoRef.current
-      if (bgVideo && bgVideo.src) {
+      if (bgVideo && s.background.type !== 'video' && !bgVideo.paused) bgVideo.pause()
+      if (bgVideo?.src && bgVideo.readyState >= 1 && s.background.type === 'video') {
         if (forceCanvas || now - lastBgVideoSyncRef.current >= 50) {
           lastBgVideoSyncRef.current = now
           const target = Math.max(0, t + s.background.video.offsetSeconds)
-          if (s.background.video.loop && bgVideo.duration > 0) bgVideo.currentTime = target % bgVideo.duration
-          else if (Math.abs(bgVideo.currentTime - target) > 0.12) bgVideo.currentTime = Math.min(target, bgVideo.duration || target)
+          const pos = s.background.video.loop && bgVideo.duration > 0
+            ? target % bgVideo.duration : Math.min(target, Math.max(0, bgVideo.duration - 0.001))
+          if (!bgVideo.seeking && Math.abs(bgVideo.currentTime - pos) > (playingNow ? 0.12 : 0.001)) bgVideo.currentTime = pos
         }
-        if (playingNow) {
+        if (playingNow && (s.background.video.loop || t + s.background.video.offsetSeconds < bgVideo.duration)) {
           if (bgVideo.paused) void bgVideo.play().catch(() => undefined)
         } else if (!bgVideo.paused) {
           bgVideo.pause()
@@ -449,27 +548,14 @@ export function WaterfallStage({
 
   const resetSection = (section: InspectorSection) => {
     if (section === 'export') {
-      setExportSettings({ ...DEFAULT_EXPORT_SETTINGS, startSeconds: 0, endSeconds: Math.min(totalDuration, 30) })
+      setExportSettings({ ...DEFAULT_EXPORT_SETTINGS, startSeconds: 0, endSeconds: totalDuration })
       return
     }
     const next = cloneSettings(settings)
-    if (section === 'notes') {
-      next.lookAheadSeconds = DEFAULT_VISUAL_SETTINGS.lookAheadSeconds
-      next.colorMode = DEFAULT_VISUAL_SETTINGS.colorMode
-      next.channelColors = cloneSettings(DEFAULT_VISUAL_SETTINGS.channelColors)
-      next.trackColors = cloneSettings(DEFAULT_VISUAL_SETTINGS.trackColors)
-      next.note = cloneSettings(DEFAULT_VISUAL_SETTINGS.note)
-    } else if (section === 'keyboard') {
-      next.firstPitch = DEFAULT_VISUAL_SETTINGS.firstPitch
-      next.lastPitch = DEFAULT_VISUAL_SETTINGS.lastPitch
-      next.keyboard = cloneSettings(DEFAULT_VISUAL_SETTINGS.keyboard)
-      next.keyboardLights = cloneSettings(DEFAULT_VISUAL_SETTINGS.keyboardLights)
-    } else if (section === 'contact') {
-      next.contactLine = cloneSettings(DEFAULT_VISUAL_SETTINGS.contactLine)
-    } else if (section === 'glow') {
-      next.glow = cloneSettings(DEFAULT_VISUAL_SETTINGS.glow)
-      next.particles = cloneSettings(DEFAULT_VISUAL_SETTINGS.particles)
-    } else if (section === 'background') {
+    if (section === 'background') {
+      next.introEnabled = DEFAULT_VISUAL_SETTINGS.introEnabled
+      next.introSubtitle = ''
+      next.introCredits = ''
       next.background = cloneSettings(DEFAULT_VISUAL_SETTINGS.background)
       if (bgImageUrlRef.current) URL.revokeObjectURL(bgImageUrlRef.current)
       if (bgVideoUrlRef.current) URL.revokeObjectURL(bgVideoUrlRef.current)
@@ -495,46 +581,58 @@ export function WaterfallStage({
   )
 
   const runExport = async () => {
-    if (exporting) return
-    const total = exportFrameCount(exportSettings)
-    if (!total) { notifications.show({ color: 'red', title: '导出区间无效', message: '结束时间需要大于开始时间。' }); return }
-    setExporting(true); setExportProgress(0); setExportMessage('检查 WebCodecs 编码器')
-    const controller = new AbortController(); setExportAbort(controller)
+    if (exportController.current || exportUnavailable || !exportFrameCount(exportSettings)) return
+    if (engineRef.current?.isPlaying()) togglePlay()
+    const controller = new AbortController()
+    exportController.current = controller
+    setExporting(true)
+    setExportProgress(0)
+    setExportMessage('准备导出')
     try {
-      const supported = await encoderSupport(exportSettings.encoder, exportSettings.width, exportSettings.height, exportSettings.fps)
-      if (!supported) throw new Error(`当前设备/浏览器不支持 ${exportSettings.encoder.toUpperCase()} ${exportSettings.width}×${exportSettings.height}@${exportSettings.fps} 编码。`)
-      let audioBuffer: AudioBuffer | null = null
-      if (sourceFile && !(sourceFile instanceof File && sourceFile.type.startsWith('video/'))) {
-        const decoded = await decodeAudioBufferForExport(sourceFile instanceof File ? sourceFile : new File([sourceFile], sourceName))
-        if (decoded) {
-          const origin = Number.isFinite(clipStart) ? Math.max(0, clipStart) : 0
-          const clipLimit = clipEnd !== null && Number.isFinite(clipEnd) ? clipEnd : origin + totalDuration
-          const from = Math.min(clipLimit, Math.max(origin, origin + exportSettings.startSeconds))
-          const to = Math.min(clipLimit, Math.max(from, origin + exportSettings.endSeconds))
-          audioBuffer = sliceAudioBuffer(decoded, from, to)
-        }
+      const original = effectiveAudioSource === 'original'
+      let file = sourceFile
+      if (original && !file && sourceUrl) {
+        const response = await fetch(sourceUrl, { signal: controller.signal })
+        if (!response.ok) throw new Error('原音频读取失败。')
+        file = await response.blob()
       }
+      if (original && !file?.size) throw new Error('找不到原音频，请重新载入源文件。')
+      const useSourceVideo = !bgVideoUrl && sourceKind === 'video'
       const assets: StageAssets = {
-        backgroundImage: bgImageRef.current?.src ? bgImageRef.current : null,
-        backgroundVideo: bgVideoRef.current?.src ? bgVideoRef.current : null,
+        backgroundImage: bgImageRef.current,
+        backgroundVideo: useSourceVideo ? mediaRef.current as HTMLVideoElement : bgVideoRef.current,
       }
-      const scoreExportSource = settings.score.enabled && sync ? scoreRef.current?.getExportSource() : null
-      const scoreOverlay = scoreExportSource && sync ? { sync, ...scoreExportSource } : null
+      const score = settings.score.enabled && musicxml && sync ? scoreRef.current?.getExportSource() : null
+      if (settings.score.enabled && musicxml && sync && !score) throw new Error('曲谱仍在排版，请稍后再导出。')
       const blob = await exportWaterfallVideo({
-        song, settings, assets, scoreOverlay, exportSettings, audioBuffer, signal: controller.signal,
+        song, settings, assets, exportSettings, title, totalDuration, sync, bars,
+        scoreOverlay: score && sync ? { ...score, sync } : null,
+        sourceVideoStart: useSourceVideo ? clipStart - settings.audio.offsetSeconds : undefined,
+        audio: original && file
+          ? { kind: 'original', file, clipStart, clipEnd, offset: settings.audio.offsetSeconds }
+          : { kind: 'synth', quality: pianoQuality },
+        signal: controller.signal,
         onProgress: (p) => { setExportProgress(p.frame / p.totalFrames); setExportMessage(p.message) },
       })
+      controller.signal.throwIfAborted()
       const url = URL.createObjectURL(blob)
       const a = document.createElement('a')
-      a.href = url; a.download = `${title || 'piano-bell'}.${exportSettings.encoder === 'vp9' || exportSettings.encoder === 'av1' ? 'webm' : 'mp4'}`
-      document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 2000)
-      notifications.show({ color: 'teal', title: '视频已导出', message: `${exportSettings.width}×${exportSettings.height} · ${exportSettings.fps} FPS` })
+      a.href = url
+      a.download = `${title || 'piano-bell'}.mkv`
+      document.body.appendChild(a)
+      a.click()
+      a.remove()
+      setTimeout(() => URL.revokeObjectURL(url), 30000)
+      notifications.show({ color: 'teal', title: '视频已导出', message: `MKV · ${width}×${height} · ${fps} FPS` })
     } catch (error) {
-      notifications.show({ color: 'red', title: '视频导出失败', message: error instanceof Error ? error.message : String(error) })
-    } finally { setExporting(false); setExportAbort(null); setExportProgress(0) }
+      if (!controller.signal.aborted) notifications.show({ color: 'red', title: '视频导出失败', message: error instanceof Error ? error.message : String(error) })
+    } finally {
+      exportController.current = null
+      setExporting(false)
+      setExportProgress(0)
+    }
   }
 
-  const channelColorEntries = useMemo(() => Array.from({ length: 16 }, (_, i) => [i, settings.channelColors[i] ?? TRIFLE_CHANNEL_COLORS[i]] as const), [settings.channelColors])
   const hasScoreSync = !!musicxml && !!sync
   const tempoBpm = Math.round(song.tempos?.[0]?.bpm ?? 120)
   const focusTransportControls = () => transportDockRef.current?.querySelector<HTMLButtonElement>('.waterfall-transport button')?.focus()
@@ -546,7 +644,8 @@ export function WaterfallStage({
           <canvas ref={canvasRef} className="waterfall-canvas" aria-label="钢琴瀑布流" />
           {sourceKind === 'video' && sourceUrl && <video ref={mediaRef as any} src={sourceUrl} preload="auto" playsInline className="media-proxy" />}
           {sourceKind === 'audio' && sourceUrl && <audio ref={mediaRef as any} src={sourceUrl} preload="auto" className="media-proxy" />}
-          {(bgImageUrl || bgVideoUrl) && <div className="bg-assets-proxy" aria-hidden>{bgImageUrl && <img ref={bgImageRef} src={bgImageUrl} alt="" />}{bgVideoUrl && <video ref={bgVideoRef} src={bgVideoUrl} muted loop playsInline onLoadedData={() => { dirtyCanvasRef.current = true }} />}</div>}
+          {(bgImageUrl || bgVideoUrl) && <div className="bg-assets-proxy" aria-hidden>{bgImageUrl && <img ref={bgImageRef} src={bgImageUrl} alt="" />}{bgVideoUrl && <video ref={bgVideoRef} src={bgVideoUrl} muted loop={settings.background.video.loop} playsInline
+                onLoadedData={() => renderOnceRef.current()} onSeeked={() => { if (!playingRef.current) renderOnceRef.current() }} />}</div>}
           {settings.score.enabled && musicxml && (
             <div
               className={`waterfall-score ${settings.score.removeBackground ? 'transparent' : ''}`}
@@ -582,6 +681,9 @@ export function WaterfallStage({
             <div className={`stage-top-actions ${isFullscreen ? 'is-fullscreen' : ''}`}>
               <Badge variant="light" color="teal" size="sm">{playing ? '播放中' : '已就绪'} · {sourceKind === 'midi' ? '内置钢琴' : sourceName}</Badge>
               <Group gap={4}>
+                <Button size="compact-xs" radius="md" color={settings.practiceMode ? 'teal.7' : 'gray.7'} variant="filled"
+                  aria-label="跟弹模式"
+                  aria-pressed={!!settings.practiceMode} onClick={() => update(d => { d.practiceMode = !d.practiceMode })}>跟弹模式 · {settings.practiceMode ? '开' : '关'}</Button>
                 {!inspectorOpen && <Tooltip label="画面设置"><ActionIcon variant="subtle" color="gray" aria-label="打开画面设置" onClick={() => setInspectorOpen(true)}><IconAdjustmentsHorizontal size={17} /></ActionIcon></Tooltip>}
                 <Tooltip label="隐藏界面 (H)"><ActionIcon variant="subtle" color="gray" aria-label="隐藏界面" onClick={() => { setInspectorOpen(false); setHiddenUi(true) }}><IconEyeOff size={17} /></ActionIcon></Tooltip>
                 <Tooltip label={isFullscreen ? '退出全屏 (F)' : '全屏 (F)'}><ActionIcon variant="subtle" color="gray" aria-label={isFullscreen ? '退出全屏' : '全屏'} onClick={() => void toggleFullscreen()}>{isFullscreen ? <IconMinimize size={17} /> : <IconMaximize size={17} />}</ActionIcon></Tooltip>
@@ -635,106 +737,27 @@ export function WaterfallStage({
                   <div><h2>画面设置</h2></div>
                   <ActionIcon variant="subtle" color="dark" aria-label="关闭画面设置" onClick={() => setInspectorOpen(false)}><IconX size={18} /></ActionIcon>
                 </div>
-                <SegmentedControl size="xs" value={settings.colorMode} onChange={(v) => update((d) => { d.colorMode = v as any })} data={[{ label: '按通道', value: 'channel' }, { label: '按轨道', value: 'track' }]} />
+                <SliderSetting label="同屏音符时长" value={settings.lookAheadSeconds} min={1} max={12} step={0.1} unit="s" onChange={(v) => update((d) => { d.lookAheadSeconds = v })} />
               </div>
-              <Accordion multiple defaultValue={['notes', 'keyboard', 'export']} variant="separated" chevronPosition="left" className="inspector-accordion">
-            <Accordion.Item value="notes">
-              <Accordion.Control>音符与配色</Accordion.Control>
-              <Accordion.Panel>
-                {resetButton('notes', '音符与配色')}
-                <Stack gap="sm">
-                  <SliderSetting label="同屏音符时长" value={settings.lookAheadSeconds} min={1} max={12} step={0.1} unit="s" onChange={(v) => update((d) => { d.lookAheadSeconds = v })} />
-                  <SegmentedControl fullWidth size="xs" value={settings.note.shape} onChange={(v) => update((d) => { d.note.shape = v as any })} data={[{ label: '矩形', value: 'rectangle' }, { label: '圆角', value: 'rounded' }]} />
-                  <SliderSetting label="圆角" value={settings.note.cornerRadius} min={0} max={32} step={1} onChange={(v) => update((d) => { d.note.cornerRadius = v })} />
-                  <SliderSetting label="透明度" value={settings.note.opacity} min={0} max={1} step={0.01} onChange={(v) => update((d) => { d.note.opacity = v })} />
-                  <SliderSetting label="亮度" value={settings.note.brightness} min={0} max={4} step={0.05} onChange={(v) => update((d) => { d.note.brightness = v })} />
-                  <SwitchSetting label="启用音符发光" checked={settings.note.emissionEnabled} onChange={(v) => update((d) => { d.note.emissionEnabled = v })} />
-                  <SliderSetting label="音符发光强度" value={settings.note.emission} min={0} max={8} step={0.1} onChange={(v) => update((d) => { d.note.emission = v })} />
-                  <div className="channel-color-grid">{channelColorEntries.map(([i, color]) => <label key={i} title={`通道 ${i + 1}`}><span>{i + 1}</span><input type="color" value={toHexInput(color)} onChange={(e) => update((d) => { d.channelColors[i] = fromHexInput(e.currentTarget.value) })} /></label>)}</div>
-                </Stack>
-              </Accordion.Panel>
-            </Accordion.Item>
-            <Accordion.Item value="keyboard">
-              <Accordion.Control>键盘与灯光</Accordion.Control>
-              <Accordion.Panel>
-                {resetButton('keyboard', '键盘与灯光')}
-                <Stack gap="sm">
-                  <Group grow gap="xs"><NumberInput size="xs" label="最低音" min={0} max={Math.max(0, settings.lastPitch - 1)} value={settings.firstPitch} onChange={(v) => update((d) => { const n = Number(v); if (Number.isFinite(n)) d.firstPitch = Math.max(0, Math.min(d.lastPitch - 1, Math.round(n))) })} /><NumberInput size="xs" label="最高音" min={Math.min(127, settings.firstPitch + 1)} max={127} value={settings.lastPitch} onChange={(v) => update((d) => { const n = Number(v); if (Number.isFinite(n)) d.lastPitch = Math.min(127, Math.max(d.firstPitch + 1, Math.round(n))) })} /></Group>
-                  <SliderSetting label="键盘纵向位置" value={settings.keyboard.y} min={0.4} max={0.98} step={0.005} onChange={(v) => update((d) => { d.keyboard.y = v })} />
-                  <SliderSetting label="键盘高度" value={settings.keyboard.height} min={0.06} max={0.35} step={0.005} onChange={(v) => update((d) => { d.keyboard.height = v })} />
-                  <Group grow><ColorInput size="xs" label="白键" value={toHexInput(settings.keyboard.whiteColor)} onChange={(v) => update((d) => { d.keyboard.whiteColor = fromHexInput(v) })} /><ColorInput size="xs" label="黑键" value={toHexInput(settings.keyboard.blackColor)} onChange={(v) => update((d) => { d.keyboard.blackColor = fromHexInput(v) })} /></Group>
-                  <SwitchSetting label="启用琴键灯光" checked={settings.keyboardLights.keyboardEnabled} onChange={(v) => update((d) => { d.keyboardLights.keyboardEnabled = v })} />
-                  <SwitchSetting label="起音闪烁" checked={settings.keyboardLights.hitEnabled} onChange={(v) => update((d) => { d.keyboardLights.hitEnabled = v })} />
-                  <SliderSetting label="起音衰减" value={settings.keyboardLights.hitDecay} min={0.05} max={2} step={0.01} unit="s" onChange={(v) => update((d) => { d.keyboardLights.hitDecay = v })} />
-                  <SliderSetting label="松键衰减" value={settings.keyboardLights.releaseDecay} min={0.05} max={2} step={0.01} unit="s" onChange={(v) => update((d) => { d.keyboardLights.releaseDecay = v })} />
-                  <SwitchSetting label="近键增亮" checked={settings.keyboardLights.nearEnabled} onChange={(v) => update((d) => { d.keyboardLights.nearEnabled = v })} />
-                  <SliderSetting label="近键强度" value={settings.keyboardLights.nearStrength} min={0} max={4} step={0.05} onChange={(v) => update((d) => { d.keyboardLights.nearStrength = v })} />
-                  <SliderSetting label="近键距离" value={settings.keyboardLights.nearDistance} min={10} max={400} step={5} onChange={(v) => update((d) => { d.keyboardLights.nearDistance = v })} />
-                  <SwitchSetting label="激活音符增亮" checked={settings.keyboardLights.activeNoteEnabled} onChange={(v) => update((d) => { d.keyboardLights.activeNoteEnabled = v })} />
-                  <SliderSetting label="激活增亮强度" value={settings.keyboardLights.activeNoteStrength} min={0} max={4} step={0.05} onChange={(v) => update((d) => { d.keyboardLights.activeNoteStrength = v })} />
-                  <SliderSetting label="范围光强度" value={settings.keyboardLights.keyLightStrength} min={0} max={3} step={0.05} onChange={(v) => update((d) => { d.keyboardLights.keyLightStrength = v })} />
-                  <SliderSetting label="范围光半径" value={settings.keyboardLights.keyLightRadius} min={0.5} max={8} step={0.1} onChange={(v) => update((d) => { d.keyboardLights.keyLightRadius = v })} />
-                  <SliderSetting label="键盘自发光" value={settings.keyboardLights.keyboardEmission} min={0} max={8} step={0.1} onChange={(v) => update((d) => { d.keyboardLights.keyboardEmission = v })} />
-                  <SliderSetting label="起音发光" value={settings.keyboardLights.hitEmission} min={0} max={8} step={0.1} onChange={(v) => update((d) => { d.keyboardLights.hitEmission = v })} />
-                </Stack>
-              </Accordion.Panel>
-            </Accordion.Item>
-            <Accordion.Item value="contact">
-              <Accordion.Control>接触线与光带</Accordion.Control>
-              <Accordion.Panel>
-                {resetButton('contact', '接触线与光带')}
-                <Stack gap="sm">
-                  <SwitchSetting label="显示接触线" checked={settings.contactLine.lineEnabled} onChange={(v) => update((d) => { d.contactLine.lineEnabled = v })} />
-                  <SwitchSetting label="显示光带" checked={settings.contactLine.haloEnabled} onChange={(v) => update((d) => { d.contactLine.haloEnabled = v })} />
-                  <SwitchSetting label="跟随音符着色" checked={settings.contactLine.tintWithNotes} onChange={(v) => update((d) => { d.contactLine.tintWithNotes = v })} />
-                  <SwitchSetting label="光带随接触线变色" checked={settings.contactLine.haloFollowsLine} onChange={(v) => update((d) => { d.contactLine.haloFollowsLine = v })} />
-                  <Group grow><ColorInput size="xs" label="接触线颜色" value={toHexInput(settings.contactLine.lineColor)} onChange={(v) => update((d) => { d.contactLine.lineColor = fromHexInput(v) })} /><ColorInput size="xs" label="光带颜色" value={toHexInput(settings.contactLine.haloColor)} onChange={(v) => update((d) => { d.contactLine.haloColor = fromHexInput(v) })} /></Group>
-                  <SliderSetting label="光带亮度" value={settings.contactLine.haloEmission} min={0} max={3} step={0.05} onChange={(v) => update((d) => { d.contactLine.haloEmission = v })} />
-                  <SliderSetting label="线亮度" value={settings.contactLine.lineEmission} min={0} max={3} step={0.05} onChange={(v) => update((d) => { d.contactLine.lineEmission = v })} />
-                  <SliderSetting label="触键增亮" value={settings.contactLine.lineContactBoost} min={0} max={4.8} step={0.05} onChange={(v) => update((d) => { d.contactLine.lineContactBoost = v })} />
-                  <SliderSetting label="光带宽度" value={settings.contactLine.lineWidth} min={4} max={40} step={1} onChange={(v) => update((d) => { d.contactLine.lineWidth = v })} />
-                  <SliderSetting label="波浪幅度" value={settings.contactLine.lineWave} min={0} max={6} step={0.1} onChange={(v) => update((d) => { d.contactLine.lineWave = v })} />
-                  <SliderSetting label="线核心宽度" value={settings.contactLine.lineCoreWidth} min={0.5} max={10} step={0.1} onChange={(v) => update((d) => { d.contactLine.lineCoreWidth = v })} />
-                </Stack>
-              </Accordion.Panel>
-            </Accordion.Item>
-            <Accordion.Item value="glow">
-              <Accordion.Control>HDR 发光与粒子</Accordion.Control>
-              <Accordion.Panel>
-                {resetButton('glow', 'HDR 发光与粒子')}
-                <Stack gap="sm">
-                  <SwitchSetting label="启用 HDR Glow" checked={settings.glow.enabled} onChange={(v) => update((d) => { d.glow.enabled = v })} />
-                  <SliderSetting label="Glow 强度" value={settings.glow.intensity} min={0} max={3} step={0.05} onChange={(v) => update((d) => { d.glow.intensity = v })} />
-                  <SwitchSetting label="启用粒子 / 流线" checked={settings.particles.enabled} onChange={(v) => update((d) => { d.particles.enabled = v })} />
-                  <SliderSetting label="每秒粒子数" value={settings.particles.amount} min={8} max={128} step={1} onChange={(v) => update((d) => { d.particles.amount = v })} />
-                  <SliderSetting label="粒子寿命" value={settings.particles.lifetime} min={0.2} max={4} step={0.05} unit="s" onChange={(v) => update((d) => { d.particles.lifetime = v })} />
-                  <SliderSetting label="粒子速度" value={settings.particles.speed} min={30} max={400} step={5} onChange={(v) => update((d) => { d.particles.speed = v })} />
-                  <SliderSetting label="粒子尺寸" value={settings.particles.size} min={1} max={12} step={0.1} onChange={(v) => update((d) => { d.particles.size = v })} />
-                  <SliderSetting label="粒子发光" value={settings.particles.emission} min={0} max={4} step={0.05} onChange={(v) => update((d) => { d.particles.emission = v })} />
-                  <SliderSetting label="湍流强度" value={settings.particles.turbulence} min={0} max={2} step={0.05} onChange={(v) => update((d) => { d.particles.turbulence = v })} />
-                  <SwitchSetting label="粒子光束" checked={settings.particles.beam} onChange={(v) => update((d) => { d.particles.beam = v })} />
-                  <SwitchSetting label="流线曲线" checked={settings.particles.curves} onChange={(v) => update((d) => { d.particles.curves = v })} />
-                  <SliderSetting label="粒子柔光" value={settings.particles.glow} min={0} max={3} step={0.05} onChange={(v) => update((d) => { d.particles.glow = v })} />
-                  <SliderSetting label="柔光范围" value={settings.particles.glowRadius} min={1} max={5} step={0.1} onChange={(v) => update((d) => { d.particles.glowRadius = v })} />
-                  <SliderSetting label="整体弯曲" value={settings.particles.flowStrength} min={0} max={3} step={0.05} onChange={(v) => update((d) => { d.particles.flowStrength = v })} />
-                  <SliderSetting label="聚团程度" value={settings.particles.densityVariation} min={0} max={1} step={0.02} onChange={(v) => update((d) => { d.particles.densityVariation = v })} />
-                  <SliderSetting label="流线长度" value={settings.particles.curveLength} min={0.2} max={1.2} step={0.02} onChange={(v) => update((d) => { d.particles.curveLength = v })} />
-                  <SliderSetting label="流线亮度" value={settings.particles.curveStrength} min={0} max={2} step={0.05} onChange={(v) => update((d) => { d.particles.curveStrength = v })} />
-                  <SliderSetting label="流线粗细" value={settings.particles.curveWidth} min={1} max={14} step={0.5} onChange={(v) => update((d) => { d.particles.curveWidth = v })} />
-                  <SliderSetting label="左右扩散" value={settings.particles.lateralSpread} min={0} max={3} step={0.05} onChange={(v) => update((d) => { d.particles.lateralSpread = v })} />
-                  <SliderSetting label="流线扰动" value={settings.particles.curveDeformation} min={0} max={1.5} step={0.05} onChange={(v) => update((d) => { d.particles.curveDeformation = v })} />
-                  <SliderSetting label="流线出现概率" value={settings.particles.curveChance} min={0} max={1} step={0.02} onChange={(v) => update((d) => { d.particles.curveChance = v })} />
-                  <SliderSetting label="流线发光" value={settings.particles.curveEmission} min={0} max={4} step={0.05} onChange={(v) => update((d) => { d.particles.curveEmission = v })} />
-                  <SliderSetting label="流线柔光" value={settings.particles.curveGlow} min={0} max={3} step={0.05} onChange={(v) => update((d) => { d.particles.curveGlow = v })} />
-                </Stack>
-              </Accordion.Panel>
-            </Accordion.Item>
+              <Accordion multiple defaultValue={['background', 'export']} variant="separated" chevronPosition="left" className="inspector-accordion">
             <Accordion.Item value="background">
               <Accordion.Control>背景：纯色 / 渐变 / 图片 / 视频</Accordion.Control>
               <Accordion.Panel>
                 {resetButton('background', '背景与素材')}
                 <Stack gap="sm">
                   <SegmentedControl fullWidth size="xs" value={settings.background.type} onChange={(v) => update((d) => { d.background.type = v as any })} data={[{ label: '纯色', value: 'solid' }, { label: '渐变', value: 'gradient' }, { label: '图片', value: 'image' }, { label: '视频', value: 'video' }]} />
+                  <SwitchSetting label="无曲谱片头（隐藏界面与导出）" checked={settings.introEnabled !== false} onChange={(v) => update((d) => { d.introEnabled = v })} />
+                  {settings.introEnabled !== false && <>
+                    <TextInput size="xs" label="副标题" maxLength={64} value={settings.introSubtitle ?? ''} onChange={(e) => {
+                      const value = e.currentTarget.value
+                      update((d) => { d.introSubtitle = value })
+                    }} />
+                    <TextInput size="xs" label="片头署名" maxLength={100} value={settings.introCredits ?? ''} onChange={(e) => {
+                      const value = e.currentTarget.value
+                      update((d) => { d.introCredits = value })
+                    }} />
+                  </>}
+                  <SwitchSetting label={settings.practiceMode ? '微雨氛围（跟弹时暂停）' : '微雨氛围'} checked={settings.background.rainEnabled !== false} onChange={(v) => update((d) => { d.background.rainEnabled = v })} />
                   {settings.background.type === 'gradient' && <SegmentedControl fullWidth size="xs" value={settings.background.gradient} onChange={(v) => update((d) => { d.background.gradient = v as any })} data={[{ label: '纵向', value: 'vertical' }, { label: '横向', value: 'horizontal' }]} />}
                   <Group grow><ColorInput size="xs" label="主色" value={toHexInput(settings.background.color)} onChange={(v) => update((d) => { d.background.color = fromHexInput(v) })} />{settings.background.type === 'gradient' && <ColorInput size="xs" label="终点色" value={toHexInput(settings.background.endColor)} onChange={(v) => update((d) => { d.background.endColor = fromHexInput(v) })} />}</Group>
                   <SliderSetting label="背景不透明度" value={settings.background.opacity} min={0} max={1} step={0.01} onChange={(v) => update((d) => { d.background.opacity = v })} />
@@ -810,23 +833,68 @@ export function WaterfallStage({
               </Accordion.Panel>
             </Accordion.Item>
             <Accordion.Item value="export">
-              <Accordion.Control>视频导出（逐帧 WebCodecs）</Accordion.Control>
+              <Accordion.Control>视频导出 · MKV</Accordion.Control>
               <Accordion.Panel>
-                {resetButton('export', '视频导出')}
+                {!exporting && resetButton('export', '视频导出')}
                 <Stack gap="sm">
                   <Group grow>
-                    <Select size="xs" label="分辨率" value={`${exportSettings.width}x${exportSettings.height}`} onChange={(v) => { if (!v) return; const [w, h] = v.split('x').map(Number); setExportSettings((e) => ({ ...e, width: w, height: h })) }} data={[{ label: '1080p', value: '1920x1080' }, { label: '1440p', value: '2560x1440' }, { label: '4K', value: '3840x2160' }]} />
-                    <Select size="xs" label="帧率" value={String(exportSettings.fps)} onChange={(v) => setExportSettings((e) => ({ ...e, fps: Number(v) || 30 }))} data={[{ label: '24 FPS', value: '24' }, { label: '30 FPS', value: '30' }, { label: '60 FPS', value: '60' }]} />
+                    <Select size="xs" allowDeselect={false} disabled={exporting} label="分辨率" value={`${exportSettings.width}x${exportSettings.height}`} onChange={(v) => { if (!v) return; const [w, h] = v.split('x').map(Number); setExportSettings((e) => ({ ...e, width: w, height: h })) }} data={[{ label: '1080p', value: '1920x1080' }, { label: '1440p', value: '2560x1440' }, { label: '4K', value: '3840x2160' }]} />
+                    <Select size="xs" label="帧率" allowDeselect={false} disabled={exporting} value={String(fps)} onChange={(v) => {
+                      const rate = Number(v) || 30
+                      setExportSettings(e => ({ ...e, fps: rate, startSeconds: Math.floor(e.startSeconds * rate + 1e-9) / rate,
+                        endSeconds: Math.min(totalDuration, Math.ceil(e.endSeconds * rate - 1e-9) / rate) }))
+                    }} data={[{ label: '24 FPS', value: '24' }, { label: '30 FPS', value: '30' }, { label: '60 FPS', value: '60' }]} />
                   </Group>
-                  <Group grow>
-                    <Select size="xs" label="编码" value={exportSettings.encoder} onChange={(v) => setExportSettings((e) => ({ ...e, encoder: (v as any) || 'h264' }))} data={[{ label: 'H.264 / MP4', value: 'h264' }, { label: 'H.265 / MP4（设备支持）', value: 'h265' }, { label: 'VP9 / WebM', value: 'vp9' }, { label: 'AV1 / WebM', value: 'av1' }]} />
-                    <Select size="xs" label="预设" value={exportSettings.preset} onChange={(v) => setExportSettings((e) => ({ ...e, preset: (v as any) || 'fast' }))} data={['ultrafast', 'superfast', 'veryfast', 'faster', 'fast', 'medium', 'slow', 'slower', 'veryslow'].map((x) => ({ label: x, value: x }))} />
-                  </Group>
-                  <Group grow><NumberInput size="xs" label="CRF" min={0} max={51} value={exportSettings.crf} onChange={(v) => setExportSettings((e) => ({ ...e, crf: Number(v) }))} /><Select size="xs" label="音频码率" value={String(exportSettings.audioBitrateKbps)} onChange={(v) => setExportSettings((e) => ({ ...e, audioBitrateKbps: Number(v) as any }))} data={[128, 192, 256, 320].map((x) => ({ label: `${x} kbps`, value: String(x) }))} /></Group>
-                  <Group grow><NumberInput size="xs" label="开始秒" min={0} max={totalDuration} value={exportSettings.startSeconds} onChange={(v) => setExportSettings((e) => ({ ...e, startSeconds: Number(v) || 0 }))} /><NumberInput size="xs" label="结束秒" min={0} max={totalDuration} value={exportSettings.endSeconds} onChange={(v) => setExportSettings((e) => ({ ...e, endSeconds: Number(v) || 0 }))} /></Group>
+                  <Select size="xs" label="视频编码 · MKV" allowDeselect={false}
+                    disabled={exporting}
+                    value={exportSettings.encoder}
+                    error={exportUnavailable}
+                    data={codecs.map(value => ({ value, label: VIDEO_LABELS[value] }))}
+                    onChange={value => {
+                      const encoder = codecs.find(x => x === value)
+                      if (encoder) setExportSettings(old => ({ ...old, encoder }))
+                    }} />
+                  {inspectorOpen && !exporting && !exportUnavailable && (
+                    <EncoderHint key={[exportSettings.encoder, width, height, fps, preset].join(':')}
+                      options={exportSettings} playing={playing} />
+                  )}
+                  <div className="inspector-field-block">
+                    <Text size="xs" fw={500}>画质预设</Text>
+                    <SegmentedControl size="xs" color="felt" fullWidth disabled={exporting}
+                      aria-label="画质预设" value={preset}
+                      data={Object.entries(VIDEO_PRESETS).map(([value, label]) => ({ value, label }))}
+                      onChange={value => setExportSettings(old => ({ ...old, preset: value as ExportSettings['preset'] }))} />
+                  </div>
+                  <Select size="xs" label="音频码率" allowDeselect={false}
+                    disabled={exporting || effectiveAudioSource === 'original'}
+                    data={effectiveAudioSource === 'original'
+                      ? [{ value: 'source', label: '原音频 · 保留原码率' }]
+                      : [{ value: '320', label: '有损 · Opus 320 kbps' }, { value: 'lossless', label: `无损 · PCM ${LOSSLESS_KBPS} kbps` }]}
+                    value={effectiveAudioSource === 'original' ? 'source' : exportSettings.audioQuality}
+                    onChange={value => {
+                      if (value === '320' || value === 'lossless') setExportSettings(old => ({ ...old, audioQuality: value }))
+                    }} />
+                  <div style={{ background: 'var(--mantine-color-gray-0)', padding: '9px 12px 12px', borderRadius: 8 }}>
+                    <Group justify="space-between" mb={8}>
+                      <Text size="xs" fw={500}>导出区间</Text>
+                      <Button size="compact-xs" variant="subtle" color="felt" disabled={exporting}
+                        onClick={() => setExportSettings(old => ({ ...old, startSeconds: 0, endSeconds: totalDuration }))}>全曲</Button>
+                    </Group>
+                    <RangeSlider color="felt" size="lg" radius="sm" min={0} max={lastFrame} step={1}
+                      minRange={1} value={trimRange} disabled={exporting || totalDuration <= 0}
+                      thumbFromLabel="导出起点" thumbToLabel="导出终点"
+                      label={frame => formatTime(rangeTime(frame))}
+                      styles={{ thumb: { width: 10, height: 22, borderRadius: 3 }, bar: { opacity: 0.8 } }}
+                      onChange={([from, to]) => setExportSettings(old => ({ ...old, startSeconds: rangeTime(from), endSeconds: rangeTime(to) }))} />
+                    <Group justify="space-between" mt={9} gap={3}>
+                      <Text size="xs" className="mono">{formatTime(exportSettings.startSeconds)}</Text>
+                      <Text size="xs" c="dimmed">{(exportSettings.endSeconds - exportSettings.startSeconds).toFixed(2)} 秒</Text>
+                      <Text size="xs" className="mono">{formatTime(exportSettings.endSeconds)}</Text>
+                    </Group>
+                  </div>
                   {exporting && <div><Progress value={exportProgress * 100} color="felt" size="sm" /><Text size="xs" mt={4}>{exportMessage}</Text></div>}
-                  <Button color="felt" size="sm" leftSection={<IconDownload size={15} />} loading={exporting} onClick={runExport}>导出 {exportFrameCount(exportSettings)} 帧</Button>
-                  {exporting && <Button size="xs" variant="subtle" color="gray" onClick={() => exportAbort?.abort()}>取消导出</Button>}
+                  <Button color="felt" size="sm" leftSection={<IconDownload size={15} />} loading={exporting} disabled={!!exportUnavailable || !exportFrameCount(exportSettings)} onClick={runExport}>导出 MKV · {exportFrameCount(exportSettings)} 帧</Button>
+                  {exporting && <Button size="xs" variant="subtle" color="gray" onClick={() => exportController.current?.abort()}>取消导出</Button>}
                 </Stack>
               </Accordion.Panel>
             </Accordion.Item>

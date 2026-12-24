@@ -1,9 +1,10 @@
 import {
-  AudioBufferSource, BufferTarget, CanvasSource, Mp4OutputFormat, Output, WebMOutputFormat,
+  BufferTarget, CanvasSource, MkvOutputFormat, Output, Quality, canEncodeVideo,
 } from 'mediabunny'
+import { prepareBuffer, prepareOriginal, renderMidiAudio, type ExportAudio, type PreparedAudio } from './exportAudio'
 import type { EngravedBar, ParsedMidi, SyncMap } from '../types'
-import { extractMonoAudio } from '../media'
 import { ScoreStripRasterizer, type ScoreTimelineIndex } from '../scoreTimeline'
+import { measureIndexAtBeat, performanceTimeToScoreBeat } from '../scoreSync'
 import type { ExportSettings, VisualSettings } from './settings'
 import { TrifleRenderer, type StageAssets } from './renderer'
 
@@ -27,7 +28,13 @@ export interface ExportVideoOptions {
   assets?: StageAssets
   scoreOverlay?: ExportScoreOverlay | null
   exportSettings: ExportSettings
+  audio?: ExportAudio
+  sourceVideoStart?: number
   audioBuffer?: AudioBuffer | null
+  title?: string
+  totalDuration?: number
+  sync?: SyncMap
+  bars?: EngravedBar[]
   onProgress?: (progress: ExportProgress) => void
   signal?: AbortSignal
 }
@@ -39,127 +46,209 @@ export function exportFrameCount(settings: ExportSettings): number {
   return Math.max(0, Math.ceil(normalized))
 }
 
-function targetVideoBitrate(settings: ExportSettings): number {
-  const crfFactor = settings.crf <= 16 ? 0.18 : settings.crf <= 18 ? 0.14 : settings.crf <= 20 ? 0.12 : settings.crf <= 23 ? 0.09 : settings.crf <= 28 ? 0.06 : 0.035
-  const presetFactor = /ultra|super|very|faster/.test(settings.preset) ? 1.08 : /slow/.test(settings.preset) ? 0.88 : 1
-  return Math.round(Math.max(1_000_000, Math.min(60_000_000, settings.width * settings.height * settings.fps * crfFactor * presetFactor)))
+export const VIDEO_ENCODERS = { h264: 'avc', h265: 'hevc', vp9: 'vp9', av1: 'av1' } as const
+export const VIDEO_LABELS = { h264: 'H.264', h265: 'H.265', vp9: 'VP9', av1: 'AV1' } as const
+export const VIDEO_PRESETS = { low: '低', medium: '中', high: '高', highest: '最高' } as const
+
+// Mediabunny derives the codec-specific quantizer and fallback bitrate from
+// the same quality setting for the probe and the final encoder.
+export type VideoOptions = Pick<ExportSettings, 'encoder' | 'width' | 'height' | 'fps' | 'preset'>
+function videoConfig(settings: VideoOptions) {
+  const quality = new Quality(settings.preset === 'highest' ? 'very-high' : settings.preset)
+  return { codec: VIDEO_ENCODERS[settings.encoder], quality }
 }
 
-export async function encoderSupport(kind: ExportSettings['encoder'], width: number, height: number, fps: number): Promise<boolean> {
-  if (typeof VideoEncoder === 'undefined') return false
-  const codec = kind === 'h265' ? 'hevc' : kind === 'vp9' ? 'vp09.00.10.08' : kind === 'av1' ? 'av01.0.08M.08' : 'avc1.640028'
-  try {
-    const result = await VideoEncoder.isConfigSupported({ codec, width, height, framerate: fps, bitrate: 8_000_000 })
-    return !!result.supported
-  } catch {
-    return false
-  }
-}
-
-/** Render every frame deterministically from the same Trifle renderer and mux with WebCodecs/MediaBunny. */
-export async function exportWaterfallVideo(options: ExportVideoOptions): Promise<Blob> {
-  const { song, settings, assets = {}, scoreOverlay = null, exportSettings, audioBuffer, onProgress, signal } = options
-  const totalFrames = exportFrameCount(exportSettings)
-  if (totalFrames <= 0) throw new Error('导出区间必须至少包含一帧。')
-  if (exportSettings.width % 2 || exportSettings.height % 2) throw new Error('视频宽高必须是偶数。')
-  if (typeof VideoEncoder === 'undefined') throw new Error('当前浏览器不支持 WebCodecs 视频编码，请使用桌面 Chrome/Edge。')
+function createVideo(settings: VideoOptions) {
   const canvas = document.createElement('canvas')
-  canvas.width = exportSettings.width
-  canvas.height = exportSettings.height
-  const ctx = canvas.getContext('2d')
-  if (!ctx) throw new Error('无法创建 2D 画布上下文。')
-  const isWebM = exportSettings.encoder === 'vp9' || exportSettings.encoder === 'av1'
-  const format = isWebM ? new WebMOutputFormat() : new Mp4OutputFormat()
+  canvas.width = settings.width
+  canvas.height = settings.height
+  const ctx = canvas.getContext('2d', { alpha: false })
+  if (!ctx) throw new Error('无法创建视频画布。')
   const target = new BufferTarget()
-  const output = new Output({ format, target })
-  const codec = exportSettings.encoder === 'h265' ? 'hevc' : exportSettings.encoder === 'av1' ? 'av1' : exportSettings.encoder === 'vp9' ? 'vp9' : 'avc'
-  const videoSource = new CanvasSource(canvas, { codec, bitrate: targetVideoBitrate(exportSettings) })
-  output.addVideoTrack(videoSource)
-  let audioSource: AudioBufferSource | null = null
-  if (audioBuffer && !isWebM) {
-    audioSource = new AudioBufferSource({ codec: 'aac', bitrate: exportSettings.audioBitrateKbps * 1000 })
-    output.addAudioTrack(audioSource)
-  } else if (audioBuffer && isWebM) {
-    audioSource = new AudioBufferSource({ codec: 'opus', bitrate: exportSettings.audioBitrateKbps * 1000 })
-    output.addAudioTrack(audioSource)
+  const output = new Output({ format: new MkvOutputFormat(), target })
+  const video = new CanvasSource(canvas, videoConfig(settings))
+  output.addVideoTrack(video, { frameRate: settings.fps })
+  return { ctx, canvas, target, output, video }
+}
+
+const probes = new Map<string, Promise<boolean>>()
+export function videoCapability(settings: VideoOptions): Promise<boolean> {
+  const { width, height, fps } = settings
+  const { codec, quality } = videoConfig(settings)
+  return canEncodeVideo(codec, { width, height, frameRate: fps, quality })
+}
+
+export function encoderSupport(settings: VideoOptions): Promise<boolean> {
+  const { encoder, width, height, fps, preset } = settings
+  const key = [encoder, width, height, fps, preset].join(':')
+  const cached = probes.get(key)
+  if (cached) return cached
+  const check = async () => {
+    if (typeof VideoEncoder === 'undefined') return false
+    if (!await videoCapability(settings)) return false
+    // Some drivers advertise support but fail on configure or the first frame.
+    const { output, video, target, ctx } = createVideo(settings)
+    try {
+      await output.start()
+      ctx.fillRect(0, 0, width, height)
+      await video.add(0, 1 / fps)
+      await video.close()
+      await output.finalize()
+      return !!target.buffer?.byteLength
+    } catch {
+      await output.cancel().catch(() => undefined)
+      return false
+    } finally {
+      ctx.canvas.width = ctx.canvas.height = 0
+    }
   }
+  const pending = check().catch(() => false)
+  probes.set(key, pending)
+  void pending.then(ok => { if (!ok) probes.delete(key) })
+  return pending
+}
+
+function waitForVideo(video: HTMLVideoElement, event: 'loadeddata' | 'seeked', signal?: AbortSignal) {
+  signal?.throwIfAborted()
+  return new Promise<void>((resolve, reject) => {
+    const finish = () => {
+      clearTimeout(timer)
+      video.removeEventListener(event, ready)
+      video.removeEventListener('error', failed)
+      signal?.removeEventListener('abort', aborted)
+    }
+    const ready = () => { finish(); resolve() }
+    const failed = () => { finish(); reject(new Error('背景视频读取失败或定位超时，请重新选择视频。')) }
+    const aborted = () => { finish(); reject(signal?.reason) }
+    const timer = setTimeout(failed, 15000)
+    video.addEventListener(event, ready)
+    video.addEventListener('error', failed)
+    signal?.addEventListener('abort', aborted, { once: true })
+  })
+}
+
+function validateRange(s: ExportSettings, duration: number) {
+  if (![s.startSeconds, s.endSeconds, duration].every(Number.isFinite) || s.startSeconds < 0
+    || s.endSeconds <= s.startSeconds || s.endSeconds > duration + 1e-6) throw new Error('导出区间超出曲目范围。')
+  if (![s.width, s.height, s.fps].every(v => Number.isInteger(v) && v > 0)
+    || s.width % 2 || s.height % 2) throw new Error('请使用有效帧率与偶数宽高。')
+}
+
+export async function exportWaterfallVideo(options: ExportVideoOptions): Promise<Blob> {
+  const { song, settings, scoreOverlay, exportSettings: s, audio, audioBuffer, title, sync, bars, onProgress, signal } = options
+  const duration = options.totalDuration ?? song.duration
+  validateRange(s, duration)
+  const totalFrames = exportFrameCount(s)
+  if (!Number.isSafeInteger(totalFrames) || totalFrames < 1) throw new Error('导出区间无效。')
+  const notify = (message: string) => onProgress?.({ stage: 'preflight', frame: 0, totalFrames, message })
+  signal?.throwIfAborted()
+  if (!window.isSecureContext) throw new Error('视频导出需要安全环境，请使用 localhost 或 HTTPS。')
+  notify('检查视频编码器')
+  if (!await encoderSupport(s)) throw new Error(`${VIDEO_LABELS[s.encoder]} 无法编码 ${s.width}×${s.height} @ ${s.fps} FPS，请更换编码或降低分辨率。`)
+  signal?.throwIfAborted()
+  const { ctx, canvas, target, output, video } = createVideo(s)
   const renderer = new TrifleRenderer()
+  const assets = { ...options.assets }
+  let background: HTMLVideoElement | undefined
   let rasterizer: ScoreStripRasterizer | null = null
-  if (settings.score.enabled && scoreOverlay) {
-    rasterizer = new ScoreStripRasterizer(scoreOverlay.svg, scoreOverlay.timeline, scoreOverlay.bars, settings.score.mainColor)
-    onProgress?.({ stage: 'preflight', frame: 0, totalFrames, message: '准备叠加曲谱渲染缓存' })
-    await rasterizer.prepare()
-  }
-  onProgress?.({ stage: 'preflight', frame: 0, totalFrames, message: '检查编码器' })
-  await output.start()
+  let track: PreparedAudio | undefined
   try {
-    if (audioSource && audioBuffer) {
-      onProgress?.({ stage: 'encoding', frame: 0, totalFrames, message: '编码音频' })
-      await audioSource.add(audioBuffer)
-      await audioSource.close()
+    if (settings.background.type === 'video') {
+      const src = assets.backgroundVideo?.currentSrc || assets.backgroundVideo?.src
+      if (!src) throw new Error('请先选择背景视频。')
+      // Do not sample the playing preview. Seek an independent decoder for every output timestamp.
+      background = document.createElement('video')
+      background.muted = true
+      background.preload = 'auto'
+      const ready = waitForVideo(background, 'loadeddata', signal)
+      background.src = src
+      await ready
+      if (!(background.duration > 0 && Number.isFinite(background.duration))) throw new Error('无法确定背景视频时长。')
+      assets.backgroundVideo = background
+    } else if (settings.background.type === 'image') {
+      if (!assets.backgroundImage) throw new Error('请先选择背景图片。')
+      await assets.backgroundImage.decode()
+    }
+    if (settings.score.enabled && scoreOverlay) {
+      rasterizer = new ScoreStripRasterizer(scoreOverlay.svg, scoreOverlay.timeline, scoreOverlay.bars, settings.score.mainColor)
+      notify('准备曲谱')
+      await rasterizer.prepare()
+    }
+    signal?.throwIfAborted()
+    if (audio?.kind === 'original') {
+      notify('读取原音轨')
+      track = await prepareOriginal(audio, s, signal)
+    } else if (audioBuffer || audio?.kind === 'synth') {
+      const buffer = audioBuffer ?? await renderMidiAudio(song, audio?.quality ?? 'fast', s, signal, notify)
+      track = await prepareBuffer(buffer, s, signal)
+    }
+    signal?.throwIfAborted()
+    if (track) {
+      if (!output.format.getSupportedAudioCodecs().includes(track.codec)) throw new Error('MKV 无法直接封装该原音轨，请切换到 MIDI 合成。')
+      output.addAudioTrack(track.source)
+    }
+    await output.start()
+    if (track) {
+      notify(audio?.kind === 'original' ? '复制原音轨' : '写入钢琴音轨')
+      await track.write()
     }
     for (let frame = 0; frame < totalFrames; frame++) {
-      if (signal?.aborted) throw new DOMException('导出已取消', 'AbortError')
-      const t = exportSettings.startSeconds + frame / exportSettings.fps
-      renderer.drawWaterfall(ctx, canvas.width, canvas.height, song, t, settings, assets)
-      if (rasterizer && scoreOverlay) {
-        await rasterizer.drawOverlay(ctx, canvas.width, canvas.height, t, scoreOverlay.sync, settings.score, settings.scoreMeasureOffset)
+      signal?.throwIfAborted()
+      const elapsed = frame / s.fps
+      const t = s.startSeconds + elapsed
+      if (background) {
+        const original = options.sourceVideoStart !== undefined
+        const targetTime = Math.max(0, t + (options.sourceVideoStart ?? settings.background.video.offsetSeconds))
+        const pos = !original && settings.background.video.loop
+          ? targetTime % background.duration : Math.min(targetTime, Math.max(0, background.duration - 0.001))
+        if (Math.abs(background.currentTime - pos) > 1e-6) {
+          const sought = waitForVideo(background, 'seeked', signal)
+          background.currentTime = pos
+          await sought
+        }
+        if (background.readyState < 2) await waitForVideo(background, 'loadeddata', signal)
       }
-      await videoSource.add(frame / exportSettings.fps, 1 / exportSettings.fps)
+      let currentBar: number | undefined
+      if (sync && bars?.length) {
+        const beat = performanceTimeToScoreBeat(sync, t, settings.scoreMeasureOffset, bars)
+        const index = measureIndexAtBeat(bars, beat)
+        currentBar = bars[index]?.number ?? index + 1
+      }
+      ctx.resetTransform()
+      ctx.clearRect(0, 0, canvas.width, canvas.height)
+      renderer.drawWaterfall(ctx, canvas.width, canvas.height, song, t, settings, assets, {
+        hud: { showTopHud: !rasterizer, title, currentBar, totalBars: bars?.length, progress: t / duration },
+      })
+      if (rasterizer && scoreOverlay) {
+        ctx.save()
+        await rasterizer.drawOverlay(ctx, canvas.width, canvas.height, t, scoreOverlay.sync, settings.score, settings.scoreMeasureOffset)
+        ctx.restore()
+      }
+      signal?.throwIfAborted()
+      await video.add(elapsed, Math.min(1 / s.fps, s.endSeconds - t))
       if (frame % 3 === 0 || frame === totalFrames - 1) {
         onProgress?.({ stage: 'rendering', frame: frame + 1, totalFrames, message: `渲染 ${frame + 1}/${totalFrames}` })
-        await new Promise<void>((resolve) => setTimeout(resolve, 0))
+        await new Promise<void>(resolve => setTimeout(resolve, 0))
       }
     }
-    await videoSource.close()
-    onProgress?.({ stage: 'encoding', frame: totalFrames, totalFrames, message: '封装视频文件' })
+    signal?.throwIfAborted()
+    await video.close()
+    onProgress?.({ stage: 'encoding', frame: totalFrames, totalFrames, message: '封装 MKV' })
     await output.finalize()
-    const buffer = target.buffer
-    if (!buffer) throw new Error('视频封装未产生数据。')
+    signal?.throwIfAborted()
+    if (!target.buffer?.byteLength) throw new Error('未生成有效的 MKV 文件。')
     onProgress?.({ stage: 'completed', frame: totalFrames, totalFrames, message: '导出完成' })
-    return new Blob([buffer], { type: isWebM ? 'video/webm' : 'video/mp4' })
+    return new Blob([target.buffer], { type: 'video/x-matroska' })
   } catch (error) {
-    try { await output.cancel() } catch { /* noop */ }
+    await output.cancel().catch(() => undefined)
     throw error
   } finally {
+    track?.dispose?.()
     rasterizer?.dispose()
-  }
-}
-
-export function sliceAudioBuffer(buffer: AudioBuffer, startSeconds: number, endSeconds: number): AudioBuffer {
-  const sampleRate = buffer.sampleRate
-  const start = Math.max(0, Math.min(buffer.length, Math.round(startSeconds * sampleRate)))
-  const end = Math.max(start, Math.min(buffer.length, Math.round(endSeconds * sampleRate)))
-  const length = Math.max(1, end - start)
-  const output = new AudioBuffer({ numberOfChannels: buffer.numberOfChannels, length, sampleRate })
-  for (let channel = 0; channel < buffer.numberOfChannels; channel++) {
-    const source = buffer.getChannelData(channel)
-    const target = new Float32Array(length)
-    target.set(source.subarray(start, Math.min(source.length, start + length)))
-    output.copyToChannel(target, channel)
-  }
-  return output
-}
-
-export async function decodeAudioBufferForExport(file: File): Promise<AudioBuffer | null> {
-  try {
-    const ctx = new AudioContext({ sampleRate: 44100 })
-    try {
-      return await ctx.decodeAudioData(await file.arrayBuffer())
-    } finally {
-      await ctx.close().catch(() => undefined)
+    if (background) {
+      background.removeAttribute('src')
+      background.load()
     }
-  } catch {
-    try {
-      const mono = await extractMonoAudio(file, 44100)
-      if (!mono.pcm.length) return null
-      const buffer = new AudioBuffer({ numberOfChannels: 1, length: mono.pcm.length, sampleRate: mono.targetSampleRate })
-      const copy = new Float32Array(mono.pcm.length)
-      copy.set(mono.pcm)
-      buffer.copyToChannel(copy, 0)
-      return buffer
-    } catch {
-      return null
-    }
+    canvas.width = canvas.height = 0
   }
 }

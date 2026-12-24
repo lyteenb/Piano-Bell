@@ -1,6 +1,6 @@
 import type { BeatMappedMidiData } from './midi'
 import type { DuetFrame, DuetRecord, EngravingConfig, MidiNoteEvent, ParsedMidi, TranskunProgress, TranskunResult } from './types'
-import { DEFAULT_MODEL_SOURCES, FALLBACK_MODEL_SOURCES, getModelSources, isLocalModelSource } from './modelSource'
+import { getModelSources } from './modelSource'
 
 type ProgressHandler = (progress: Record<string, unknown>) => void
 
@@ -83,7 +83,6 @@ export async function transcribePcm(
     pcm: copy,
     ...(channelsCopy ? { channels: channelsCopy } : {}),
     sourceBase: sources.transkunBase,
-    fallbackBase: isLocalModelSource(sources) ? DEFAULT_MODEL_SOURCES.transkunBase : FALLBACK_MODEL_SOURCES.transkunBase,
     executionProvider: 'wasm',
   }, transfer, (p) => onProgress(p as unknown as TranskunProgress))
 }
@@ -98,7 +97,6 @@ export async function runDuetInference(notes: MidiNoteEvent[], pedal: Array<{ ti
   const sources = getModelSources()
   return duetRpc.call<DuetWorkerResult>('run', {
     modelBase: sources.duetBase,
-    fallbackBase: isLocalModelSource(sources) ? DEFAULT_MODEL_SOURCES.duetBase : FALLBACK_MODEL_SOURCES.duetBase,
     notes: notes.map((n) => ({ ...n })),
     pedal,
     duration,

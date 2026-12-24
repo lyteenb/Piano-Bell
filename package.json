@@ -17,6 +17,7 @@
     "deploy": "cf deploy",
     "cf-typegen": "cf workers types",
     "test:smoke": "node scripts/smoke.mjs",
+    "test:models": "node scripts/e2e-models.mjs",
     "test:e2e": "node scripts/e2e-full.mjs",
     "test:audio": "node scripts/e2e-audio.mjs",
     "test:midi": "node scripts/e2e-midi-audio.mjs",

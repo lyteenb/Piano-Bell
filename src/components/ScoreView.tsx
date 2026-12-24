@@ -201,12 +201,18 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
     const viewH = layout
       ? Math.max(1, activeSliceRef.current.y1 - activeSliceRef.current.y0)
       : Math.max(1, timeline.svgHeight)
+    // Account for preserveAspectRatio and fractional padding after page slicing.
+    const matrix = svg.getScreenCTM()
+    const vb = svg.viewBox.baseVal
+    const mapped = matrix && matrix.a > 0 && matrix.d > 0 && vb.width > 0 && vb.height > 0
     return {
       svg,
       rect,
       sliceY0,
-      scaleX: rect.width / viewW,
-      scaleY: rect.height / viewH,
+      insetX: mapped ? matrix.e + vb.x * matrix.a - rect.left : 0,
+      insetY: mapped ? matrix.f + vb.y * matrix.d - rect.top : 0,
+      scaleX: mapped ? matrix.a : rect.width / viewW,
+      scaleY: mapped ? matrix.d : rect.height / viewH,
     }
   }
 
@@ -258,8 +264,8 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
       return
     }
 
-    const x = located.x * scaleInfo.scaleX
-    const y = (located.y - scaleInfo.sliceY0) * scaleInfo.scaleY
+    const x = scaleInfo.insetX + located.x * scaleInfo.scaleX
+    const y = scaleInfo.insetY + (located.y - scaleInfo.sliceY0) * scaleInfo.scaleY
     const h = Math.max(24, located.height * scaleInfo.scaleY)
     const s = current.scoreSettings
     const cursorColor = s ? `#${s.cursorColor.slice(0, 6)}` : '#00a8cf'
@@ -477,8 +483,8 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
     const timeline = timelineRef.current
     const scaleInfo = getScaleInfo()
     if (!timeline || !scaleInfo) return
-    const localX = (event.clientX - scaleInfo.rect.left) / scaleInfo.scaleX
-    const localY = scaleInfo.sliceY0 + (event.clientY - scaleInfo.rect.top) / scaleInfo.scaleY
+    const localX = (event.clientX - scaleInfo.rect.left - scaleInfo.insetX) / scaleInfo.scaleX
+    const localY = scaleInfo.sliceY0 + (event.clientY - scaleInfo.rect.top - scaleInfo.insetY) / scaleInfo.scaleY
     const beat = beatAtSvgPoint(timeline, localX, localY)
     if (beat === null) return
     const time = scoreBeatToPerformanceTime(sync, beat, measureOffset, bars)

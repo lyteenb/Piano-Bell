@@ -16,7 +16,7 @@ Cloudflare Workers 仅托管前端应用壳，**不接收任何用户文件，�
 ### 端侧转写与乐谱规范化（与官方作者 Space 全曲 100.00% 对齐）
 - **输入支持**：WAV / MP3 / FLAC / M4A / 常见 MP4 / MOV / WebM（MediaBunny + WebCodecs 提取 44.1 kHz 立体声 PCM），或直接导入 `.mid` / `.midi`。
 - **共享音频预处理任务**：选择文件后立即弹出预览与裁剪窗，专用 Worker 并行完成音轨提取、44.1 kHz 窗函数 Sinc 重采样与波形峰值计算；提交后与转写流程无缝共用缓存，PCM 不落盘 IndexedDB。
-- **Transkun 2.0.1（WASM SIMD FP32）**：复现上游立体声功率谱平均（消除立体声低音尾音反相抵消），16 秒窗口 / 8 秒步进、Semi-CRF Viterbi、力度与 CC64 延音踏板；直接保留原始浮点秒并**单步量化到 960 PPQ（`1920 ticks/sec`）**，消除二次取整误差。若显式切换 WebGPU 且遇到运行时 `MapAsyncStatus` 错误，自动无损回退 WASM。
+- **Transkun 2.0.1（WASM SIMD FP32）**：复现上游立体声功率谱平均（消除立体声低音尾音反相抵消），16 秒窗口 / 8 秒步进、Semi-CRF Viterbi、力度与 CC64 延音踏板；直接保留原始浮点秒并**单步量化到 960 PPQ（`1920 ticks/sec`）**，消除二次取整误差。
 - **DuET epoch83 FP32（WASM SIMD FP32）**：将官方权重原精度导出为 `duet-encoder.onnx` + `duet-step.onnx`（opset 20，动态长度 + 8 层 KV cache），已修复 `first_step` 下 `bos_embedding` 与 `decoder_region_embedding` 顺序；**按文件 SHA-256 分版本缓存**并 `no-cache` 校验 `manifest.json`，权重更新后浏览器会自动刷新。
 - **DuET 1.3.2 原版可读化**：原版 `readable/`、`codec.py`、`assembly.py` 在 Pyodide 中运行，输出 `score.musicxml`、`review.json`、同步映射以及 **Format-1 3 轨 960-PPQ Beat-Mapped `*_score.midi`**（Track 0 逐拍速度轨与拍号，Track 1 `staff_0` 右手 + 原始 CC64，Track 2 `staff_1` 左手）。
 
@@ -63,6 +63,8 @@ Cloudflare Workers 仅托管前端应用壳，**不接收任何用户文件，�
 | **DuET epoch83** | [`ioprlef/Piano-Bell-DuET-ONNX`](https://huggingface.co/ioprlef/Piano-Bell-DuET-ONNX) | ~436 MiB（4 文件） | FP32 ONNX（opset 20） |
 | **Salamander V3** | [`ioprlef/Piano-Bell-Salamander-Piano`](https://huggingface.co/ioprlef/Piano-Bell-Salamander-Piano) | 77.47 MB（598 文件） | OGG（`piano-bell-salamander-v3`） |
 
+首次访问时，按欢迎窗口中的「打开模型设置」选择资源。导入音视频需要 Transkun，生成五线谱需要 DuET。导入 MIDI 后可跳过制谱直接查看瀑布流。Salamander 默认按曲目加载，也可预先完整下载。模型缓存在当前浏览器的站点存储里，换域名、清除站点数据或浏览器回收空间后需重新下载。生产环境请使用 HTTPS，开发机请用 localhost。运行库可能仍需联网加载。
+
 所有模型权重与采样文件均加入 `.gitignore`（位于 `local-models/`），**不会提交到 GitHub 或打包进 Cloudflare Worker**。
 
 ---
@@ -106,7 +108,7 @@ pnpm cf:deploy
 src/
   components/         # Intake / Review / 分页 Score / Waterfall 舞台 / 弹窗与设置抽屉
   lib/
-    transkun/         # 立体声 Mel 前端、FFT、Semi-CRF Viterbi、WASM/WebGPU 回退、MIDI 写入
+    transkun/         # 立体声 Mel 前端、FFT、Semi-CRF Viterbi、WASM SIMD、MIDI 写入
     duet/             # DuET 特征窗口与词表
     visualizer/       # Trifle 渲染器、采样钢琴引擎、catch-pedal/repedalDip 时间轴、视频导出
     handSplit.ts      # piano-midi-cleanup v1.5.19 左右手分手 1:1 移植

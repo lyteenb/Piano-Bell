@@ -99,12 +99,19 @@ export class SynthPiano {
     }
   }
 
-  private scheduleVoice(note: MidiNoteEvent, when: number, duration: number): void {
-    const ctx = this.ensureContext()
+  scheduleOffline(ctx: OfflineAudioContext, song: ParsedMidi, origin: number): void {
+    for (const span of buildPianoSpans(song)) {
+      const start = Math.max(span.start, origin)
+      if (span.end <= start || start >= origin + ctx.length / ctx.sampleRate) continue
+      this.scheduleVoice(span.note, start - origin, Math.max(0.04, span.end - start), ctx)
+    }
+  }
+
+  private scheduleVoice(note: MidiNoteEvent, when: number, duration: number, ctx: BaseAudioContext = this.ensureContext()): void {
     const pitch = Number(note.pitch)
     const freq = 440 * 2 ** ((pitch - 69) / 12)
     if (!Number.isFinite(freq) || freq <= 0) return
-    this.enforceVoiceLimit(ctx)
+    if (ctx instanceof AudioContext) this.enforceVoiceLimit(ctx)
     const velocity = Number.isFinite(note.velocity) ? note.velocity : 80
     const gain = ctx.createGain()
     const vel = Math.max(0.05, Math.min(1, velocity / 127)) * this.volume

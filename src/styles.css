@@ -535,3 +535,11 @@ p { color: var(--muted); line-height: 1.7; }
 .mantine-ActionIcon-root[data-disabled] {
   opacity: 0.45;
 }
+
+.hero-copy .mantine-Button-root[data-disabled] {
+  opacity: 1;
+  background: #e8ebed;
+  color: #69757e;
+  border-color: #dce1e4;
+}
+.hero-copy h1 { text-wrap: balance; }

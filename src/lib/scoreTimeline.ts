@@ -62,17 +62,22 @@ export function buildScoreTimeline(
   const graphic = osmd.GraphicSheet
   if (!graphic) return { svgWidth, svgHeight, entries: [], measures: [] }
 
-  // OSMD internal unit -> SVG user-space px is `10 * zoom` (calibrate gently against page width when available)
-  const baseUnitPx = 10 * (osmd.Zoom || 1)
-  const pages = graphic.MusicPages ?? []
-  const firstPage = pages[0]
-  const pageWidthUnits = (firstPage as any)?.PositionAndShape?.Size?.width ?? 0
-  let unitPx = baseUnitPx
-  if (pageWidthUnits > 0 && vb && vb.width > 0) {
-    const inferred = vb.width / pageWidthUnits
-    if (inferred > baseUnitPx * 0.5 && inferred < baseUnitPx * 2.0) {
-      unitPx = inferred
-    }
+  // VexFlow draws in unscaled SVG user units. Zoom is applied by the SVG
+  // viewport. The strip's padded viewBox is wider than the music itself.
+  const unitPx = 10
+  const firstPage = graphic.MusicPages?.[0]
+  const inverse = svg.getScreenCTM()?.inverse()
+  const centers = new WeakMap<SVGGraphicsElement, number>()
+  const renderedCenter = (head: SVGGraphicsElement): number | undefined => {
+    if (centers.has(head)) return centers.get(head)
+    if (!inverse || !svg.contains(head)) return
+    const rect = head.getBoundingClientRect()
+    if (!rect.width || !rect.height) return
+    const pt = new DOMPoint(rect.left + rect.width / 2, rect.top + rect.height / 2)
+    const x = pt.matrixTransform(inverse).x - vbX
+    if (!Number.isFinite(x)) return
+    centers.set(head, x)
+    return x
   }
 
   const pageTop = firstPage ? Number((firstPage as any)?.PositionAndShape?.AbsolutePosition?.y || 0) : 0
@@ -146,8 +151,8 @@ export function buildScoreTimeline(
     }
 
     // Collect every non-grace vertical staff entry relative to this measure's startBeat.
-    // Prefer rendered notehead horizontal centers (gve.noteHeadsCenterX / gn.PositionAndShape.AbsolutePosition.x)
-    // so the playhead passes through the middle of the notehead rather than the staff-entry right shift.
+    // Use actual glyphs before the model fallback. Stems, flags and dots do
+    // not belong in the cursor anchor. Chords share a median horizontal center.
     const noteXsByBeatKey = new Map<number, number[]>()
     const fallbackXsByBeatKey = new Map<number, number[]>()
     const pushMedian = (map: Map<number, number[]>, key: number, values: number[]) => {
@@ -194,6 +199,16 @@ export function buildScoreTimeline(
             const notes = Array.isArray(gve.notes) ? gve.notes : []
             if (notes.length > 0 && notes.every((gn: any) => Boolean(gn?.sourceNote?.isGraceNote))) continue
             const hasNonRestNote = notes.some((gn: any) => !gn?.sourceNote?.isGraceNote && !gn?.sourceNote?.isRest?.())
+            if (hasNonRestNote) {
+              const note = notes.find((gn: any) => !gn?.sourceNote?.isGraceNote && !gn?.sourceNote?.isRest?.())
+              const heads = note?.getNoteheadSVGs?.() ?? []
+              const before = noteXs.length
+              for (const head of heads) {
+                const x = renderedCenter(head)
+                if (x !== undefined) noteXs.push(x)
+              }
+              if (noteXs.length > before) continue
+            }
             if (hasNonRestNote && typeof gve.noteHeadsCenterX === 'number' && Number.isFinite(gve.noteHeadsCenterX) && Number.isFinite(seAbsX)) {
               const gveRelX = Number.isFinite(gve.PositionAndShape?.RelativePosition?.x) ? gve.PositionAndShape.RelativePosition.x : 0
               const centerX = (seAbsX + gveRelX + gve.noteHeadsCenterX) * unitPx - vbX

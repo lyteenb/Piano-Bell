@@ -1,3 +1,4 @@
+import { prepareModels } from './model-setup.mjs'
 import { chromium } from '@playwright/test'
 import fs from 'node:fs'
 import os from 'node:os'
@@ -260,6 +261,7 @@ await page.route('**/local-models/piano/**', async (route) => {
 })
 
 await page.goto(url, { waitUntil: 'networkidle', timeout: 60000 })
+await prepareModels(page, [])
 await openMidiPreview(page, midiFile)
 await page.locator('[aria-label="钢琴采样加载状态"]').waitFor({ state: 'visible', timeout: 5000 }).catch(() => {})
 const loadingVisible = await page.locator('[aria-label="钢琴采样加载状态"]').count()
@@ -544,6 +546,7 @@ await fallbackPage.addInitScript(installAudioProbe)
 await fallbackPage.route('**/local-models/piano/**', (route) => route.abort())
 await fallbackPage.route('**/hf-mirror.com/ioprlef/Piano-Bell-Salamander-Piano/**', (route) => route.abort())
 await fallbackPage.goto(url, { waitUntil: 'networkidle', timeout: 60000 })
+await prepareModels(fallbackPage, [])
 await openMidiPreview(fallbackPage, dryProbeFile)
 await waitForSampleStatus(fallbackPage, '钢琴采样加载失败', 15000)
 await fallbackPage.getByRole('button', { name: '播放 MIDI 预览' }).click()
@@ -557,7 +560,7 @@ if (fallbackErrors.length) throw new Error(fallbackErrors.slice(0, 8).join('\n')
 await fallbackContext.close()
 
 // 7) A stale cached v1 manifest (e.g. left in Cache Storage after an upgrade) must self-heal:
-// the manifest is fetched network-first and replaces the cached copy, so high quality still loads.
+// the loader rejects an outdated schema and replaces the cached copy, so high quality still loads.
 const staleContext = await browser.newContext({ viewport: { width: 1500, height: 1000 } })
 const stalePage = await staleContext.newPage()
 const staleErrors = []
@@ -567,6 +570,7 @@ stalePage.on('console', (message) => {
 })
 await stalePage.addInitScript(installAudioProbe)
 await stalePage.goto(url, { waitUntil: 'domcontentloaded', timeout: 60000 })
+await prepareModels(stalePage, [])
 await stalePage.evaluate(async () => {
   const cache = await caches.open('piano-bell-piano-samples-v3')
   const staleManifest = {

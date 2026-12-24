@@ -18,6 +18,7 @@ export interface MidiModalSelection {
 }
 
 interface MidiPreviewModalProps {
+  duetReady: boolean
   opened: boolean
   file: File | null
   pianoQuality: PianoQuality
@@ -44,7 +45,7 @@ function formatBytes(bytes: number): string {
   return `${bytes} B`
 }
 
-export function MidiPreviewModal({ opened, file, pianoQuality, onPianoQualityChange, onCancel, onConfirm }: MidiPreviewModalProps) {
+export function MidiPreviewModal({ duetReady, opened, file, pianoQuality, onPianoQualityChange, onCancel, onConfirm }: MidiPreviewModalProps) {
   const engineRef = useRef<PlaybackEngine | null>(null)
   const pianoQualityRef = useRef(pianoQuality)
   pianoQualityRef.current = pianoQuality
@@ -55,7 +56,8 @@ export function MidiPreviewModal({ opened, file, pianoQuality, onPianoQualityCha
   const [error, setError] = useState<string | null>(null)
   const [playing, setPlaying] = useState(false)
   const [currentTime, setCurrentTime] = useState(0)
-  const [skipDuet, setSkipDuet] = useState(false)
+  const [skipRequested, setSkipDuet] = useState(false)
+  const skipDuet = !duetReady || skipRequested
   const [engravingConfig, setEngravingConfig] = useState<EngravingConfig>({ ...DEFAULT_ENGRAVING_CONFIG })
 
   if (file) lastFileRef.current = file
@@ -247,10 +249,10 @@ export function MidiPreviewModal({ opened, file, pianoQuality, onPianoQualityCha
 
               <div className={`clip-duet-option ${skipDuet ? 'is-active' : ''}`}>
                 <div>
-                  <strong>跳过 DuET</strong>
+                  <strong>{duetReady ? '跳过 DuET' : '未下载 DuET，已跳过制谱'}</strong>
                   <span>解析 MIDI 后直接进入瀑布流；乐谱与曲谱同步将不可用。</span>
                 </div>
-                <Switch size="md" color="felt" checked={skipDuet} onChange={(event) => setSkipDuet(event.currentTarget.checked)} aria-label="跳过 DuET" />
+                <Switch size="md" color="felt" disabled={!duetReady} checked={skipDuet} onChange={(event) => setSkipDuet(event.currentTarget.checked)} aria-label="跳过 DuET" />
               </div>
 
               {!skipDuet && <DuetOptionsPanel value={engravingConfig} onChange={setEngravingConfig} />}

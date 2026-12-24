@@ -21,6 +21,7 @@ export interface MediaClipSelection {
 }
 
 interface MediaClipModalProps {
+  duetReady: boolean
   opened: boolean
   file: File | null
   url: string | null
@@ -50,7 +51,7 @@ function formatBytes(bytes: number): string {
   return `${bytes} B`
 }
 
-export function MediaClipModal({ opened, file, url, kind, onCancel, onDismiss, onConfirm }: MediaClipModalProps) {
+export function MediaClipModal({ duetReady, opened, file, url, kind, onCancel, onDismiss, onConfirm }: MediaClipModalProps) {
   const mediaRef = useRef<HTMLMediaElement | null>(null)
   const timelineRef = useRef<HTMLDivElement>(null)
   const durationRef = useRef(0)
@@ -68,7 +69,8 @@ export function MediaClipModal({ opened, file, url, kind, onCancel, onDismiss, o
   const [currentTime, setCurrentTime] = useState(0)
   const [playing, setPlaying] = useState(false)
   const [loop, setLoop] = useState(true)
-  const [skipDuet, setSkipDuet] = useState(false)
+  const [skipRequested, setSkipDuet] = useState(false)
+  const skipDuet = !duetReady || skipRequested
   const [engravingConfig, setEngravingConfig] = useState<EngravingConfig>({ ...DEFAULT_ENGRAVING_CONFIG })
   const [playbackError, setPlaybackError] = useState<string | null>(null)
 
@@ -418,10 +420,10 @@ export function MediaClipModal({ opened, file, url, kind, onCancel, onDismiss, o
 
           <div className={`clip-duet-option ${skipDuet ? 'is-active' : ''}`}>
             <div>
-              <strong>跳过 DuET</strong>
+              <strong>{duetReady ? '跳过 DuET' : '未下载 DuET，已跳过制谱'}</strong>
               <span>只生成演奏 MIDI，Transkun 完成后直接进入瀑布流；乐谱与曲谱同步将不可用。</span>
             </div>
-            <Switch size="md" color="felt" checked={skipDuet} onChange={(event) => setSkipDuet(event.currentTarget.checked)} aria-label="跳过 DuET" />
+            <Switch size="md" color="felt" disabled={!duetReady} checked={skipDuet} onChange={(event) => setSkipDuet(event.currentTarget.checked)} aria-label="跳过 DuET" />
           </div>
 
           {!skipDuet && <DuetOptionsPanel value={engravingConfig} onChange={setEngravingConfig} />}

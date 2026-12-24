@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from 'react'
-import { getPianoSampleSources } from '../modelSource'
+import { getModelSources } from '../modelSource'
+import { getSmallFile } from '../modelTransfer'
 import { DEFAULT_PIANO_QUALITY, type ParsedMidi, type PianoQuality } from '../types'
 import {
   chooseVelocityLayer,
@@ -13,7 +14,6 @@ import {
   pianoVelocitySampleKey,
 } from './pianoTimeline'
 
-const PIANO_CACHE_NAME = 'piano-bell-piano-samples-v3'
 const PIANO_FAST_SAMPLE_RATE = 32000
 const PIANO_HIGH_SAMPLE_RATE = 44100
 const PIANO_LOAD_CONCURRENCY = 4
@@ -75,11 +75,6 @@ interface PianoSongPlan {
   totalBytes: number
 }
 
-interface CachedBytes {
-  bytes: ArrayBuffer
-  fromCache: boolean
-}
-
 const INITIAL_STATUS: PianoSampleStatus = {
   state: 'idle',
   quality: DEFAULT_PIANO_QUALITY,
@@ -106,11 +101,6 @@ function isPianoManifest(value: unknown): value is PianoSampleManifest {
 
 function sampleEntryBytes(entry: PianoSampleFile): number {
   return Number.isFinite(entry.bytes) ? Math.max(0, Number(entry.bytes)) : 0
-}
-
-function joinSampleUrl(base: string, file: string): string {
-  const safePath = file.split('/').filter(Boolean).map((part) => encodeURIComponent(part)).join('/')
-  return `${base}${safePath}`
 }
 
 function buildSongPlan(song: ParsedMidi, manifest: PianoSampleManifest, quality: PianoQuality): PianoSongPlan {
@@ -203,7 +193,6 @@ function truncateDecodedBuffer(ctx: OfflineAudioContext, decoded: AudioBuffer, s
 export class PianoSampleBank {
   private manifest: PianoSampleManifest | null = null
   private manifestPromise: Promise<PianoSampleManifest> | null = null
-  private cachePromise: Promise<Cache | null> | null = null
   private decodeContext: OfflineAudioContext | null = null
   private decodeSampleRate = PIANO_FAST_SAMPLE_RATE
   private decodedQuality: PianoQuality = DEFAULT_PIANO_QUALITY
@@ -236,14 +225,6 @@ export class PianoSampleBank {
     this.notify()
   }
 
-  private async openCache(): Promise<Cache | null> {
-    if (typeof caches === 'undefined') return null
-    if (!this.cachePromise) {
-      this.cachePromise = caches.open(PIANO_CACHE_NAME).catch(() => null)
-    }
-    return this.cachePromise
-  }
-
   private getDecodeContext(quality: PianoQuality = this.decodedQuality): OfflineAudioContext {
     if (typeof OfflineAudioContext === 'undefined') throw new Error('当前浏览器不支持离线音频处理')
     const targetRate = quality === 'high' ? PIANO_HIGH_SAMPLE_RATE : PIANO_FAST_SAMPLE_RATE
@@ -260,49 +241,8 @@ export class PianoSampleBank {
     return layers.length ? layers : undefined
   }
 
-  private async fetchCachedBytes(file: string, contentType: string, preferNetwork = false): Promise<CachedBytes> {
-    const sources = getPianoSampleSources()
-    const primaryUrl = joinSampleUrl(sources.primary, file)
-    const fallbackUrl = joinSampleUrl(sources.fallback, file)
-    const cache = await this.openCache()
-    const cacheKey = typeof location !== 'undefined' ? new URL(primaryUrl, location.href).href : primaryUrl
-    if (cache && !preferNetwork) {
-      const cached = await cache.match(cacheKey).catch(() => null)
-      if (cached) return { bytes: await cached.arrayBuffer(), fromCache: true }
-    }
-
-    let lastError: unknown = null
-    const candidates = primaryUrl === fallbackUrl ? [primaryUrl] : [primaryUrl, fallbackUrl]
-    for (const candidate of candidates) {
-      try {
-        // Do not add cache:'no-store' or query-busters here: hf-mirror's redirect/CDN omits CORS headers
-        // for those requests. Cache Storage is bypassed above and the Hub's no-store/ETag handles revalidation.
-        const response = await fetch(candidate, { mode: 'cors' })
-        if (!response.ok) throw new Error(`HTTP ${response.status}`)
-        const bytes = await response.arrayBuffer()
-        if (cache) {
-          try {
-            await cache.put(cacheKey, new Response(bytes.slice(0), {
-              headers: { 'Content-Type': contentType, 'Content-Length': String(bytes.byteLength) },
-            }))
-          } catch { /* cache quota / privacy mode: keep decoded result in memory */ }
-        }
-        return { bytes, fromCache: false }
-      } catch (error) {
-        lastError = error
-      }
-    }
-    if (cache && preferNetwork) {
-      const cached = await cache.match(cacheKey).catch(() => null)
-      if (cached) return { bytes: await cached.arrayBuffer(), fromCache: true }
-    }
-    throw new Error(`钢琴采样加载失败（${file}）：${lastError instanceof Error ? lastError.message : String(lastError)}`)
-  }
-
   private async loadManifest(): Promise<PianoSampleManifest> {
-    // Manifests are versioned with the pack and tiny: always revalidate so an old cached v1 manifest
-    // cannot permanently hide new layers after an upgrade. Cached bytes are only an offline fallback.
-    const cached = await this.fetchCachedBytes(MANIFEST_FILE, 'application/json', true)
+    const cached = await getSmallFile('pianoBase', getModelSources().pianoBase, MANIFEST_FILE, 0, false)
     const parsed = JSON.parse(new TextDecoder().decode(cached.bytes)) as unknown
     if (!isPianoManifest(parsed)) throw new Error('钢琴采样 manifest.json 格式无效')
     this.manifest = parsed
@@ -321,12 +261,6 @@ export class PianoSampleBank {
     return promise
   }
 
-  private reloadManifest(): Promise<PianoSampleManifest> {
-    this.manifest = null
-    this.manifestPromise = null
-    return this.getManifest()
-  }
-
   private planForSong(song: ParsedMidi, manifest: PianoSampleManifest, quality: PianoQuality): PianoSongPlan {
     if (this.lastPlanSong === song && this.lastPlanQuality === quality && this.lastPlan) return this.lastPlan
     const plan = buildSongPlan(song, manifest, quality)
@@ -343,7 +277,7 @@ export class PianoSampleBank {
   }
 
   private async loadOne(spec: PlannedSample, quality: PianoQuality): Promise<PianoSampleLoadResult> {
-    const cached = await this.fetchCachedBytes(spec.file, 'audio/ogg')
+    const cached = await getSmallFile('pianoBase', getModelSources().pianoBase, spec.file, spec.bytes, false)
     const ctx = this.getDecodeContext(quality)
     const decoded = await ctx.decodeAudioData(cached.bytes)
     const buffer = truncateDecodedBuffer(ctx, decoded, spec, quality)
@@ -389,15 +323,7 @@ export class PianoSampleBank {
     try {
       const manifest = await this.getManifest()
       if (generation !== this.generation) return this.status
-      let plan: PianoSongPlan
-      try {
-        plan = this.planForSong(song, manifest, quality)
-      } catch {
-        // A long-lived page may still hold a pre-upgrade manifest; re-fetch it once before failing.
-        const refreshed = await this.reloadManifest()
-        if (generation !== this.generation) return this.status
-        plan = this.planForSong(song, refreshed, quality)
-      }
+      const plan = this.planForSong(song, manifest, quality)
       if (this.decodedQuality !== plan.quality) {
         this.decoded.clear()
         this.inFlight.clear()
@@ -497,7 +423,7 @@ export class PianoSampleBank {
     return this.decoded.size
   }
 
-  async clear(clearCacheStorage = false): Promise<void> {
+  async clear(): Promise<void> {
     this.generation += 1
     this.decoded.clear()
     this.inFlight.clear()
@@ -509,10 +435,6 @@ export class PianoSampleBank {
     this.lastPlan = null
     this.preparePromise = null
     this.prepareSongRef = null
-    if (clearCacheStorage && typeof caches !== 'undefined') {
-      try { await caches.delete(PIANO_CACHE_NAME) } catch { /* noop */ }
-      this.cachePromise = null
-    }
     this.updateStatus({ ...INITIAL_STATUS, updatedAt: Date.now() })
   }
 }

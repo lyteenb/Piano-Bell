@@ -31,17 +31,21 @@ function formatDuration(seconds: number): string {
   return `${m}:${String(s).padStart(2, '0')}`
 }
 
-export function InputStage({ dragging, onDragState, onFile, recent, onOpenProject, onDeleteProject, onDemo, onImportProject }: {
+export function InputStage({ canInfer, transkunReady, duetReady, onModels, dragging, onDragState, onFile, recent, onOpenProject, onDeleteProject, onImportProject }: {
+  canInfer: boolean
+  transkunReady: boolean
+  duetReady: boolean
+  onModels: () => void
   dragging: boolean
   onDragState: (dragging: boolean) => void
   onFile: (file: File) => void
   recent: ProjectRecord[]
   onOpenProject: (project: ProjectRecord) => void
   onDeleteProject: (id: string) => void
-  onDemo: () => void
   onImportProject: (file: File) => void
 }) {
   const inputRef = useRef<HTMLInputElement>(null)
+  const mediaRef = useRef<HTMLInputElement>(null)
   const projectInputRef = useRef<HTMLInputElement>(null)
   return (
     <div className="stage-scroll">
@@ -59,19 +63,24 @@ export function InputStage({ dragging, onDragState, onFile, recent, onOpenProjec
               </InfoTip>
             </div>
             <Group mt="lg">
-              <Button size="md" color="felt" leftSection={<IconFileUpload size={18} />} onClick={() => inputRef.current?.click()}>选择音频 / 视频 / MIDI</Button>
-              <Button size="md" variant="default" leftSection={<IconSparkles size={17} />} onClick={onDemo}>载入示例演奏</Button>
+              <Button size="md" color="felt" leftSection={<IconFileUpload size={18} />} disabled={!transkunReady} onClick={() => mediaRef.current?.click()}>选择音频 / 视频</Button>
+              <Button size="md" color="felt" leftSection={<IconFileMusic size={18} />} onClick={() => inputRef.current?.click()}>导入 MIDI</Button>
               <Button size="md" variant="subtle" color="gray" leftSection={<IconDeviceFloppy size={16} />} onClick={() => projectInputRef.current?.click()}>导入项目包</Button>
             </Group>
+            {(!transkunReady || !duetReady) && <Group gap="xs" mt="xs">
+              <Text size="xs" c="dimmed">{!canInfer ? '浏览器缺少 WASM SIMD，无法转写和制谱。' : [!transkunReady && '音视频转写需 Transkun。', !duetReady && '生成乐谱需 DuET。']}MIDI 可直接跟弹。</Text>
+              <Button size="compact-xs" variant="subtle" color="felt" onClick={onModels}>管理模型</Button>
+            </Group>}
+            <input ref={mediaRef} hidden type="file" disabled={!transkunReady} accept=".wav,.mp3,.flac,.ogg,.m4a,.aac,.mp4,.mov,.m4v,.webm,.mkv,audio/*,video/*" onChange={e => { const file = e.currentTarget.files?.[0]; if (file) onFile(file); e.currentTarget.value = '' }} />
             <input ref={projectInputRef} hidden type="file" accept=".zip,.pianobell.zip,application/zip" onChange={(e) => { const f = e.currentTarget.files?.[0]; if (f) onImportProject(f); e.currentTarget.value = '' }} />
-            <input ref={inputRef} hidden type="file" accept=".wav,.mp3,.flac,.ogg,.m4a,.aac,.mp4,.mov,.m4v,.webm,.mkv,.mid,.midi,audio/*,video/*" onChange={(e) => { const f = e.currentTarget.files?.[0]; if (f) onFile(f); e.currentTarget.value = '' }} />
+            <input ref={inputRef} hidden type="file" accept={transkunReady ? '.mid,.midi,audio/*,video/*,.mkv' : '.mid,.midi,audio/midi'} onChange={(e) => { const f = e.currentTarget.files?.[0]; if (f) onFile(f); e.currentTarget.value = '' }} />
           </div>
           <div className={`drop-panel ${dragging ? 'is-dragging' : ''}`} onDragOver={(e) => { e.preventDefault(); onDragState(true) }} onDragLeave={() => onDragState(false)} onDrop={(e) => { e.preventDefault(); onDragState(false); const f = e.dataTransfer.files?.[0]; if (f) onFile(f) }} onClick={() => inputRef.current?.click()} role="button" tabIndex={0} onKeyDown={(e) => { if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) inputRef.current?.click() }}>
             <div className="drop-roll" aria-hidden><span /><span /><span /><span /><span /><span /><span /><span /><span /><span /></div>
             <div className="drop-copy">
               <ThemeIcon size={44} radius="xl" color="felt" variant="light"><IconFileMusic size={24} /></ThemeIcon>
-              <strong>拖入音频、视频或 MIDI</strong>
-              <span>WAV / MP3 / FLAC / M4A / MP4 / MOV / WebM / MID</span>
+              <strong>{transkunReady ? '拖入音频、视频或 MIDI' : '拖入 MIDI'}</strong>
+              <span>{transkunReady ? 'WAV / MP3 / FLAC / M4A / MP4 / MOV / WebM / MID' : 'MID / MIDI'}</span>
             </div>
           </div>
         </section>
@@ -100,7 +109,7 @@ export function InputStage({ dragging, onDragState, onFile, recent, onOpenProjec
   )
 }
 
-export function TranscribeStage({ busy, progress, waveform, performance, hasTranskun, hasDuet, skipDuet, onRetryDuet, onCancel, error }: {
+export function TranscribeStage({ duetReady, busy, progress, waveform, performance, hasTranskun, hasDuet, skipDuet, onRetryDuet, onCancel, error }: {
   busy: boolean
   progress: { stage: string; progress: number; message: string; step?: string }
   waveform: number[]
@@ -108,6 +117,7 @@ export function TranscribeStage({ busy, progress, waveform, performance, hasTran
   hasTranskun: boolean
   hasDuet: boolean
   skipDuet: boolean
+  duetReady: boolean
   onRetryDuet: () => void
   onCancel?: () => void
   error: string | null
@@ -159,7 +169,7 @@ export function TranscribeStage({ busy, progress, waveform, performance, hasTran
           </Stack>
           <div className="pipeline-progress"><Group justify="space-between" mb={6}><Text size="xs">{pipelineStatus}</Text><Text size="xs" className="mono">{Math.round(displayProgress * 100)}%</Text></Group><Progress value={displayProgress * 100} color={progressColor} size="md" radius="xl" /></div>
           {busy && onCancel && <Button mt="sm" size="xs" variant="light" color="gray" onClick={onCancel}>取消当前任务</Button>}
-          {!busy && performance && !error && <Button mt="md" color="felt" rightSection={<IconArrowRight size={16} />} onClick={onRetryDuet} leftSection={<IconRefresh size={15} />}>{hasDuet ? '重新运行 DuET 全流程' : skipDuet ? '改用 DuET 生成乐谱' : '使用 DuET 继续生成乐谱'}</Button>}
+          {!busy && performance && !error && <Button mt="md" color="felt" rightSection={<IconArrowRight size={16} />} disabled={!duetReady} title={duetReady ? undefined : '请先下载 DuET'} onClick={onRetryDuet} leftSection={<IconRefresh size={15} />}>{hasDuet ? '重新运行 DuET 全流程' : skipDuet ? '改用 DuET 生成乐谱' : '使用 DuET 继续生成乐谱'}</Button>}
         </Paper>
       </div>
     </div></div>
@@ -291,7 +301,7 @@ function numericInputValue(value: number | string, fallback: number): number {
   return Number.isFinite(parsed) ? parsed : fallback
 }
 
-export function ReviewStage({ raw, playback, cleaned, cleanup, engraving, duet, skipDuet, busy, onCleanupChange, onEngravingChange, onRunDuet, onReengrave, onOpenScore }: {
+export function ReviewStage({ duetReady, raw, playback, cleaned, cleanup, engraving, duet, skipDuet, busy, onCleanupChange, onEngravingChange, onRunDuet, onReengrave, onOpenScore }: {
   raw: ParsedMidi | null
   playback: ParsedMidi | null
   cleaned: CleanedResult | null
@@ -302,6 +312,7 @@ export function ReviewStage({ raw, playback, cleaned, cleanup, engraving, duet, 
   busy: boolean
   onCleanupChange: (next: CleanupOptions) => void
   onEngravingChange: (next: EngravingConfig) => void
+  duetReady: boolean
   onRunDuet: () => void
   onReengrave: () => void
   onOpenScore: () => void
@@ -578,7 +589,7 @@ export function ReviewStage({ raw, playback, cleaned, cleanup, engraving, duet, 
           <Paper radius="md" p="lg" className="review-side-card">
             <Group justify="space-between" className="panel-title-row">
               <h3>结构化结果</h3>
-              {duet ? <Badge color="teal" variant="light" size="sm">乐谱已生成</Badge> : <Button size="xs" color="felt" loading={busy} onClick={onRunDuet} leftSection={<IconSparkles size={14} />}>运行 DuET FP32</Button>}
+              {duet ? <Badge color="teal" variant="light" size="sm">乐谱已生成</Badge> : <Button size="xs" color="felt" loading={busy} disabled={!duetReady} title={duetReady ? undefined : '请先下载 DuET'} onClick={onRunDuet} leftSection={<IconSparkles size={14} />}>运行 DuET FP32</Button>}
             </Group>
             <div className="stat-list"><div><span>输入音符</span><strong className="mono">{raw?.notes.length ?? 0}</strong></div><div><span>预测记录</span><strong className="mono">{duet?.records.length ?? 0}</strong></div><div><span>拍点帧</span><strong className="mono">{duet?.frames.length ?? 0}</strong></div><div><span>review 项</span><strong className="mono">{duet?.review.length ?? 0}</strong></div></div>
             {duet && <Button fullWidth mt="lg" color="felt" rightSection={<IconArrowRight size={16} />} onClick={onOpenScore}>打开乐谱与瀑布流</Button>}

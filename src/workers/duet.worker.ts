@@ -8,7 +8,8 @@ import {
   DUET_MAX_NOTES,
   type DuetWindowBatch,
 } from '../lib/duet/features'
-import { fetchRangeFile, fetchWithProgress, RangeNotSupportedError, withTrailingSlash } from '../lib/modelSource'
+import { cachedAssets, cacheName, readAsset } from '../lib/modelAssets'
+import { withTrailingSlash } from '../lib/modelSource'
 import type { DuetFrame, DuetRecord, MidiNoteEvent } from '../lib/types'
 
 declare const self: DedicatedWorkerGlobalScope
@@ -109,80 +110,10 @@ async function loadSessions(base: string, emit: (progress: Record<string, unknow
   const root = withTrailingSlash(base)
   if (cached && cached.base === root) return cached
   emit({ stage: 'models', progress: 0.01, message: '读取 DuET 模型清单' })
-  const manifestRes = await fetch(root + 'manifest.json', { cache: 'no-cache' })
-  if (!manifestRes.ok) throw new Error(`DuET 模型清单下载失败（HTTP ${manifestRes.status}）`)
-  const manifest = (await manifestRes.json()) as {
-    weights_sha256?: string
-    files?: Array<{ file: string; bytes?: number; sha256?: string; chunks?: Array<{ file: string; bytes: number }> }>
-  }
-  const files = manifest.files
-  if (!files?.length) throw new Error('DuET 模型清单为空。')
-  const cacheVersion = manifest.weights_sha256 || 'duet-epoch83-v1'
-  const totalBytes = Math.max(1, files.reduce((sum, f) => sum + Number(f.bytes ?? 0), 0))
-  let completed = 0
-  const buffers: Uint8Array[] = []
-  const warn = (message: string) => emit({ stage: 'models', progress: 0.02 + (completed / totalBytes) * 0.28, message })
-  const report = (file: string, extra = '') => (loaded: number, total: number | null | undefined) => {
-    const chunkTotal = total ?? Number(files.find((f) => f.file === file)?.bytes ?? totalBytes)
-    const p = (completed + Math.min(loaded, Number(chunkTotal))) / totalBytes
-    emit({
-      stage: 'models', progress: 0.02 + p * 0.28,
-      message: `模型 ${file}${extra} · ${(p * 100).toFixed(0)}%`,
-    })
-  }
-  for (const file of files) {
-    const fileVersion = file.sha256 ? file.sha256.slice(0, 16) : cacheVersion
-    const chunks = file.chunks
-    if (chunks?.length) {
-      const target = new Uint8Array(Number(file.bytes ?? chunks.reduce((n, c) => n + c.bytes, 0)))
-      const offsets = new Array<number>(chunks.length)
-      let running = 0
-      for (let ci = 0; ci < chunks.length; ci++) {
-        offsets[ci] = running
-        running += Number(chunks[ci].bytes ?? 0)
-      }
-      let nextChunk = 0
-      const workers = Array.from({ length: Math.min(4, chunks.length) }, async () => {
-        while (true) {
-          const ci = nextChunk++
-          if (ci >= chunks.length) return
-          const chunk = chunks[ci]
-          const data = await fetchWithProgress(
-            root + chunk.file, report(file.file, ` · 分片 ${ci + 1}/${chunks.length}`), undefined, true,
-            `duet/${fileVersion}/${file.file}/${chunk.file}`, warn,
-          )
-          target.set(new Uint8Array(data), offsets[ci])
-          completed += data.byteLength
-        }
-      })
-      await Promise.all(workers)
-      buffers.push(target)
-    } else {
-      const bytes = Number(file.bytes ?? 0)
-      if (bytes > 0) {
-        try {
-          const ranged = await fetchRangeFile(root + file.file, bytes, {
-            cacheKeyBase: `duet/${fileVersion}/${file.file}`,
-            onProgress: report(file.file),
-            onCacheWarning: warn,
-          })
-          buffers.push(ranged.buffer)
-          completed += bytes
-        } catch (error) {
-          if (!(error instanceof RangeNotSupportedError)) throw error
-          const data = await fetchWithProgress(root + file.file, report(file.file), undefined, true, `duet/${fileVersion}/${file.file}`, warn)
-          buffers.push(new Uint8Array(data))
-          completed += data.byteLength
-        }
-      } else {
-        const data = await fetchWithProgress(root + file.file, report(file.file), undefined, true, `duet/${fileVersion}/${file.file}`, warn)
-        buffers.push(new Uint8Array(data))
-        completed += data.byteLength
-      }
-    }
-  }
-  const [encoderBytes, stepBytes] = buffers
-  if (!encoderBytes || !stepBytes) throw new Error('DuET 模型包不完整。')
+  const files = await cachedAssets(await caches.open(cacheName('duetBase')), 'duetBase', root)
+  const encoderBytes = await readAsset('duetBase', root, files[0])
+  emit({ stage: 'models', progress: 0.2, message: '读取 DuET 解码器' })
+  const stepBytes = await readAsset('duetBase', root, files[1])
   // ORT WebGPU currently introduces severe FP32 numerical drift in duet-encoder.onnx
   // (up to ~4.0 on memory_frame / ~0.96 on beat_probs), causing wrong durations and bar drift.
   // WASM SIMD FP32 is bit-accurate with PyTorch / author's Space and runs duet-step ~5.6x faster.
@@ -478,15 +409,7 @@ self.onmessage = async (event: MessageEvent) => {
   }
   if (data.type !== 'run') return
   try {
-    let sessions: Sessions
-    try {
-      sessions = await loadSessions(data.modelBase, emit)
-    } catch (primaryError) {
-      if (!data.fallbackBase || data.fallbackBase === data.modelBase) throw primaryError
-      cached = null
-      emit({ stage: 'models', progress: 0.02, message: `主模型源不可用，切换备用源：${primaryError instanceof Error ? primaryError.message : String(primaryError)}` })
-      sessions = await loadSessions(data.fallbackBase, emit)
-    }
+    const sessions = await loadSessions(data.modelBase, emit)
     const result = await runDuet(sessions, data.notes, data.pedal ?? [], Number(data.duration ?? 0), emit)
     emit({ stage: 'done', progress: 1, message: 'DuET 推理完成' })
     self.postMessage({ type: 'result', id: data.id, result })
