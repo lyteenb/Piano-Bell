@@ -4,7 +4,7 @@
   Cross-Origin-Resource-Policy: same-origin
   X-Content-Type-Options: nosniff
   Referrer-Policy: strict-origin-when-cross-origin
-  Permissions-Policy: microphone=(), camera=(), geolocation=(), midi=(self), local-network=(), loopback-network=(), local-network-access=()
+  Permissions-Policy: microphone=(), camera=(), geolocation=(), midi=(self)
 
 /assets/*
   Cache-Control: public, max-age=31536000, immutable

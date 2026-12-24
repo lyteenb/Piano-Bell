@@ -15,17 +15,20 @@ export async function fromSource<T>(pack: Pack, base: string, file: string, cons
     urls.unshift(remembered)
   }
   let last: unknown
+  let networkFailure = false
   for (let attempt = 0; attempt < 2; attempt++) {
     for (const root of urls) {
       if (signal?.aborted) throw new DOMException('已取消', 'AbortError')
       const controller = new AbortController()
       const abort = () => controller.abort()
       signal?.addEventListener('abort', abort, { once: true })
+      let receivedHeaders = false
       let timer = setTimeout(() => controller.abort(), 15000)
       try {
         const response = await fetch(root + file, {
           mode: 'cors', headers: range ? { Range: range } : {}, signal: controller.signal,
         })
+        receivedHeaders = true
         clearTimeout(timer)
         if (!response.ok || response.headers.get('Content-Type')?.includes('text/html')) throw new Error('HTTP ' + response.status)
         timer = setTimeout(abort, range ? 600000 : 180000)
@@ -34,6 +37,8 @@ export async function fromSource<T>(pack: Pack, base: string, file: string, cons
         return result
       } catch (error) {
         if (error instanceof DOMException && error.name === 'QuotaExceededError') throw error
+        // Browsers report policy denials and CORS failures alike as fetch errors.
+        if (!receivedHeaders && error instanceof TypeError) networkFailure = true
         last = error
       } finally {
         signal?.removeEventListener('abort', abort)
@@ -41,7 +46,10 @@ export async function fromSource<T>(pack: Pack, base: string, file: string, cons
       }
     }
   }
-  throw new Error(file + ' 下载失败，请检查模型源或展开「手动下载与导入」。' + (last instanceof Error ? last.message : ''))
+  if (networkFailure) {
+    throw new Error(file + ' 下载失败。请检查网络和模型源。如果浏览器曾拦截访问，请点击地址栏旁的站点图标，打开「网站设置」，允许本站「访问此设备上的其他应用和服务」或「本地网络访问」，刷新后重试。没有该选项或仍无法下载时，请展开「手动下载与导入」。')
+  }
+  throw new Error(file + ' 下载失败。' + (last instanceof Error ? last.message + '。' : '') + '请检查模型源或展开「手动下载与导入」。')
 }
 
 export function validate(pack: Pack, file: string, bytes: ArrayBuffer, expected: number) {

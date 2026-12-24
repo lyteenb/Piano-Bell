@@ -6,7 +6,7 @@ const SECURITY_HEADERS: Record<string, string> = {
   'Cross-Origin-Resource-Policy': 'same-origin',
   'X-Content-Type-Options': 'nosniff',
   'Referrer-Policy': 'strict-origin-when-cross-origin',
-  'Permissions-Policy': 'microphone=(), camera=(), geolocation=(), midi=(self), local-network=(), loopback-network=(), local-network-access=()',
+  'Permissions-Policy': 'microphone=(), camera=(), geolocation=(), midi=(self)',
 }
 
 export default {
