@@ -1,3 +1,4 @@
+import { Loader } from '@mantine/core'
 import { forwardRef, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react'
 import { OpenSheetMusicDisplay } from 'opensheetmusicdisplay'
 import type { EngravedBar, SyncMap } from '../lib/types'
@@ -498,6 +499,7 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
       onClick={handleClick}
     >
       {!musicxml && <div className="score-empty">完成 DuET 规范化后，这里会显示可读乐谱。</div>}
+      {musicxml && !ready && !error && <div className="score-loading-overlay" role="status"><Loader size="sm" color="felt" /><span>正在排版乐谱…</span></div>}
       {error && <div className="score-error">乐谱渲染失败：{error}</div>}
       <div ref={trackRef} className="score-strip-track">
         <div ref={hostRef} className="score-osmd-host" aria-label="MusicXML 乐谱" />

@@ -516,7 +516,8 @@ export class ScoreStripRasterizer {
 
     const boxW = Math.max(240, stageW * Math.max(0.3, Math.min(1, scoreSettings.width)))
     const boxX = (stageW - boxW) * 0.5
-    const boxH = Math.max(130, Math.min(stageH * 0.26, 235 * (stageH / 1080)))
+    const scoreScale = Math.max(0.5, Math.min(1.8, scoreSettings.scale ?? 1))
+    const boxH = Math.max(90, Math.min(stageH * Math.min(0.58, 0.26 * scoreScale), 235 * scoreScale * (stageH / 1080)))
     const boxY = Math.max(16 * (stageH / 1080), stageH * Math.max(0, Math.min(0.55, scoreSettings.y)))
     const padX = 12 * (stageH / 1080)
     const padY = 8 * (stageH / 1080)

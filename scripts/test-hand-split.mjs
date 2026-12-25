@@ -656,7 +656,7 @@ assert.deepEqual(bestPreviousLines([0, 0, 0]), [0, 1, 2])
     lookAheadSeconds: 5,
     introEnabled: false,
   })
-  assert.equal(preview.keyboard.y, 804 / 1080)
+  assert.equal(preview.keyboard.y, (1080 - 248) / 1080)
   assert.equal(preview.keyboard.height, 248 / 1080)
   assert.equal(preview.lookAheadSeconds, 5)
   assert.equal(preview.introEnabled, false)

@@ -33,7 +33,7 @@ export function InfoTip({ children, label = '查看说明', width = 340 }: InfoT
           <IconHelpCircle size={17} stroke={1.8} />
         </ActionIcon>
       </Popover.Target>
-      <Popover.Dropdown className="info-tip-panel" onKeyDown={closeOnEscape}>
+      <Popover.Dropdown className="info-tip-panel" tabIndex={-1} onKeyDown={closeOnEscape}>
         {typeof children === 'string' ? <Text size="xs" lh={1.65}>{children}</Text> : children}
       </Popover.Dropdown>
     </Popover>

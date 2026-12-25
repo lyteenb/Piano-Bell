@@ -51,7 +51,7 @@ function formatBytes(bytes: number): string {
   return `${bytes} B`
 }
 
-export function MediaClipModal({ duetReady, opened, file, url, kind, onCancel, onDismiss, onConfirm }: MediaClipModalProps) {
+export function MediaClipModal({ duetReady, opened, file, url, kind, onCancel, onDismiss: _onDismiss, onConfirm }: MediaClipModalProps) {
   const mediaRef = useRef<HTMLMediaElement | null>(null)
   const timelineRef = useRef<HTMLDivElement>(null)
   const durationRef = useRef(0)
@@ -242,6 +242,7 @@ export function MediaClipModal({ duetReady, opened, file, url, kind, onCancel, o
     event.stopPropagation()
     const timeline = timelineRef.current
     if (!timeline) return
+    event.currentTarget.setPointerCapture?.(event.pointerId)
     pausePreview()
     const rect = timeline.getBoundingClientRect()
     const dragMin = Math.min(MIN_CLIP_SECONDS, duration)
@@ -285,11 +286,6 @@ export function MediaClipModal({ duetReady, opened, file, url, kind, onCancel, o
     onCancel()
   }
 
-  const handleDismiss = () => {
-    pausePreview()
-    onDismiss()
-  }
-
   const canConfirm = !prepareError && duration > 0 && end - start >= MIN_CLIP_SECONDS - 0.01
 
   const handleConfirm = () => {
@@ -314,7 +310,7 @@ export function MediaClipModal({ duetReady, opened, file, url, kind, onCancel, o
   return (
     <Modal
       opened={opened}
-      onClose={handleDismiss}
+      onClose={handleCancel}
       title="选择处理片段"
       size="860px"
       centered
@@ -384,12 +380,12 @@ export function MediaClipModal({ duetReady, opened, file, url, kind, onCancel, o
               </div>
               {duration > 0 && (
                 <>
-                  <button type="button" className="clip-handle" style={{ left: `${startPercent}%` }} aria-label="开始点" onPointerDown={(event) => beginDrag('start', event)} onKeyDown={(event) => nudgeHandle('start', event)} />
-                  <button type="button" className="clip-handle" style={{ left: `${endPercent}%` }} aria-label="结束点" onPointerDown={(event) => beginDrag('end', event)} onKeyDown={(event) => nudgeHandle('end', event)} />
+                  <button type="button" className="clip-handle" style={{ left: `${startPercent}%`, zIndex: startPercent > 88 ? 7 : 5 }} aria-label="开始点" onPointerDown={(event) => beginDrag('start', event)} onKeyDown={(event) => nudgeHandle('start', event)} />
+                  <button type="button" className="clip-handle" style={{ left: `${endPercent}%`, zIndex: startPercent > 88 ? 5 : 6 }} aria-label="结束点" onPointerDown={(event) => beginDrag('end', event)} onKeyDown={(event) => nudgeHandle('end', event)} />
                 </>
               )}
             </div>
-            <div className="clip-ticks"><span>00:00</span><span>{formatClock(duration)}</span></div>
+            <div className="clip-ticks"><span>0:00</span><span>{formatClock(duration)}</span></div>
           </div>
 
           <Group justify="space-between" align="flex-end" className="clip-controls">
@@ -404,16 +400,18 @@ export function MediaClipModal({ duetReady, opened, file, url, kind, onCancel, o
             </Group>
             <Group gap="sm" align="flex-end" wrap="wrap">
               <NumberInput
-                size="xs" w={108} label="开始 (秒)" min={0}
+                size="xs" w={108} label="开始 (秒)" min={0} clampBehavior="blur"
                 max={Math.max(0, duration - Math.min(MIN_CLIP_SECONDS, duration))}
                 step={0.1} decimalScale={2} value={duration > 0 ? Number(start.toFixed(2)) : ''} disabled={duration <= 0}
-                onChange={(value) => { if (value !== '') updateStart(Number(value)) }}
+                onBlur={(e) => { const n = Number(e.currentTarget.value); if (e.currentTarget.value !== '' && Number.isFinite(n)) updateStart(n) }}
+                onKeyDown={(e) => { if (e.key === 'Enter') { const n = Number(e.currentTarget.value); if (e.currentTarget.value !== '' && Number.isFinite(n)) updateStart(n) } }}
               />
               <NumberInput
-                size="xs" w={108} label="结束 (秒)"
+                size="xs" w={108} label="结束 (秒)" clampBehavior="blur"
                 min={Math.min(duration, start + clipMin)} max={duration}
                 step={0.1} decimalScale={2} value={duration > 0 ? Number(end.toFixed(2)) : ''} disabled={duration <= 0}
-                onChange={(value) => { if (value !== '') updateEnd(Number(value)) }}
+                onBlur={(e) => { const n = Number(e.currentTarget.value); if (e.currentTarget.value !== '' && Number.isFinite(n)) updateEnd(n) }}
+                onKeyDown={(e) => { if (e.key === 'Enter') { const n = Number(e.currentTarget.value); if (e.currentTarget.value !== '' && Number.isFinite(n)) updateEnd(n) } }}
               />
               <div className="clip-duration-chip">
                 <span>片段时长</span>
@@ -445,12 +443,12 @@ export function MediaClipModal({ duetReady, opened, file, url, kind, onCancel, o
             </Alert>
           )}
 
-          <Group justify="flex-end" gap="sm">
+          <div className="clip-modal-footer">
             <Button variant="default" onClick={handleCancel}>取消</Button>
             <Button color="felt" onClick={handleConfirm} disabled={!canConfirm}>
               {skipDuet ? '开始转写并进入瀑布流' : '开始转写与生成乐谱'}
             </Button>
-          </Group>
+          </div>
         </Stack>
       )}
     </Modal>

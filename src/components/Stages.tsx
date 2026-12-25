@@ -47,54 +47,78 @@ export function InputStage({ canInfer, transkunReady, duetReady, onModels, dragg
   onImportProject: (file: File) => void
 }) {
   const inputRef = useRef<HTMLInputElement>(null)
+  const midiInputRef = useRef<HTMLInputElement>(null)
   const mediaRef = useRef<HTMLInputElement>(null)
   const projectInputRef = useRef<HTMLInputElement>(null)
+  const [showAllProjects, setShowAllProjects] = useState(false)
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null)
+  const visibleProjects = showAllProjects ? recent : recent.slice(0, 8)
   return (
     <div className="stage-scroll">
       <div className="stage-container input-stage">
         <section className="input-hero">
           <div className="hero-copy">
-            <Popover position="bottom-start" shadow="md" radius="lg" withArrow transitionProps={{ duration: 0 }}>
-              <Popover.Target>
-                <button type="button" className="eyebrow candy-name">
-                  Princess Bubblegum <IconCrown size={17} aria-hidden />
-                </button>
-              </Popover.Target>
-              <Popover.Dropdown className="candy-card">
-                <img src={bubblegum} alt="Adventure Time · 泡泡糖公主挥手" width={148} height={196} />
-                <strong>Greetings from Ooo!</strong>
-                <small>Adventure Time · Princess Bubblegum</small>
-              </Popover.Dropdown>
-            </Popover>
-            <div className="hero-title-row">
-              <h1>把一段演奏，铺成<wbr />能看、能听、能改的谱。</h1>
-              <InfoTip label="了解 Piano Bell 的端侧流程" width={400}>
+            <div className="hero-eyebrow-row">
+              <Popover position="bottom-start" shadow="md" radius="lg" withArrow transitionProps={{ duration: 0 }}>
+                <Popover.Target>
+                  <button type="button" className="eyebrow candy-name">
+                    Princess Bubblegum <IconCrown size={16} aria-hidden />
+                  </button>
+                </Popover.Target>
+                <Popover.Dropdown className="candy-card">
+                  <img src={bubblegum} alt="Adventure Time · 泡泡糖公主挥手" width={148} height={196} />
+                  <strong>Greetings from Ooo!</strong>
+                  <small>Adventure Time · Princess Bubblegum</small>
+                </Popover.Dropdown>
+              </Popover>
+              <InfoTip label="了解 Piano Bell 的端侧流程" width={360}>
                 <Stack gap={6}>
-                  <Text size="xs">音频、视频或 MIDI 只在当前浏览器处理。Transkun 转写、DuET 规范化、五线谱排版、Trifle 瀑布流与视频导出，一条工作台完成。</Text>
-                  <Text size="xs">不上传文件 · 不使用 Workers AI · 模型按需从 hf-mirror / Hugging Face 下载。</Text>
+                  <Text size="xs">音频、视频或 MIDI 只在当前浏览器处理。Transkun 转写、DuET 规范化、五线谱排版、瀑布流与视频导出，一条工作台完成。</Text>
+                  <Text size="xs">不上传文件 · 模型按需从镜像 / Hugging Face 下载。</Text>
                 </Stack>
               </InfoTip>
             </div>
+            <div className="hero-title-row">
+              <h1>把一段演奏，<br />铺成能看、能听、能改的谱。</h1>
+            </div>
             <Group className="import-actions" mt="lg">
-              <Button size="md" color="felt" leftSection={<IconFileUpload size={18} />} disabled={!transkunReady} onClick={() => mediaRef.current?.click()}>选择音频 / 视频</Button>
-              <Button size="md" color="felt" leftSection={<IconFileMusic size={18} />} onClick={() => inputRef.current?.click()}>导入 MIDI</Button>
-              <Button size="md" variant="subtle" color="gray" leftSection={<IconDeviceFloppy size={16} />} onClick={() => projectInputRef.current?.click()}>导入项目包</Button>
+              <Button
+                size="md"
+                color={transkunReady ? 'felt' : 'gray'}
+                variant={transkunReady ? 'filled' : 'default'}
+                leftSection={<IconFileUpload size={18} />}
+                onClick={() => transkunReady ? mediaRef.current?.click() : onModels()}
+                title={transkunReady ? undefined : '需先下载 Transkun 模型，点击打开模型设置'}
+              >
+                选择音频 / 视频
+              </Button>
+              <Button
+                size="md"
+                color="felt"
+                variant={transkunReady ? 'light' : 'filled'}
+                leftSection={<IconFileMusic size={18} />}
+                onClick={() => midiInputRef.current?.click()}
+              >
+                导入 MIDI
+              </Button>
+              <Button size="md" variant="default" leftSection={<IconDeviceFloppy size={16} />} onClick={() => projectInputRef.current?.click()}>导入项目包</Button>
             </Group>
-            {(!transkunReady || !duetReady) && <Group gap="xs" mt="xs">
-              <Text size="xs" c="dimmed">{!canInfer ? '浏览器缺少 WASM SIMD，无法转写和制谱。' : [!transkunReady && '音视频转写需 Transkun。', !duetReady && '生成乐谱需 DuET。']}MIDI 可直接跟弹。</Text>
-              <Button size="compact-xs" variant="subtle" color="felt" onClick={onModels}>管理模型</Button>
+            {(!transkunReady || !duetReady) && <Group gap={8} mt="sm" wrap="wrap" align="center">
+              <Text size="xs" c="dimmed">{!canInfer ? '浏览器缺少 WASM SIMD，无法转写和制谱。' : [!transkunReady && '音视频转写需 Transkun', !duetReady && '生成乐谱需 DuET'].filter(Boolean).join(' · ') + '，'}MIDI 可直接跟弹。</Text>
+              <Button size="compact-sm" variant="subtle" color="felt" onClick={onModels}>管理模型</Button>
             </Group>}
             <input ref={mediaRef} hidden type="file" disabled={!transkunReady} accept=".wav,.mp3,.flac,.ogg,.m4a,.aac,.mp4,.mov,.m4v,.webm,.mkv,audio/*,video/*" onChange={e => { const file = e.currentTarget.files?.[0]; if (file) onFile(file); e.currentTarget.value = '' }} />
+            <input ref={midiInputRef} hidden type="file" accept=".mid,.midi,audio/midi" onChange={(e) => { const f = e.currentTarget.files?.[0]; if (f) onFile(f); e.currentTarget.value = '' }} />
             <input ref={projectInputRef} hidden type="file" accept=".zip,.pianobell.zip,application/zip" onChange={(e) => { const f = e.currentTarget.files?.[0]; if (f) onImportProject(f); e.currentTarget.value = '' }} />
-            <input ref={inputRef} hidden type="file" accept={transkunReady ? '.mid,.midi,audio/*,video/*,.mkv' : '.mid,.midi,audio/midi'} onChange={(e) => { const f = e.currentTarget.files?.[0]; if (f) onFile(f); e.currentTarget.value = '' }} />
+            <input ref={inputRef} hidden type="file" accept={transkunReady ? '.mid,.midi,audio/*,video/*,.mkv,.zip,.pianobell.zip' : '.mid,.midi,audio/midi,.zip,.pianobell.zip'} onChange={(e) => { const f = e.currentTarget.files?.[0]; if (f) onFile(f); e.currentTarget.value = '' }} />
           </div>
-          <div className={`drop-panel ${dragging ? 'is-dragging' : ''}`} onDragOver={(e) => { e.preventDefault(); onDragState(true) }} onDragLeave={() => onDragState(false)} onDrop={(e) => { e.preventDefault(); onDragState(false); const f = e.dataTransfer.files?.[0]; if (f) onFile(f) }} onClick={() => inputRef.current?.click()} role="button" tabIndex={0} onKeyDown={(e) => { if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) inputRef.current?.click() }}>
+          <div className={`drop-panel ${dragging ? 'is-dragging' : ''} drop-touch-hide`} onDragOver={(e) => { e.preventDefault(); onDragState(true) }} onDragLeave={() => onDragState(false)} onDrop={(e) => { e.preventDefault(); onDragState(false); const f = e.dataTransfer.files?.[0]; if (f) onFile(f) }} onClick={() => inputRef.current?.click()} role="button" tabIndex={0} onKeyDown={(e) => { if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); inputRef.current?.click() } }}>
             <div className="drop-roll" aria-hidden><span /><span /><span /><span /><span /><span /><span /><span /><span /><span /></div>
             <div className="drop-copy">
               <ThemeIcon size={44} radius="xl" color="felt" variant="light"><IconFileMusic size={24} /></ThemeIcon>
-              <strong className="drop-desktop">{transkunReady ? '拖入音频、视频或 MIDI' : '拖入 MIDI'}</strong>
-              <strong className="drop-touch">{transkunReady ? '轻触选择音频、视频或 MIDI' : '轻触选择 MIDI'}</strong>
-              <span>{transkunReady ? 'WAV / MP3 / FLAC / M4A / MP4 / MOV / WebM / MID' : 'MID / MIDI'}</span>
+              <strong className="drop-desktop">{transkunReady ? '拖入音频、视频、MIDI 或项目包' : '拖入 MIDI 或项目包'}</strong>
+              <strong className="drop-touch">{transkunReady ? '轻触选择文件' : '轻触选择 MIDI 或项目包'}</strong>
+              <span>{transkunReady ? 'WAV / MP3 / FLAC / M4A / MP4 / MOV / WebM / MID / .PIANOBELL.ZIP' : 'MID / MIDI / .PIANOBELL.ZIP'}</span>
             </div>
           </div>
         </section>
@@ -104,18 +128,38 @@ export function InputStage({ canInfer, transkunReady, duetReady, onModels, dragg
           {recent.length === 0 ? (
             <div className="library-empty"><IconHistory size={22} /><div><strong>还没有本机项目</strong></div></div>
           ) : (
-            <div className="project-list">
-              {recent.slice(0, 8).map((p) => (
-                <div className="project-row" key={p.id}>
-                  <button className="project-open" onClick={() => onOpenProject(p)}>
-                    <ThemeIcon variant="light" color={p.sourceKind === 'midi' ? 'brass' : 'teal'} radius="lg"><IconFileMusic size={18} /></ThemeIcon>
-                    <span className="project-meta"><strong>{p.name}</strong><small>{p.sourceKind.toUpperCase()} · {formatDuration(p.duration)} · {new Date(p.updatedAt).toLocaleString('zh-CN')}</small></span>
-                    <Badge variant="dot" color={p.duet ? 'teal' : 'gray'}>{p.duet ? '乐谱已生成' : '仅演奏'}</Badge>
-                  </button>
-                  <Tooltip label="删除本机项目"><ActionIcon variant="subtle" color="gray" onClick={() => onDeleteProject(p.id)}><IconTrash size={16} /></ActionIcon></Tooltip>
-                </div>
-              ))}
-            </div>
+            <>
+              <div className="project-list">
+                {visibleProjects.map((p) => (
+                  <div className="project-row" key={p.id}>
+                    <button className="project-open" onClick={() => onOpenProject(p)}>
+                      <ThemeIcon variant="light" color={p.sourceKind === 'midi' ? 'brass' : 'teal'} radius="lg"><IconFileMusic size={18} /></ThemeIcon>
+                      <span className="project-meta"><strong>{p.name}</strong><small>{p.sourceKind.toUpperCase()} · {formatDuration(p.duration)} · {new Date(p.updatedAt).toLocaleString('zh-CN')}</small></span>
+                      <Badge variant="dot" color={p.duet ? 'teal' : 'gray'}>{p.duet ? '乐谱已生成' : '仅演奏'}</Badge>
+                    </button>
+                    {confirmDeleteId === p.id ? (
+                      <div className="project-delete-confirm">
+                        <Button size="compact-sm" color="red" variant="filled" onClick={() => { setConfirmDeleteId(null); onDeleteProject(p.id) }}>确认删除</Button>
+                        <Button size="compact-sm" variant="default" onClick={() => setConfirmDeleteId(null)}>取消</Button>
+                      </div>
+                    ) : (
+                      <Tooltip label="删除本机项目">
+                        <ActionIcon className="project-delete-btn" variant="subtle" color="gray" size="md" aria-label={`删除项目 ${p.name}`} onClick={() => setConfirmDeleteId(p.id)}>
+                          <IconTrash size={16} />
+                        </ActionIcon>
+                      </Tooltip>
+                    )}
+                  </div>
+                ))}
+              </div>
+              {recent.length > 8 && (
+                <Group justify="center" mt="sm">
+                  <Button size="xs" variant="default" onClick={() => setShowAllProjects((v) => !v)}>
+                    {showAllProjects ? '收起' : `展开全部（${recent.length} 个）`}
+                  </Button>
+                </Group>
+              )}
+            </>
           )}
         </section>
       </div>
@@ -123,7 +167,7 @@ export function InputStage({ canInfer, transkunReady, duetReady, onModels, dragg
   )
 }
 
-export function TranscribeStage({ duetReady, busy, progress, waveform, performance, hasTranskun, hasDuet, skipDuet, onRetryDuet, onCancel, error }: {
+export function TranscribeStage({ duetReady, busy, progress, waveform, performance, hasTranskun, hasDuet, skipDuet, onRetryDuet, onCancel, onBackToInput, onNext, error }: {
   busy: boolean
   progress: { stage: string; progress: number; message: string; step?: string }
   waveform: number[]
@@ -134,6 +178,8 @@ export function TranscribeStage({ duetReady, busy, progress, waveform, performan
   duetReady: boolean
   onRetryDuet: () => void
   onCancel?: () => void
+  onBackToInput?: () => void
+  onNext?: () => void
   error: string | null
 }) {
   const skippedComplete = !busy && skipDuet && hasTranskun && !hasDuet
@@ -155,9 +201,14 @@ export function TranscribeStage({ duetReady, busy, progress, waveform, performan
       {error && <Alert color="red" icon={<IconAlertCircle size={18} />} title="处理失败"><Text size="sm">{error}</Text></Alert>}
       <div className="transcribe-grid">
         <Paper className="wave-panel" radius="md" p="lg">
-          <Group justify="space-between"><div><h3>{performance?.name || '等待音频'}</h3></div><Badge leftSection={<IconWaveSine size={13} />} variant="light" color="teal">{performance ? `${performance.notes.length} 个音符` : '尚无音符'}</Badge></Group>
+          <Group justify="space-between" wrap="nowrap" gap="xs">
+            <div style={{ minWidth: 0, flex: 1 }}>
+              <h3 style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', marginBottom: 0 }} title={performance?.name || '等待音频'}>{performance?.name || '等待音频'}</h3>
+            </div>
+            <Badge style={{ flexShrink: 0 }} leftSection={<IconWaveSine size={13} />} variant="light" color="teal">{performance ? `${performance.notes.length} 个音符` : '尚无音符'}</Badge>
+          </Group>
           <div className="waveform-bars" aria-label="音频波形">{waveform.length ? waveform.map((v, i) => <span key={i} style={{ height: `${Math.max(4, v * 100)}%` }} />) : Array.from({ length: 96 }, (_, i) => <span key={i} style={{ height: `${20 + Math.sin(i * 0.52) * 12 + ((i * 17) % 19)}%` }} />)}</div>
-          <div className="wave-axis"><span>00:00</span><span>{formatDuration(performance?.duration ?? 0)}</span></div>
+          <div className="wave-axis"><span>0:00</span><span>{formatDuration(performance?.duration ?? 0)}</span></div>
           <OfflineDinoGame />
         </Paper>
         <Paper className="pipeline-panel" radius="md" p="lg">
@@ -183,7 +234,23 @@ export function TranscribeStage({ duetReady, busy, progress, waveform, performan
           </Stack>
           <div className="pipeline-progress"><Group justify="space-between" mb={6}><Text size="xs">{pipelineStatus}</Text><Text size="xs" className="mono">{Math.round(displayProgress * 100)}%</Text></Group><Progress value={displayProgress * 100} color={progressColor} size="md" radius="xl" /></div>
           {busy && onCancel && <Button mt="sm" size="xs" variant="light" color="gray" onClick={onCancel}>取消当前任务</Button>}
-          {!busy && performance && !error && <Button mt="md" color="felt" rightSection={<IconArrowRight size={16} />} disabled={!duetReady} title={duetReady ? undefined : '请先下载 DuET'} onClick={onRetryDuet} leftSection={<IconRefresh size={15} />}>{hasDuet ? '重新运行 DuET 全流程' : skipDuet ? '改用 DuET 生成乐谱' : '使用 DuET 继续生成乐谱'}</Button>}
+          {!busy && (
+            <Group gap="sm" mt="md" wrap="wrap" align="center">
+              {!error && (hasDuet || skippedComplete) && onNext && (
+                <Button color="felt" rightSection={<IconArrowRight size={16} />} onClick={onNext}>
+                  {hasDuet ? '前往整理与乐谱' : '进入演奏瀑布流'}
+                </Button>
+              )}
+              {error && !performance && onBackToInput && (
+                <Button variant="default" onClick={onBackToInput}>返回输入重新选择</Button>
+              )}
+              {performance && (
+                <Button color={error ? 'felt' : 'gray'} variant={error ? 'filled' : 'default'} rightSection={<IconArrowRight size={16} />} disabled={!duetReady} title={duetReady ? undefined : '请先下载 DuET'} onClick={onRetryDuet} leftSection={<IconRefresh size={15} />}>
+                  {error ? '重试 DuET' : hasDuet ? '重新运行 DuET 全流程' : skipDuet ? '改用 DuET 生成乐谱' : '使用 DuET 继续生成乐谱'}
+                </Button>
+              )}
+            </Group>
+          )}
         </Paper>
       </div>
     </div></div>
@@ -255,7 +322,7 @@ function OptionScopeTag({ scope }: { scope: HandSplitScope | 'cleanup' }) {
 }
 
 function HandSplitFieldLabel({ field }: { field: HandSplitField }) {
-  return <span>{field.label}<OptionScopeTag scope={field.scope} /></span>
+  return <span title={field.label}>{field.label}<OptionScopeTag scope={field.scope} /></span>
 }
 
 // Always-visible core constraints: shared by cleanup where applicable, plus the split comfort span.
@@ -333,6 +400,27 @@ export function ReviewStage({ duetReady, raw, playback, cleaned, cleanup, engrav
   onOpenScore: () => void
 }) {
   const [advancedOpen, setAdvancedOpen] = useState(false)
+  const standaloneDraftRef = useRef({ enabled: cleanup.enabled, splitHands: cleanup.splitHands })
+  const appliedEngravingRef = useRef<string>(JSON.stringify(engraving))
+  useEffect(() => {
+    appliedEngravingRef.current = JSON.stringify(duet?.engravingConfig ?? engraving)
+  }, [duet])
+  const engraveDirty = !!duet && JSON.stringify(engraving) !== appliedEngravingRef.current
+  const reviewKindLabels: Record<string, string> = {
+    displaced: '时值偏移',
+    DISPLACED: '时值偏移',
+    chord: '和弦对齐',
+    CHORD: '和弦对齐',
+    voice: '声部归属',
+    VOICE: '声部归属',
+    pitch: '音高拼写',
+    PITCH: '音高拼写',
+    rhythm: '节奏量化',
+    RHYTHM: '节奏量化',
+  }
+  const reviewPriorityLabels: Record<string, string> = {
+    high: '高', HIGH: '高', medium: '中', MEDIUM: '中', low: '低', LOW: '低',
+  }
   const setCleanup = (patch: Partial<CleanupOptions>) => onCleanupChange({ ...cleanup, ...patch })
   const updateHandSplit = (key: keyof HandSplitOptions, value: number) => {
     setCleanup({ handSplit: normalizeHandSplitOptions({ ...cleanup.handSplit, [key]: value }, cleanup.handSplit) })
@@ -356,7 +444,6 @@ export function ReviewStage({ duetReady, raw, playback, cleaned, cleanup, engrav
     )
   }
   const duetModeActive = !skipDuet && cleanup.useDuetMidi
-  const standaloneDisabled = duetModeActive
   const anyCleanupRulesActive = duetModeActive ? cleanup.cleanDuetMidi : cleanup.enabled
   const showSharedParams = duetModeActive ? cleanup.cleanDuetMidi : (cleanup.splitHands || cleanup.enabled)
   const handCounts = {
@@ -438,158 +525,160 @@ export function ReviewStage({ duetReady, raw, playback, cleaned, cleanup, engrav
       <div className="review-grid">
         <div className="review-main">
           <Paper className="roll-paper" radius="md" p="md">
-            <Group justify="space-between" mb="sm">
+            <Group justify="space-between" mb="sm" gap="xs" wrap="wrap">
               <div><h3>原始 MIDI <span className="muted">/</span> 当前播放与导出版本</h3></div>
-              <Group gap={8}>
-                <Badge color="teal" variant="light">细线：原始</Badge>
+              <Group gap={6} wrap="wrap">
+                <Badge color="cyan" variant="light"><span className="midi-legend-dot right" />右手</Badge>
+                <Badge color="yellow" variant="light"><span className="midi-legend-dot left" />左手</Badge>
+                {anyCleanupRulesActive && <Badge color="gray" variant="light"><span className="midi-legend-dot raw" />细线：原始</Badge>}
                 <Badge color={duetModeActive ? 'teal' : anyCleanupRulesActive ? 'brass' : 'gray'} variant="light">{activeModeLabel}</Badge>
               </Group>
             </Group>
             <PianoRollPreview raw={raw} preview={playback} showGhost={anyCleanupRulesActive} height={320} />
-            <Group justify="space-between" mt="sm">
+            <Group justify="space-between" mt="sm" gap="xs" wrap="wrap">
               <Text size="xs" c="dimmed">DuET 输入：{raw?.notes.length ?? 0} 个音符</Text>
               <Text size="xs" c={anyCleanupRulesActive ? 'brass.8' : 'dimmed'}>乐谱 / 瀑布流 / 导出 MIDI：{playback?.notes.length ?? 0} 个音符</Text>
             </Group>
           </Paper>
 
-          <Paper className={`cleanup-paper duet-midi-paper ${skipDuet ? 'is-disabled-panel' : ''}`} radius="md" p="lg">
-            <div className="toggle-panel-head">
-              <div>
-                <div className="title-with-help">
-                  <h3>乐谱和瀑布流使用由 DuET 输出的 MIDI</h3>
-                  {skipDuet
-                    ? <Badge size="xs" variant="light" color="gray" ml={6}>已跳过 DuET</Badge>
-                    : <Badge size="xs" variant="light" color="teal" ml={6}>默认开启 · score.midi</Badge>}
-                </div>
-                <Text size="xs" c="dimmed" mt={4}>DuET 双轨 Beat-Mapped Sheet MIDI（staff_0 右手 / staff_1 左手）：保留原起音、原力度与踏板，仅规整音符长短。导出 MIDI 也会同步为此版本。</Text>
+          <Paper className="cleanup-paper midi-source-card" radius="md" p="lg">
+            <Stack gap="sm">
+              <Group justify="space-between" align="center" wrap="wrap" gap="xs">
+                <h3 style={{ margin: 0 }}>播放与导出 MIDI 来源</h3>
+                {skipDuet && <Badge size="sm" variant="light" color="gray">已跳过 DuET · 使用原始演奏 MIDI</Badge>}
+              </Group>
+              {!skipDuet && (
+                <SegmentedControl
+                  fullWidth
+                  size="sm"
+                  color="felt"
+                  aria-label="MIDI 来源"
+                  value={duetModeActive ? 'duet' : 'standalone'}
+                  onChange={(value) => {
+                    if (value === 'duet') {
+                      standaloneDraftRef.current = { enabled: cleanup.enabled, splitHands: cleanup.splitHands }
+                      setCleanup({ useDuetMidi: true, enabled: false, splitHands: false })
+                    } else {
+                      setCleanup({
+                        useDuetMidi: false,
+                        cleanDuetMidi: false,
+                        enabled: standaloneDraftRef.current.enabled,
+                        splitHands: standaloneDraftRef.current.splitHands,
+                      })
+                    }
+                  }}
+                  data={[
+                    { label: 'DuET 乐谱 MIDI (score.midi)', value: 'duet' },
+                    { label: '原始演奏 MIDI', value: 'standalone' },
+                  ]}
+                />
+              )}
+            </Stack>
+
+            {duetModeActive ? (
+              <div className="midi-source-body">
+                <Text size="xs" c="dimmed">DuET 双轨 Beat-Mapped Sheet MIDI（staff_0 右手 / staff_1 左手）：保留原起音、原力度与踏板，仅规整音符长短。导出 MIDI 同步为此版本。</Text>
                 <div className="duet-midi-notice">
                   <IconInfoCircle size={14} />
                   <span>提示：如需左右手建议开启，跟弹或者演示使用的话可以关闭。</span>
                 </div>
-              </div>
-              <Switch
-                size="lg"
-                color="felt"
-                disabled={skipDuet}
-                checked={duetModeActive}
-                onChange={(e) => {
-                  const checked = e.currentTarget.checked
-                  if (checked) setCleanup({ useDuetMidi: true, enabled: false, splitHands: false })
-                  else setCleanup({ useDuetMidi: false, cleanDuetMidi: false })
-                }}
-                aria-label="使用由 DuET 输出的 MIDI"
-              />
-            </div>
-
-            {duetModeActive && activeHandSplit && (
-              <div className="hand-split-counts" aria-label="DuET 左右手音符数">
-                <span>staff_1 左手 <strong className="mono">{activeHandSplit.left}</strong> 音</span>
-                <span>staff_0 右手 <strong className="mono">{activeHandSplit.right}</strong> 音</span>
-                {!duet && <span className="muted">（运行 DuET 后生效）</span>}
-              </div>
-            )}
-
-            {duetModeActive && (
-              <div className="cleanup-options duet-cleanup-subpanel">
-                <div className="toggle-panel-head">
-                  <div>
-                    <div className="title-with-help">
-                      <h3>同时开启 piano-midi-cleanup 处理 DuET 输出的 MIDI</h3>
-                      <Badge size="xs" variant="light" color="brass" ml={6}>默认关闭</Badge>
+                {activeHandSplit && (
+                  <div className="hand-split-counts" aria-label="DuET 左右手音符数">
+                    <span>staff_1 左手 <strong className="mono">{activeHandSplit.left}</strong> 音</span>
+                    <span>staff_0 右手 <strong className="mono">{activeHandSplit.right}</strong> 音</span>
+                    {!duet && <span className="muted">（运行 DuET 后生效）</span>}
+                  </div>
+                )}
+                <div className="cleanup-options">
+                  <div className="toggle-panel-head">
+                    <div>
+                      <div className="title-with-help">
+                        <h3>同时开启 piano-midi-cleanup 处理 DuET MIDI</h3>
+                        <InfoTip label="查看清理说明" width={360}>对 DuET 输出的 Beat-Mapped MIDI 执行轻量清理；左右手分手仍由 DuET 原生控制。</InfoTip>
+                      </div>
+                      <Text size="xs" c="dimmed" mt={4}>左右手分手由 DuET 原生分配 staff_0 / staff_1，此处无需重复开启分手。</Text>
                     </div>
-                    <Text size="xs" c="dimmed" mt={4}>对 DuET 输出的 Beat-Mapped MIDI 执行轻量清理；左右手分手仍由 DuET 原生控制。</Text>
+                    <Switch
+                      size="md"
+                      color="felt"
+                      checked={cleanup.cleanDuetMidi}
+                      onChange={(e) => setCleanup({ cleanDuetMidi: e.currentTarget.checked })}
+                      aria-label="同时用 piano-midi-cleanup 处理 DuET MIDI"
+                    />
                   </div>
-                  <Switch
-                    size="md"
-                    color="felt"
-                    checked={cleanup.cleanDuetMidi}
-                    onChange={(e) => setCleanup({ cleanDuetMidi: e.currentTarget.checked })}
-                    aria-label="同时用 piano-midi-cleanup 处理 DuET MIDI"
-                  />
+                  {cleanup.cleanDuetMidi && renderCleanupDetailControls()}
+                  {showSharedParams && renderAlgorithmPanel()}
                 </div>
-                <div className="duet-split-locked-row is-disabled-row">
-                  <div>
-                    <strong>piano-midi-cleanup 左右手分手</strong>
-                    <Text size="xs" c="dimmed">使用 DuET 输出的 MIDI 时保持关闭（已由 DuET 原生分配 staff_0 / staff_1）</Text>
+              </div>
+            ) : (
+              <div className="midi-source-body">
+                <Text size="xs" c="dimmed">左手 → 通道 3 · 右手 → 通道 1 · 导出 MIDI 将严格跟随此处开启的选项。</Text>
+                <div className="cleanup-options">
+                  <div className="toggle-panel-head">
+                    <div>
+                      <div className="title-with-help">
+                        <h3>左右手分手（MIDI 通道）</h3>
+                      </div>
+                      <Text size="xs" c="dimmed" mt={4}>使用 piano-midi-cleanup v1.5.19 算法划分左右手通道</Text>
+                    </div>
+                    <Switch
+                      size="md"
+                      color="felt"
+                      checked={cleanup.splitHands}
+                      onChange={(e) => {
+                        const checked = e.currentTarget.checked
+                        standaloneDraftRef.current.splitHands = checked
+                        setCleanup({ splitHands: checked })
+                      }}
+                      aria-label="左右手分手"
+                    />
                   </div>
-                  <Switch size="sm" color="felt" checked={false} disabled aria-label="DuET 模式下禁用 piano-midi-cleanup 左右手分手" />
+                  {cleanup.splitHands && activeHandSplit && (
+                    <div className="hand-split-counts" aria-label="左右手音符数">
+                      <span>左手 <strong className="mono">{activeHandSplit.left}</strong> 音</span>
+                      <span>右手 <strong className="mono">{activeHandSplit.right}</strong> 音</span>
+                    </div>
+                  )}
                 </div>
-                {cleanup.cleanDuetMidi && renderCleanupDetailControls()}
-                {showSharedParams && renderAlgorithmPanel()}
+
+                <div className="cleanup-options">
+                  <div className="toggle-panel-head">
+                    <div>
+                      <div className="title-with-help">
+                        <h3>轻量演奏清理</h3>
+                        <OptionScopeTag scope="cleanup" />
+                        <InfoTip label="查看轻量演奏清理说明" width={380}><Stack gap={8}><Text size="xs">只用于瀑布流与“导出 MIDI”。高音幻觉规则不移植，半音双音删除默认关闭，所有删除/截断都给出计数。</Text><Text size="xs">这些阈值主要来自 Pianotrans / Transkun 的真实曲目调参；可演奏性减音共用下方起音窗口、最多手指与硬跨度。DuET 始终读取原始 MIDI。</Text></Stack></InfoTip>
+                      </div>
+                      <Text size="xs" c="dimmed" mt={4}>过滤极短噪声与过弱误触，不影响 DuET 制谱输入。</Text>
+                    </div>
+                    <Switch
+                      size="md"
+                      color="felt"
+                      checked={cleanup.enabled}
+                      onChange={(e) => {
+                        const checked = e.currentTarget.checked
+                        standaloneDraftRef.current.enabled = checked
+                        setCleanup({ enabled: checked })
+                      }}
+                      aria-label="启用轻量演奏清理"
+                    />
+                  </div>
+                  {cleanup.enabled && renderCleanupDetailControls()}
+                </div>
+                {(cleanup.splitHands || cleanup.enabled) && renderAlgorithmPanel()}
               </div>
             )}
-          </Paper>
-
-          <Paper className={`cleanup-paper ${standaloneDisabled ? 'is-disabled-panel' : ''}`} radius="md" p="lg" aria-disabled={standaloneDisabled}>
-            <div className="toggle-panel-head">
-              <div>
-                <div className="title-with-help">
-                  <h3>独立 piano-midi-cleanup（原始演奏 MIDI）</h3>
-                  {standaloneDisabled
-                    ? <Badge size="xs" variant="light" color="gray" ml={6}>已关闭（与 DuET MIDI 互斥）</Badge>
-                    : skipDuet
-                      ? <Badge size="xs" variant="light" color="teal" ml={6}>跳过 DuET · 分手默认开启</Badge>
-                      : <Badge size="xs" variant="light" color="gray" ml={6}>默认关闭</Badge>}
-                </div>
-                <Text size="xs" c="dimmed" mt={4}>
-                  {standaloneDisabled
-                    ? '当前已开启“使用 DuET 输出的 MIDI”，此独立模块已自动关闭并置灰。关闭上方开关即可重新启用。'
-                    : '左手 → 通道 3 · 右手 → 通道 1 · 导出 MIDI 将严格跟随此处开启的选项'}
-                </Text>
-              </div>
-            </div>
-
-            <div className="cleanup-options">
-              <div className="toggle-panel-head">
-                <div>
-                  <div className="title-with-help">
-                    <h3>左右手分手（MIDI 通道）</h3>
-                    {skipDuet && <Badge size="xs" variant="light" color="teal" ml={6}>默认开启</Badge>}
-                  </div>
-                  <Text size="xs" c="dimmed" mt={4}>使用 piano-midi-cleanup v1.5.19 算法划分左右手通道</Text>
-                </div>
-                <Switch
-                  size="lg"
-                  color="felt"
-                  disabled={standaloneDisabled}
-                  checked={!standaloneDisabled && cleanup.splitHands}
-                  onChange={(e) => setCleanup({ splitHands: e.currentTarget.checked })}
-                  aria-label="左右手分手"
-                />
-              </div>
-              {!standaloneDisabled && cleanup.splitHands && activeHandSplit && (
-                <div className="hand-split-counts" aria-label="左右手音符数">
-                  <span>左手 <strong className="mono">{activeHandSplit.left}</strong> 音</span>
-                  <span>右手 <strong className="mono">{activeHandSplit.right}</strong> 音</span>
-                </div>
-              )}
-            </div>
-
-            <div className="cleanup-options">
-              <div className="toggle-panel-head">
-                <div>
-                  <div className="title-with-help">
-                    <h3>轻量演奏清理 <Badge size="xs" variant="light" color="gray" ml={6}>可选 · 默认关闭</Badge> <Badge size="xs" variant="light" color="brass">piano-midi-cleanup 策略</Badge></h3><OptionScopeTag scope="cleanup" />
-                    <InfoTip label="查看轻量演奏清理说明" width={400}><Stack gap={8}><Text size="xs">只用于瀑布流与“导出 MIDI”。高音幻觉规则不移植，半音双音删除默认关闭，所有删除/截断都给出计数。</Text><Text size="xs">这些阈值主要来自 Pianotrans / Transkun 的真实曲目调参；可演奏性减音共用下方起音窗口、最多手指与硬跨度。DuET 始终读取原始 MIDI。</Text></Stack></InfoTip>
-                  </div>
-                </div>
-                <Switch
-                  size="lg"
-                  color="felt"
-                  disabled={standaloneDisabled}
-                  checked={!standaloneDisabled && cleanup.enabled}
-                  onChange={(e) => setCleanup({ enabled: e.currentTarget.checked })}
-                  aria-label="启用轻量演奏清理"
-                />
-              </div>
-              {!standaloneDisabled && cleanup.enabled && renderCleanupDetailControls()}
-            </div>
-            {!standaloneDisabled && (cleanup.splitHands || cleanup.enabled) && renderAlgorithmPanel()}
           </Paper>
 
           {!skipDuet && (
             <Paper className="engrave-paper" radius="md" p="lg">
-              <Group justify="space-between"><div><h3>DuET 可读化</h3></div><Button variant="default" loading={busy} disabled={!duet} onClick={onReengrave} leftSection={<IconRefresh size={15} />}>重新排版</Button></Group>
+              <Group justify="space-between" wrap="wrap" gap="xs">
+                <Group gap="xs" align="center">
+                  <h3 style={{ margin: 0 }}>DuET 可读化</h3>
+                  {engraveDirty && <span className="engrave-dirty-note">· 有未应用的修改</span>}
+                </Group>
+                <Button variant={engraveDirty ? 'filled' : 'default'} color={engraveDirty ? 'felt' : undefined} loading={busy} disabled={!duet} onClick={onReengrave} leftSection={<IconRefresh size={15} />}>重新排版</Button>
+              </Group>
               <div className="engraving-switches"><Switch size="xs" color="felt" label="自动调号拟合" checked={engraving.auto_keys} onChange={(e) => setEngraving({ auto_keys: e.currentTarget.checked })} /><Switch size="xs" color="felt" label="调外音拼写" checked={engraving.auto_spelling} onChange={(e) => setEngraving({ auto_spelling: e.currentTarget.checked })} /><Switch size="xs" color="felt" label="快音与装饰音" checked={engraving.auto_runs} onChange={(e) => setEngraving({ auto_runs: e.currentTarget.checked })} /><Switch size="xs" color="felt" label="同奏和弦合并" checked={engraving.auto_chords} onChange={(e) => setEngraving({ auto_chords: e.currentTarget.checked })} /><Switch size="xs" color="felt" label="滑音线" checked={engraving.auto_gliss} onChange={(e) => setEngraving({ auto_gliss: e.currentTarget.checked })} /></div>
             </Paper>
           )}
@@ -599,7 +688,11 @@ export function ReviewStage({ duetReady, raw, playback, cleaned, cleanup, engrav
             <h3>人工复核项</h3>
             {!duet && <div className="empty-note"><IconSparkles size={22} /><span>尚未运行 DuET</span></div>}
             {duet && duet.review.length === 0 && <div className="empty-note"><IconCheck size={22} /><span>本次没有产生 review 项。</span></div>}
-            {duet && duet.review.length > 0 && <ScrollArea.Autosize mah={430} type="auto" mt="md"><Stack gap="xs">{(duet.review as any[]).map((item, i) => <div className="review-item" key={item.id ?? i}><Group gap={5}><Badge size="xs" variant="light" color="brass">{String(item.kind ?? item.type ?? item.category ?? 'review')}</Badge>{item.bars && <Badge size="xs" variant="outline" color="gray">小节 {String(item.bars)}</Badge>}{item.priority && <Badge size="xs" variant="dot" color="gray">{String(item.priority)}</Badge>}</Group><strong>{String(item.question ?? item.title ?? item.message ?? item.reason ?? `第 ${i + 1} 项`)}</strong>{item.evidence && <small>{String(item.evidence)}{Array.isArray(item.options) ? ` · ${item.options.length} 个可选处理` : ''}</small>}</div>)}</Stack></ScrollArea.Autosize>}
+            {duet && duet.review.length > 0 && <ScrollArea.Autosize mah={430} type="auto" mt="md"><Stack gap="xs">{(duet.review as any[]).map((item, i) => {
+              const rawKind = String(item.kind ?? item.type ?? item.category ?? 'review')
+              const rawPriority = item.priority ? String(item.priority) : ''
+              return <div className="review-item" key={item.id ?? i}><Group gap={5} wrap="wrap"><Badge size="xs" variant="light" color="brass">{reviewKindLabels[rawKind] ?? rawKind}</Badge>{item.bars && <Badge size="xs" variant="outline" color="gray">小节 {String(item.bars)}</Badge>}{rawPriority && <Badge size="xs" variant="dot" color="gray">优先级：{reviewPriorityLabels[rawPriority] ?? rawPriority}</Badge>}</Group><strong>{String(item.question ?? item.title ?? item.message ?? item.reason ?? `第 ${i + 1} 项`)}</strong>{item.evidence && <small>{String(item.evidence)}{Array.isArray(item.options) ? ` · ${item.options.length} 个可选处理` : ''}</small>}</div>
+            })}</Stack></ScrollArea.Autosize>}
           </Paper>
           <Paper radius="md" p="lg" className="review-side-card">
             <Group justify="space-between" className="panel-title-row">
@@ -607,14 +700,14 @@ export function ReviewStage({ duetReady, raw, playback, cleaned, cleanup, engrav
               {duet ? <Badge color="teal" variant="light" size="sm">乐谱已生成</Badge> : <Button size="xs" color="felt" loading={busy} disabled={!duetReady} title={duetReady ? undefined : '请先下载 DuET'} onClick={onRunDuet} leftSection={<IconSparkles size={14} />}>运行 DuET FP32</Button>}
             </Group>
             <div className="stat-list"><div><span>输入音符</span><strong className="mono">{raw?.notes.length ?? 0}</strong></div><div><span>预测记录</span><strong className="mono">{duet?.records.length ?? 0}</strong></div><div><span>拍点帧</span><strong className="mono">{duet?.frames.length ?? 0}</strong></div><div><span>review 项</span><strong className="mono">{duet?.review.length ?? 0}</strong></div></div>
-            {raw && <Button fullWidth mt="lg" color="felt" rightSection={<IconArrowRight size={16} />} disabled={busy} onClick={onOpenScore}>{duet ? '打开乐谱与瀑布流' : '打开文件与导出'}</Button>}
+            {raw && <Button fullWidth mt="lg" color="felt" rightSection={<IconArrowRight size={16} />} disabled={busy} onClick={onOpenScore}>{duet ? '打开乐谱与瀑布流' : '前往导出与瀑布流'}</Button>}
           </Paper>
         </aside>
       </div>
     </div></div>
   )
 }
-export function ScoreStage({ duet, duetReady, onPrepareScore, song, sourceUrl, sourceKind, audioSource, onAudioSourceChange, pianoQuality, onPianoQualityChange, clipStart = 0, clipEnd = null, scoreSettings, onScoreSettingsChange, onExportMusicXML, onExportScoreMidi, midiExportLabel = '导出当前 MIDI', onExportReview, onExportProject, onOpenPerform, onSaveProject }: {
+export function ScoreStage({ duet, duetReady, onPrepareScore, song, sourceUrl, sourceKind, audioSource, onAudioSourceChange, pianoQuality, onPianoQualityChange, clipStart = 0, clipEnd = null, scoreSettings, onScoreSettingsChange, onExportMusicXML, onExportScoreMidi, midiExportLabel = '导出当前 MIDI', onExportReview, onExportProject, onOpenPerform, onSaveProject, overlayOpen = false }: {
   duet: DuetArtifacts | null
   duetReady: boolean
   onPrepareScore: () => void
@@ -636,6 +729,7 @@ export function ScoreStage({ duet, duetReady, onPrepareScore, song, sourceUrl, s
   onExportProject: () => void
   onOpenPerform: () => void
   onSaveProject: () => void
+  overlayOpen?: boolean
 }) {
   const scoreRef = useRef<ScoreViewHandle>(null)
   const engineRef = useRef<PlaybackEngine | null>(null)
@@ -662,10 +756,25 @@ export function ScoreStage({ duet, duetReady, onPrepareScore, song, sourceUrl, s
   const [pageInfo, setPageInfo] = useState<ScorePageInfo>({ totalMeasures: 1, totalPages: 1, fromMeasure: 1, toMeasure: 1, pages: [{ fromMeasure: 1, toMeasure: 1 }] })
 
   const zoom = Math.max(0.55, Math.min(1.6, scoreSettings.zoom ?? 0.9))
+  const [draftZoom, setDraftZoom] = useState<number | null>(null)
+  const displayZoom = draftZoom ?? zoom
+  const seekResumeRef = useRef(false)
+  useEffect(() => { setDraftZoom(null) }, [zoom])
   const showMeasureNumbers = scoreSettings.showMeasureNumbers !== false
   const autoPageTurn = scoreSettings.autoPageTurn !== false
 
   const bars = duet ? resolveScoreBars(duet.sync, duet.musicxml) : []
+  const displayBpm = (() => {
+    if (duet?.musicxml) {
+      const m = duet.musicxml.match(/<sound[^>]*tempo="([0-9.]+)"/) ?? duet.musicxml.match(/<per-minute>\s*([0-9.]+)\s*<\/per-minute>/)
+      const v = m ? Number(m[1]) : NaN
+      if (Number.isFinite(v) && v > 0) return Math.round(v)
+    }
+    return Math.round(duet?.sync.bpm || song?.tempos?.[0]?.bpm || 120)
+  })()
+  useEffect(() => {
+    setJumpInput(bars[0]?.number ?? 1)
+  }, [duet?.musicxml])
   const totalDuration = Math.max(effectiveSongDuration(song), duet?.sync.duration ?? 0, (clipEnd ?? 0) - clipStart)
   const canUseOriginal = canUseOriginalAudio(sourceKind, sourceUrl)
   const effectiveAudioSource = normalizeAudioSource(audioSource, sourceKind, sourceUrl)
@@ -837,10 +946,11 @@ export function ScoreStage({ duet, duetReady, onPrepareScore, song, sourceUrl, s
 
   // Keyboard shortcuts on Score page
   useEffect(() => {
-    if (!duet) return
+    if (!duet || overlayOpen) return
     const onKeyDown = (event: KeyboardEvent) => {
       const target = event.target as HTMLElement | null
       if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT' || target.isContentEditable)) return
+      if (event.code === 'Space' && target?.closest('button, [role="button"], a')) return
       if (event.code === 'Space') { event.preventDefault(); toggle() }
       else if (event.key === 'ArrowLeft') { event.preventDefault(); seek((engineRef.current?.getTime() ?? time) - 5) }
       else if (event.key === 'ArrowRight') { event.preventDefault(); seek((engineRef.current?.getTime() ?? time) + 5) }
@@ -849,7 +959,7 @@ export function ScoreStage({ duet, duetReady, onPrepareScore, song, sourceUrl, s
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [duet, pageInfo.totalPages, time])
+  }, [duet, pageInfo.totalPages, time, overlayOpen])
 
   const filePanel = (
     <Paper radius="md" p="lg" className="review-side-card">
@@ -887,7 +997,18 @@ export function ScoreStage({ duet, duetReady, onPrepareScore, song, sourceUrl, s
     </div>
   }
 
-  const pageNumbers = Array.from({ length: pageInfo.totalPages }, (_, i) => i + 1)
+  const compactPages: Array<number | 'ellipsis'> = (() => {
+    const total = pageInfo.totalPages
+    if (total <= 9) return Array.from({ length: total }, (_, i) => i + 1)
+    const set = new Set<number>([1, total, page - 1, page, page + 1])
+    const sorted = Array.from(set).filter((n) => n >= 1 && n <= total).sort((a, b) => a - b)
+    const out: Array<number | 'ellipsis'> = []
+    for (let i = 0; i < sorted.length; i += 1) {
+      if (i > 0 && sorted[i] - sorted[i - 1] > 1) out.push('ellipsis')
+      out.push(sorted[i])
+    }
+    return out
+  })()
 
   return (
     <div className="stage-scroll"><div className="stage-container score-stage">
@@ -915,15 +1036,11 @@ export function ScoreStage({ duet, duetReady, onPrepareScore, song, sourceUrl, s
               >
                 <IconChevronRight size={17} />
               </ActionIcon>
-              <Text size="xs" c="dimmed" ml={6}>点击谱面任意位置可跳转播放</Text>
             </Group>
             <div className="score-sheet-meta">
-              <Badge variant="light" color="teal" size="sm">小节 {pageInfo.fromMeasure}–{pageInfo.toMeasure} / 共 {pageInfo.totalMeasures}</Badge>
-              <Badge variant="light" color="gray" size="sm">当前第 {activeMeasure} 小节</Badge>
-              <Badge variant="light" color="gray" size="sm">{Math.round(duet.sync.bpm || 120)} BPM</Badge>
-              <Badge variant="outline" color="gray" size="sm">{duet.records.length} 音符</Badge>
-              <Badge variant="outline" color="gray" size="sm">{duet.review.length} 复核</Badge>
-              {duet.sync.engraved && <Badge variant="light" color="brass" size="sm">精确同步</Badge>}
+              <Badge variant="light" color="teal" size="sm">小节 {pageInfo.fromMeasure}–{pageInfo.toMeasure} / {pageInfo.totalMeasures}</Badge>
+              <Badge variant="light" color="gray" size="sm">♩={displayBpm}</Badge>
+              {duet.review.length > 0 && <Badge variant="outline" color="brass" size="sm">{duet.review.length} 复核</Badge>}
             </div>
           </div>
 
@@ -947,22 +1064,24 @@ export function ScoreStage({ duet, duetReady, onPrepareScore, song, sourceUrl, s
 
           {pageInfo.totalPages > 1 && (
             <div className="score-pager-row" aria-label="页码导航">
-              {pageNumbers.slice(0, 20).map((num) => (
+              {compactPages.map((item, idx) => item === 'ellipsis' ? (
+                <span key={`e-${idx}`} className="score-page-ellipsis" aria-hidden="true">…</span>
+              ) : (
                 <button
-                  key={num}
+                  key={item}
                   type="button"
-                  className={`score-page-pill ${num === page ? 'is-active' : ''}`}
-                  aria-current={num === page ? 'page' : undefined}
-                  onClick={() => setPage(num)}
+                  className={`score-page-pill ${item === page ? 'is-active' : ''}`}
+                  aria-current={item === page ? 'page' : undefined}
+                  onClick={() => setPage(item)}
                 >
-                  {num}
+                  {item}
                 </button>
               ))}
-              {pageInfo.totalPages > 20 && (
+              {pageInfo.totalPages > 9 && (
                 <NumberInput
-                  size="xs" w={76} min={1} max={pageInfo.totalPages} value={page}
+                  size="xs" w={72} min={1} max={pageInfo.totalPages} value={page}
                   aria-label="跳转页码"
-                  onChange={(v) => { const n = Number(v); if (Number.isFinite(n) && n >= 1) setPage(Math.min(pageInfo.totalPages, Math.round(n))) }}
+                  onChange={(v) => { const n = Number(v); if (v !== '' && Number.isFinite(n) && n >= 1) setPage(Math.min(pageInfo.totalPages, Math.round(n))) }}
                 />
               )}
             </div>
@@ -980,17 +1099,36 @@ export function ScoreStage({ duet, duetReady, onPrepareScore, song, sourceUrl, s
             <span ref={timeLabelRef} className="mono time-label">{formatDuration(time)}</span>
             <input
               ref={timeRangeRef}
-              className="time-range dark score-time-range"
+              className="time-range score-time-range"
               type="range"
               min={0}
               max={Math.max(0.01, totalDuration)}
               step={0.01}
               defaultValue={0}
+              onPointerDown={() => {
+                if (playingRef.current) {
+                  seekResumeRef.current = true
+                  engineRef.current?.pause()
+                  stopLoop()
+                  setPlayingState(false)
+                } else {
+                  seekResumeRef.current = false
+                }
+              }}
               onChange={(e) => seek(Number(e.currentTarget.value))}
+              onPointerUp={() => {
+                if (seekResumeRef.current) {
+                  seekResumeRef.current = false
+                  engineRef.current?.play()
+                  setPlayingState(true)
+                  startLoop()
+                }
+              }}
+              onPointerCancel={() => { seekResumeRef.current = false }}
               aria-label="乐谱播放时间"
             />
             <span className="mono time-label">{formatDuration(totalDuration)}</span>
-            <PlaybackRate value={playbackRate} onChange={setPlaybackRate} />
+            <PlaybackRate value={playbackRate} onChange={setPlaybackRate} label="倍速" />
           </div>
         </Paper>
 
@@ -1020,10 +1158,10 @@ export function ScoreStage({ duet, duetReady, onPrepareScore, song, sourceUrl, s
           <Paper radius="md" p="lg" className="review-side-card">
             <h3>版式</h3>
             <Stack gap="sm" mt="md">
-              <Text size="xs" c="dimmed">按 A4 连续排版并自动分页，与导出 PDF 完全一致。</Text>
+              <Text size="xs" c="dimmed">按 A4 连续排版并自动分页，与导出 PDF 一致。点击谱面任意位置可跳转；当前第 {activeMeasure} 小节 · {duet.records.length} 音符。</Text>
               <div className="inspector-slider">
-                <div className="inspector-slider-head"><span>谱面缩放</span><span className="mono">{Math.round(zoom * 100)}%</span></div>
-                <Slider size="xs" color="felt" min={0.6} max={1.4} step={0.05} value={zoom} onChange={(v) => setScore({ zoom: v })} />
+                <div className="inspector-slider-head"><span>谱面缩放</span><span className="mono">{Math.round(displayZoom * 100)}%</span></div>
+                <Slider size="xs" color="felt" min={0.6} max={1.4} step={0.05} value={displayZoom} onChange={setDraftZoom} onChangeEnd={(v) => { setDraftZoom(null); setScore({ zoom: v }) }} />
               </div>
               <div className="score-jump-row">
                 <NumberInput
@@ -1035,7 +1173,7 @@ export function ScoreStage({ duet, duetReady, onPrepareScore, song, sourceUrl, s
                   value={jumpInput}
                   onChange={setJumpInput}
                   onKeyDown={(e) => {
-                    if (e.key === 'Enter') {
+                    if (e.key === 'Enter' && jumpInput !== '') {
                       const n = Number(jumpInput)
                       if (Number.isFinite(n)) jumpToMeasure(Math.round(n))
                     }
@@ -1044,8 +1182,10 @@ export function ScoreStage({ duet, duetReady, onPrepareScore, song, sourceUrl, s
                 <Button
                   size="xs"
                   variant="light"
-                  color="dark"
+                  color="felt"
+                  disabled={jumpInput === ''}
                   onClick={() => {
+                    if (jumpInput === '') return
                     const n = Number(jumpInput)
                     if (Number.isFinite(n)) jumpToMeasure(Math.round(n))
                   }}

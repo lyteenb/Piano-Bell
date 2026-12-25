@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
-import { Accordion, Alert, Anchor, Badge, Button, FileButton, Drawer, Group, Modal, ActionIcon, Popover, Paper, Progress, Stack, Text, TextInput } from '@mantine/core'
-import { IconArrowRight, IconBrandGithub, IconCheck, IconDownload, IconPlayerPause, IconHelpCircle, IconTrash } from '@tabler/icons-react'
+import { Accordion, Alert, Anchor, Badge, Button, FileButton, Drawer, Group, Modal, Paper, Progress, Stack, Text, TextInput } from '@mantine/core'
+import { IconArrowRight, IconBrandGithub, IconCheck, IconDownload, IconPlayerPause, IconTrash } from '@tabler/icons-react'
+import { InfoTip } from './InfoTip'
 import { packs, type Pack } from '../lib/modelAssets'
 import { changePack, pauseDownload, refreshLibrary, saveSources, type useModelLibrary } from '../lib/modelLibrary'
 import { manualFiles } from '../lib/modelImport'
@@ -131,7 +132,6 @@ function ProjectCredits() {
 
 export function ModelSettings({ opened, setOpened, support, busy, library }: Props) {
   const { sources, inventory, job, error, storage, persisted } = library
-  const [showAdvice, setShowAdvice] = useState(false)
   const [welcome, setWelcome] = useState(false)
   const [confirm, setConfirm] = useState<Pack>()
   const [draft, setDraft] = useState(sources)
@@ -161,18 +161,9 @@ export function ModelSettings({ opened, setOpened, support, busy, library }: Pro
         <Text size="sm">把钢琴演奏转为 MIDI、五线谱和瀑布流视频。文件在浏览器内处理，首次使用按需下载模型。</Text>
         <Group gap={6} wrap="nowrap">
           <Text size="sm" fw={600}>推荐使用配备 16 GB 或更大内存的电脑</Text>
-          <Popover opened={showAdvice} onChange={setShowAdvice} position="bottom" width="min(300px, calc(100vw - 64px))" shadow="md" withArrow withinPortal={false}>
-            <Popover.Target>
-              <ActionIcon variant="subtle" color="gray" radius="xl" size="md" aria-label="查看内存建议详情"
-                onClick={() => setShowAdvice(value => !value)}
-                onKeyDown={event => { if (event.key === 'Escape') setShowAdvice(false) }}>
-                <IconHelpCircle size={19} />
-              </ActionIcon>
-            </Popover.Target>
-            <Popover.Dropdown>
-              <Text size="sm">在手机、平板或内存低于 16 GB 的电脑上，界面可能显示不完整，DuET 也可能无法加载或完成制谱。建议在运行 DuET 前确保可用内存大于 6 GB。</Text>
-            </Popover.Dropdown>
-          </Popover>
+          <InfoTip label="查看内存建议详情" width={300}>
+            <Text size="sm">在手机、平板或内存低于 16 GB 的电脑上，界面可能显示不完整，DuET 也可能无法加载或完成制谱。建议在运行 DuET 前确保可用内存大于 6 GB。</Text>
+          </InfoTip>
         </Group>
         <Device support={support} library={library} />
         <Stack gap={7}>
@@ -183,11 +174,11 @@ export function ModelSettings({ opened, setOpened, support, busy, library }: Pro
         </Stack>
         <Text size="xs" c="dimmed">建议使用桌面版 Chrome 或 Edge。模型保存在当前浏览器，清除站点数据会移除模型和本地项目，请定期导出项目包备份。</Text>
         <Group justify="flex-end">
-          <Button color="felt" rightSection={<IconArrowRight size={16} />} onClick={() => setOpened(true)}>打开模型设置</Button>
+          <Button color="felt" rightSection={<IconArrowRight size={16} />} onClick={() => { entered(); setOpened(true) }}>打开模型设置</Button>
         </Group>
       </Stack>
     </Modal>
-    <Drawer opened={opened} onClose={() => { if (!welcome) setOpened(false) }} onEnterTransitionEnd={entered}
+    <Drawer opened={opened} onClose={() => setOpened(false)} onEnterTransitionEnd={entered}
       position="right" size={480} title={<Text span fw={700} size="lg">模型源设置</Text>} zIndex={240} overlayProps={{ backgroundOpacity: 0.35, blur: 2 }}>
       <Stack gap="md">
         <div>
@@ -196,6 +187,12 @@ export function ModelSettings({ opened, setOpened, support, busy, library }: Pro
             {persisted ? '已获持久存储权限' : '空间不足时浏览器可能清理缓存'}</Text>
         </div>
         {error && <Alert color="red" title="模型存储与下载">{error}</Alert>}
+        {dirty && <Alert color="yellow" p="xs">
+          <Group justify="space-between" gap="xs" wrap="wrap">
+            <Text size="xs">自定义模型源有未保存修改，已暂停下载与导入。请先保存或放弃修改。</Text>
+            <Button size="compact-xs" variant="default" onClick={() => setDraft(sources)}>恢复并解锁</Button>
+          </Group>
+        </Alert>}
         {packs.map(pack => {
           const meta = details[pack]
           const stat = inventory[pack]
@@ -204,12 +201,13 @@ export function ModelSettings({ opened, setOpened, support, busy, library }: Pro
           const saved = stat?.ready ? manualFiles[pack] : stat?.complete ?? []
           const total = current?.total || stat?.total || 0
           const loaded = current?.loaded ?? stat?.loaded ?? 0
-          const label = current ? current.deleting ? '删除中' : current.importing ? '导入中' : '下载中' : stat?.ready ? '已下载' : stat?.partial ? '部分缓存' : piano ? '按需加载' : '未下载'
+          const hasPartial = !!stat?.partial && (loaded > 0 || saved.length > 0)
+          const label = current ? current.deleting ? '删除中' : current.importing ? '导入中' : '下载中' : stat?.ready ? '已下载' : hasPartial ? '部分缓存' : piano ? '按需加载' : '未下载'
           return <Paper key={pack} data-pack={pack} withBorder radius="md" p="md">
             <Stack gap="xs">
               <Group justify="space-between" gap={6}>
                 <Text fw={650}>{meta.name} · {meta.action}</Text>
-                <Badge variant="light" color={stat?.ready ? 'teal' : current || stat?.partial ? 'blue' : 'gray'}>{label}</Badge>
+                <Badge variant="light" color={stat?.ready ? 'teal' : current || hasPartial ? 'blue' : 'gray'}>{label}</Badge>
               </Group>
               <Text size="sm">{meta.description}</Text>
               {piano && !stat?.ready && <Text size="xs" c="dimmed">可暂不下载完整音源。MIDI 合成时只加载本曲需要的采样，之后复用。首次播放、换曲或提高音质可能需要等待。离线缺少采样时可能回退到内置音色。</Text>}
@@ -218,36 +216,42 @@ export function ModelSettings({ opened, setOpened, support, busy, library }: Pro
                 <Text size="xs" c="dimmed">{total ? (stat?.ready ? '' : formatBytes(loaded) + ' / ') + formatBytes(total) : '约 ' + meta.size}</Text>
                 <Group gap={6}>
                   {current && !current.deleting && <Button variant="light" size="xs" color="gray" onClick={pauseDownload} leftSection={<IconPlayerPause size={14}/>}>{current.importing ? '取消' : '暂停'}</Button>}
-                  {!current && stat?.partial && <Button size="xs" color="red" variant="subtle" disabled={blocked} onClick={() => setConfirm(pack)} leftSection={<IconTrash size={14} />}>删除</Button>}
+                  {!current && hasPartial && <Button size="xs" color="red" variant="subtle" disabled={blocked} onClick={() => setConfirm(pack)} leftSection={<IconTrash size={14} />}>删除</Button>}
                   {!current && !stat?.ready && <Button color="felt" size="xs" disabled={blocked || dirty || !stat || support?.cache === false || (!piano && support?.wasm === false)} onClick={() => void changePack(pack)} leftSection={<IconDownload size={14} />}>
-                    {piano ? '完整下载' : stat?.partial ? '继续下载' : '下载模型'}
+                    {piano ? '完整下载' : hasPartial ? '继续下载' : '下载模型'}
                   </Button>}
                 </Group>
               </Group>
               {current && !current.deleting && !current.importing && <Alert color="blue" p="xs" role="status">
                 <Text size="xs">若浏览器询问是否允许「访问此设备上的其他应用和服务」，请选择「允许」。若已阻止，请在地址栏左侧的「此网站的权限」中开启「设备上的应用」，刷新后重试。</Text>
               </Alert>}
-              <details className="manual-model">
-                <summary style={{ cursor: 'pointer', fontSize: 'var(--mantine-font-size-sm)', color: 'var(--mantine-color-felt-7)' }}>手动下载与导入 · {saved.length}/{manualFiles[pack].length}</summary>
-                <Stack gap={6} mt="xs">
-                  <Text size="xs" c="dimmed">{piano ? '任选一个地址下载音源 ZIP，保持原样，无需解压。' : '每行任选一个地址下载，可逐个或批量导入，顺序不限。打勾表示已保存。'}文件仅在本机校验和保存。</Text>
-                  {manualFiles[pack].map(name => <Group key={name} gap={6} justify="space-between">
-                    <Group gap={4} wrap="nowrap">
-                      <Text size="xs" style={{ overflowWrap: 'anywhere' }}>{name}</Text>
-                      {saved.includes(name) && <IconCheck size={16} stroke={3} color="var(--mantine-color-teal-7)" role="img" aria-label={name + ' 已保存'} />}
-                    </Group>
-                    <Group gap="xs">
-                      <Anchor size="xs" href={FALLBACK_MODEL_SOURCES[pack] + name + '?download=true'} target="_blank" rel="noreferrer">原站</Anchor>
-                      <Anchor size="xs" href={DEFAULT_MODEL_SOURCES[pack] + name + '?download=true'} target="_blank" rel="noreferrer">镜像</Anchor>
-                    </Group>
-                  </Group>)}
-                  {!stat?.ready && <FileButton multiple onChange={files => { if (files.length) void changePack(pack, false, files) }}>
-                    {props => <Button {...props} variant="default" size="xs" disabled={blocked || dirty || !stat || support?.cache === false}>
-                      {piano ? '导入音源 ZIP' : '导入一个或多个文件'}
-                    </Button>}
-                  </FileButton>}
-                </Stack>
-              </details>
+              <Accordion variant="contained" radius="sm" className="manual-model-accordion">
+                <Accordion.Item value="manual">
+                  <Accordion.Control py={4}>
+                    <Text size="xs" fw={600} c="felt.7">手动下载与导入 · {saved.length}/{manualFiles[pack].length}</Text>
+                  </Accordion.Control>
+                  <Accordion.Panel>
+                    <Stack gap={8}>
+                      <Text size="xs" c="dimmed">{piano ? '任选一个地址下载音源 ZIP，保持原样，无需解压。' : '每行任选一个地址下载，可逐个或批量导入，顺序不限。打勾表示已保存。'}文件仅在本机校验和保存。</Text>
+                      {manualFiles[pack].map(name => <Group key={name} gap={6} justify="space-between" wrap="wrap">
+                        <Group gap={4} wrap="nowrap" style={{ minWidth: 0, flex: '1 1 160px' }}>
+                          <Text size="xs" style={{ overflowWrap: 'anywhere' }}>{name}</Text>
+                          {saved.includes(name) && <IconCheck size={15} stroke={3} color="var(--mantine-color-teal-7)" role="img" aria-label={name + ' 已保存'} />}
+                        </Group>
+                        <Group gap={6} wrap="nowrap">
+                          <Anchor size="xs" className="manual-model-link" href={FALLBACK_MODEL_SOURCES[pack] + name + '?download=true'} target="_blank" rel="noreferrer">原站</Anchor>
+                          <Anchor size="xs" className="manual-model-link" href={DEFAULT_MODEL_SOURCES[pack] + name + '?download=true'} target="_blank" rel="noreferrer">镜像</Anchor>
+                        </Group>
+                      </Group>)}
+                      {!stat?.ready && <FileButton multiple onChange={files => { if (files.length) void changePack(pack, false, files) }}>
+                        {props => <Button {...props} variant="default" size="sm" disabled={blocked || dirty || !stat || support?.cache === false}>
+                          {piano ? '导入音源 ZIP' : '导入一个或多个文件'}
+                        </Button>}
+                      </FileButton>}
+                    </Stack>
+                  </Accordion.Panel>
+                </Accordion.Item>
+              </Accordion>
               {confirm === pack && <Alert color="red">
                 <Text size="sm">删除 {meta.name} 的本地缓存？{piano ? '之后将按曲目重新加载。' : '重新下载前无法使用该功能。'}已保存项目不受影响。</Text>
                 <Group justify="flex-end" mt="xs">

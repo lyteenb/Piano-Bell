@@ -109,6 +109,7 @@ export interface ScoreSettings {
   enabled: boolean
   displayEffect: ScoreDisplayEffect
   width: number
+  scale?: number
   y: number
   removeBackground: boolean
   mainColor: string
@@ -181,7 +182,7 @@ export const DEFAULT_VISUAL_SETTINGS: VisualSettings = {
   trackColors: {},
   keyboard: {
     x: 0,
-    y: 804 / 1080,
+    y: (1080 - 248) / 1080,
     width: 1,
     height: 248 / 1080,
     whiteColor: 'f2f5f9ff',
@@ -220,7 +221,7 @@ export const DEFAULT_VISUAL_SETTINGS: VisualSettings = {
     curveChance: 0.55, curveEmission: 1, curveGlow: 0.85,
   },
   score: {
-    enabled: true, displayEffect: 'cursorLine', width: 1, y: 0.07, removeBackground: false,
+    enabled: true, displayEffect: 'cursorLine', width: 1, scale: 1, y: 0.07, removeBackground: true,
     mainColor: 'ffffffff', brightness: 1, cursorColor: '00a8cfff', cursorBrightness: 1,
     zoom: 0.9, showMeasureNumbers: true, autoPageTurn: true,
   },

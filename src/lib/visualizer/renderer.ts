@@ -273,10 +273,11 @@ export class TrifleRenderer {
   }
 
   private keyboardRect(appearance: KeyboardAppearance, width: number, height: number) {
-    // The performance stage uses an edge-to-edge keyboard; x/width stay in the saved schema for compatibility.
+    // The performance stage anchors an edge-to-edge keyboard flush to the bottom edge.
+    const h = Math.max(1, appearance.height * height)
     return {
-      x: 0, y: appearance.y * height,
-      w: width, h: appearance.height * height,
+      x: 0, y: height - h,
+      w: width, h,
     }
   }
 

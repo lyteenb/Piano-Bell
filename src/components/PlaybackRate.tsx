@@ -13,7 +13,7 @@ export function usePlaybackRate(song: ParsedMidi | null) {
   return [rate, apply] as const
 }
 
-export function PlaybackRate({ value, onChange }: { value: number; onChange: (value: number) => void }) {
+export function PlaybackRate({ value, onChange, label }: { value: number; onChange: (value: number) => void; label?: string }) {
   const [draft, setDraft] = useState<number | null>(null)
   const dragging = useRef(false)
   const rate = draft ?? value
@@ -23,7 +23,9 @@ export function PlaybackRate({ value, onChange }: { value: number; onChange: (va
     setDraft(null)
     onChange(next)
   }
+  const modified = Math.abs(rate - 1) > 0.005
   return <div className="playback-rate">
+    {label && <span className="playback-rate-label">{label}</span>}
     <input type="range" min={0.25} max={2} step={0.01} value={rate}
       aria-label="播放倍速" aria-valuetext={rate.toFixed(2) + ' 倍'}
       onPointerDown={e => {
@@ -33,7 +35,7 @@ export function PlaybackRate({ value, onChange }: { value: number; onChange: (va
       onChange={e => dragging.current ? setDraft(e.currentTarget.valueAsNumber) : commit(e.currentTarget.valueAsNumber)}
       onLostPointerCapture={e => commit(e.currentTarget.valueAsNumber)}
       onBlur={e => { if (dragging.current) commit(e.currentTarget.valueAsNumber) }} />
-    <button type="button" title="恢复原速" aria-label="恢复原速" onClick={() => commit(1)}>
+    <button type="button" className={modified ? 'rate-modified' : undefined} title="点击恢复 1.00× 原速" aria-label={`当前 ${rate.toFixed(2)} 倍速，点击恢复原速`} onClick={() => commit(1)}>
       {rate.toFixed(2)}×
     </button>
   </div>

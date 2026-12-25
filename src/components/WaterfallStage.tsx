@@ -1,6 +1,7 @@
 import { useMediaQuery } from '@mantine/hooks'
 import { VideoFollower } from '../lib/visualizer/videoTimeline'
 import { PlaybackRate, usePlaybackRate } from './PlaybackRate'
+import { LiquidGlassBar } from './LiquidGlassBar'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   Accordion, ActionIcon, Badge, Button, ColorInput, Group, NumberInput, Progress, SegmentedControl,
@@ -55,6 +56,9 @@ interface WaterfallStageProps {
   midiExportLabel?: string
   uiHidden?: boolean
   onUiHiddenChange?: (hidden: boolean) => void
+  overlayOpen?: boolean
+  onExportingChange?: (exporting: boolean) => void
+  onBack?: () => void
 }
 
 function SliderSetting({ label, value, min, max, step = 0.01, onChange, unit }: {
@@ -143,6 +147,7 @@ function EncoderHint({ options, playing }: { options: VideoOptions; playing: boo
 export function WaterfallStage({
   song, sourceUrl, sourceKind, audioSource, onAudioSourceChange, pianoQuality, onPianoQualityChange, sourceFile, sourceName, title, clipStart = 0, clipEnd = null, musicxml, sync,
   settings, onSettingsChange, onSaveMidi, midiExportLabel = '导出当前 MIDI', uiHidden: uiHiddenProp, onUiHiddenChange,
+  overlayOpen = false, onExportingChange, onBack,
 }: WaterfallStageProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const stageRef = useRef<HTMLDivElement>(null)
@@ -177,6 +182,8 @@ export function WaterfallStage({
     '(orientation: portrait) and (any-pointer: coarse), (orientation: portrait) and (max-width: 600px)',
     false, { getInitialValueInEffect: false },
   )
+  const isTouch = useMediaQuery('(hover: none), (pointer: coarse)', false, { getInitialValueInEffect: false })
+  const finePointer = useMediaQuery('(pointer: fine)', true, { getInitialValueInEffect: false })
   const [playing, setPlaying] = useState(false)
   const [localHiddenUi, setLocalHiddenUi] = useState(false)
   const hiddenUi = uiHiddenProp !== undefined ? uiHiddenProp : localHiddenUi
@@ -204,6 +211,10 @@ export function WaterfallStage({
   const hudMetaRef = useRef({ title, sync, bars, hasScore: !!musicxml && !!sync })
   hudMetaRef.current = { title, sync, bars, hasScore: !!musicxml && !!sync }
   const [exporting, setExporting] = useState(false)
+  useEffect(() => {
+    onExportingChange?.(exporting)
+  }, [exporting, onExportingChange])
+  useEffect(() => () => { onExportingChange?.(false) }, [onExportingChange])
   const [exportProgress, setExportProgress] = useState(0)
   const [exportMessage, setExportMessage] = useState('')
   const [exportSettings, setExportSettings] = useState<ExportSettings>(() => ({ ...DEFAULT_EXPORT_SETTINGS, startSeconds: 0, endSeconds: totalDuration }))
@@ -386,7 +397,7 @@ export function WaterfallStage({
   }
 
   useEffect(() => {
-    if (portrait) return
+    if (portrait || overlayOpen) return
     const onKeyDown = (event: KeyboardEvent) => {
       const target = event.target as HTMLElement | null
       const inInput = !!target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT' || target.isContentEditable)
@@ -405,7 +416,7 @@ export function WaterfallStage({
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [inspectorOpen, hiddenUi, song, portrait])
+  }, [inspectorOpen, hiddenUi, song, portrait, overlayOpen])
 
   useEffect(() => {
     const canvas = canvasRef.current
@@ -657,15 +668,17 @@ export function WaterfallStage({
       next.scoreMeasureOffset = DEFAULT_VISUAL_SETTINGS.scoreMeasureOffset
     } else if (section === 'audio') {
       next.audio = cloneSettings(DEFAULT_VISUAL_SETTINGS.audio)
+      onSettingsChange(next)
       onAudioSourceChange('synth')
       onPianoQualityChange('fast')
+      return
     }
     onSettingsChange(next)
   }
 
   const resetButton = (section: InspectorSection, label: string) => (
     <div className="inspector-reset-row">
-      <Button size="xs" variant="subtle" color="dark" leftSection={<IconRotateClockwise size={13} />} onClick={() => resetSection(section)} aria-label={`恢复${label}默认设置`}>恢复默认</Button>
+      <Button size="xs" variant="subtle" color="gray" leftSection={<IconRotateClockwise size={13} />} onClick={() => resetSection(section)} aria-label={`恢复${label}默认设置`}>恢复默认</Button>
     </div>
   )
 
@@ -722,6 +735,7 @@ export function WaterfallStage({
   }
 
   const hasScoreSync = !!musicxml && !!sync
+  const scoreScale = Math.max(0.5, Math.min(1.8, settings.score.scale ?? 1))
   const tempoBpm = Math.round(song.tempos?.[0]?.bpm ?? 120)
   const focusTransportControls = () => transportDockRef.current?.querySelector<HTMLButtonElement>('.waterfall-transport button')?.focus()
 
@@ -730,14 +744,17 @@ export function WaterfallStage({
       {portrait && <div className="waterfall-rotate" role="status">
         <div>
           <IconDeviceMobileRotated size={48} stroke={1.5} aria-hidden />
-          <h2>请切换至横屏</h2>
-          <p>横屏可显示完整琴键和瀑布流。<br />若画面未旋转，请关闭竖屏锁定。</p>
-          {exporting && <Button variant="light" size="xs" onClick={() => exportController.current?.abort()}>取消导出（{Math.round(exportProgress * 100)}%）</Button>}
+          <h2>{finePointer && !isTouch ? '请加宽窗口' : '请切换至横屏'}</h2>
+          <p>{finePointer && !isTouch ? '更宽的窗口可完整显示 88 键琴键与瀑布流。' : <>横屏可显示完整琴键和瀑布流。<br />若画面未旋转，请关闭竖屏锁定。</>}</p>
+          <Group justify="center" gap="xs" mt="md">
+            {onBack && <Button variant="default" size="sm" onClick={onBack}>返回上一页</Button>}
+            {exporting && <Button variant="light" size="sm" color="red" onClick={() => exportController.current?.abort()}>取消导出（{Math.round(exportProgress * 100)}%）</Button>}
+          </Group>
         </div>
       </div>}
       <div className="waterfall-main" hidden={portrait} inert={portrait}>
         <div ref={stageRef} className="waterfall-stage">
-          <canvas ref={canvasRef} className="waterfall-canvas" aria-label="钢琴瀑布流" />
+          <canvas ref={canvasRef} className="waterfall-canvas" aria-label="钢琴瀑布流" onClick={() => { if (hiddenUi) togglePlay() }} />
           {sourceKind === 'video' && sourceUrl && <video key={sourceUrl} ref={mediaRef as any} src={sourceUrl}
             preload="auto" playsInline className="media-proxy" onLoadedData={redrawMedia} onSeeked={redrawMedia}
             onError={() => videoError(true)} />}
@@ -769,7 +786,9 @@ export function WaterfallStage({
               style={{
                 left: `${((1 - settings.score.width) / 2) * 100}%`,
                 width: `${settings.score.width * 100}%`,
-                top: `max(${hiddenUi || isFullscreen ? '14px' : '106px'}, ${settings.score.y * 100}%)`,
+                height: `clamp(${Math.round(110 * scoreScale)}px, ${(21 * scoreScale).toFixed(2)}vh, ${Math.round(210 * scoreScale)}px)`,
+                maxHeight: `${Math.min(58, Math.round(34 * scoreScale))}%`,
+                top: `max(${hiddenUi ? '14px' : 'var(--score-min-top, 68px)'}, ${settings.score.y * 100}%)`,
                 opacity: Math.max(0.15, Math.min(1, settings.score.brightness)),
                 ['--score-main-color' as any]: cssColor(settings.score.mainColor),
                 ['--score-cursor-color' as any]: cssColor(settings.score.cursorColor),
@@ -787,7 +806,7 @@ export function WaterfallStage({
           )}
           {hiddenUi && (
             <div className="show-ui-fab-wrap">
-              <Tooltip label="显示界面 (H / Esc)">
+              <Tooltip label="显示界面 (H)" disabled={isTouch}>
                 <ActionIcon className="show-ui-fab" variant="filled" color="dark" size="lg" radius="md" aria-label="显示界面" onClick={() => setHiddenUi(false)}>
                   <IconEye size={18} />
                 </ActionIcon>
@@ -796,14 +815,30 @@ export function WaterfallStage({
           )}
           {!hiddenUi && (
             <div className={`stage-top-actions ${isFullscreen ? 'is-fullscreen' : ''}`}>
-              <Group gap={4}>
+              <LiquidGlassBar tone="dark" className="lg-stage-actions">
+                <Group gap={4} wrap="nowrap" className="stage-top-actions-group">
                 <Button size="compact-xs" radius="md" color={settings.practiceMode ? 'teal.7' : 'gray.7'} variant="filled"
                   aria-label="跟弹模式"
                   aria-pressed={!!settings.practiceMode} onClick={() => update(d => { d.practiceMode = !d.practiceMode })}>跟弹模式 · {settings.practiceMode ? '开' : '关'}</Button>
-                {!inspectorOpen && <Tooltip label="画面设置"><ActionIcon variant="subtle" color="gray" aria-label="打开画面设置" onClick={() => setInspectorOpen(true)}><IconAdjustmentsHorizontal size={17} /></ActionIcon></Tooltip>}
-                <Tooltip label="隐藏界面 (H)"><ActionIcon variant="subtle" color="gray" aria-label="隐藏界面" onClick={() => { setInspectorOpen(false); setHiddenUi(true) }}><IconEyeOff size={17} /></ActionIcon></Tooltip>
-                <Tooltip label={isFullscreen ? '退出全屏 (F)' : '全屏 (F)'}><ActionIcon variant="subtle" color="gray" aria-label={isFullscreen ? '退出全屏' : '全屏'} onClick={() => void toggleFullscreen()}>{isFullscreen ? <IconMinimize size={17} /> : <IconMaximize size={17} />}</ActionIcon></Tooltip>
-              </Group>
+                <Tooltip label={inspectorOpen ? '关闭画面设置' : '瀑布流画面与导出设置'} disabled={isTouch}>
+                  <Button
+                    size="compact-xs"
+                    radius="md"
+                    className="stage-settings-btn"
+                    variant={inspectorOpen ? 'filled' : 'default'}
+                    color={inspectorOpen ? 'felt' : undefined}
+                    leftSection={<IconAdjustmentsHorizontal size={15} />}
+                    aria-label={inspectorOpen ? '关闭画面设置' : '打开画面设置'}
+                    aria-pressed={inspectorOpen}
+                    onClick={() => setInspectorOpen((v) => !v)}
+                  >
+                    <span className="stage-btn-label">画面设置</span>
+                  </Button>
+                </Tooltip>
+                <Tooltip label="隐藏界面 (H)" disabled={isTouch}><ActionIcon variant="subtle" color="gray" aria-label="隐藏界面" onClick={() => { setInspectorOpen(false); setHiddenUi(true) }}><IconEyeOff size={17} /></ActionIcon></Tooltip>
+                <Tooltip label={isFullscreen ? '退出全屏 (F)' : '全屏 (F)'} disabled={isTouch}><ActionIcon variant="subtle" color="gray" aria-label={isFullscreen ? '退出全屏' : '全屏'} onClick={() => void toggleFullscreen()}>{isFullscreen ? <IconMinimize size={17} /> : <IconMaximize size={17} />}</ActionIcon></Tooltip>
+                </Group>
+              </LiquidGlassBar>
             </div>
           )}
           {!hiddenUi && (
@@ -844,13 +879,13 @@ export function WaterfallStage({
                 <span className="mono time-label time-duration">{formatTime(totalDuration)}</span>
                 <PlaybackRate value={playbackRate} onChange={setPlaybackRate} />
                 <Badge variant="outline" color="gray" size="sm" className="waterfall-transport-bpm">{tempoBpm} BPM</Badge>
-                <Tooltip label={dockPinned ? '取消固定控制栏' : '固定控制栏'}>
+                <Tooltip label={dockPinned ? '取消固定控制栏' : '固定控制栏'} disabled={isTouch}>
                   <ActionIcon size="md" radius="xl" variant="subtle" color={dockPinned ? 'teal' : 'gray'} className="transport-secondary" aria-label={dockPinned ? '取消固定控制栏' : '固定控制栏'} onClick={() => setDockPinned((v) => !v)}>
                     {dockPinned ? <IconPinFilled size={15} /> : <IconPin size={15} />}
                   </ActionIcon>
                 </Tooltip>
               </div>
-              <button type="button" className="waterfall-transport-handle" aria-label="展开播放控制" onClick={() => { setDockPinned((v) => !v); focusTransportControls() }}>
+              <button type="button" className="waterfall-transport-handle" aria-label={dockPinned ? '收起播放控制' : '展开播放控制'} onClick={() => { const next = !dockPinned; setDockPinned(next); if (next) focusTransportControls() }}>
                 <IconChevronUp size={13} stroke={2.2} />
               </button>
             </div>
@@ -860,11 +895,14 @@ export function WaterfallStage({
               <div className="inspector-title-row">
                 <div className="inspector-title-head">
                   <div><h2>画面设置</h2></div>
-                  <ActionIcon variant="subtle" color="dark" aria-label="关闭画面设置" onClick={() => setInspectorOpen(false)}><IconX size={18} /></ActionIcon>
+                  <ActionIcon variant="subtle" color="gray" size="md" aria-label="关闭画面设置" onClick={() => setInspectorOpen(false)}><IconX size={18} /></ActionIcon>
                 </div>
+              </div>
+              <div className="inspector-scroll-body">
+              <div className="inspector-top-slider">
                 <SliderSetting label="同屏音符时长" value={settings.lookAheadSeconds} min={1} max={12} step={0.1} unit="s" onChange={(v) => update((d) => { d.lookAheadSeconds = v })} />
               </div>
-              <Accordion multiple defaultValue={['background', 'export']} variant="separated" chevronPosition="left" className="inspector-accordion">
+              <Accordion multiple defaultValue={['background']} variant="separated" chevronPosition="left" className="inspector-accordion">
             <Accordion.Item value="background">
               <Accordion.Control>背景：纯色 / 渐变 / 图片 / 视频</Accordion.Control>
               <Accordion.Panel>
@@ -884,15 +922,21 @@ export function WaterfallStage({
                   </>}
                   <SwitchSetting label={settings.practiceMode ? '微雨氛围（跟弹时暂停）' : '微雨氛围'} checked={settings.background.rainEnabled !== false} onChange={(v) => update((d) => { d.background.rainEnabled = v })} />
                   {settings.background.type === 'gradient' && <SegmentedControl fullWidth size="xs" value={settings.background.gradient} onChange={(v) => update((d) => { d.background.gradient = v as any })} data={[{ label: '纵向', value: 'vertical' }, { label: '横向', value: 'horizontal' }]} />}
-                  <Group grow><ColorInput size="xs" label="主色" value={toHexInput(settings.background.color)} onChange={(v) => update((d) => { d.background.color = fromHexInput(v) })} />{settings.background.type === 'gradient' && <ColorInput size="xs" label="终点色" value={toHexInput(settings.background.endColor)} onChange={(v) => update((d) => { d.background.endColor = fromHexInput(v) })} />}</Group>
+                  {(settings.background.type === 'solid' || settings.background.type === 'gradient') && (
+                    <Group grow><ColorInput size="xs" label="主色" value={toHexInput(settings.background.color)} onChange={(v) => update((d) => { d.background.color = fromHexInput(v) })} />{settings.background.type === 'gradient' && <ColorInput size="xs" label="终点色" value={toHexInput(settings.background.endColor)} onChange={(v) => update((d) => { d.background.endColor = fromHexInput(v) })} />}</Group>
+                  )}
                   <SliderSetting label="背景不透明度" value={settings.background.opacity} min={0} max={1} step={0.01} onChange={(v) => update((d) => { d.background.opacity = v })} />
                   <SliderSetting label="背景亮度" value={settings.background.brightness} min={0} max={2} step={0.02} onChange={(v) => update((d) => { d.background.brightness = v })} />
-                  <SliderSetting label="背景模糊" value={settings.background.blur} min={0} max={40} step={0.5} onChange={(v) => update((d) => { d.background.blur = v })} />
-                  <SegmentedControl fullWidth size="xs" value={settings.background.fit} onChange={(v) => update((d) => { d.background.fit = v as any })} data={[{ label: 'Contain', value: 'contain' }, { label: 'Cover', value: 'cover' }]} />
-                  <Group grow>
-                    <Button component="label" size="xs" variant="default" leftSection={<IconPhoto size={14} />}>背景图片<input hidden type="file" accept="image/png,image/jpeg,image/webp" onChange={(e) => chooseBackgroundImage(e.currentTarget.files?.[0])} /></Button>
-                    <Button component="label" size="xs" variant="default" leftSection={<IconVideo size={14} />}>背景视频<input hidden type="file" accept="video/*,.mkv,.mov,.webm,.mp4,.m4v" disabled={exporting} onChange={(e) => { chooseBackgroundVideo(e.currentTarget.files?.[0]); e.currentTarget.value = '' }} /></Button>
-                  </Group>
+                  {(settings.background.type === 'image' || settings.background.type === 'video') && <>
+                    <SliderSetting label="背景模糊" value={settings.background.blur} min={0} max={40} step={0.5} onChange={(v) => update((d) => { d.background.blur = v })} />
+                    <SegmentedControl fullWidth size="xs" value={settings.background.fit} onChange={(v) => update((d) => { d.background.fit = v as any })} data={[{ label: '适应', value: 'contain' }, { label: '铺满', value: 'cover' }]} />
+                  </>}
+                  {settings.background.type === 'image' && (
+                    <Button component="label" size="xs" variant="default" fullWidth leftSection={<IconPhoto size={14} />}>选择背景图片<input hidden type="file" accept="image/png,image/jpeg,image/webp" onChange={(e) => chooseBackgroundImage(e.currentTarget.files?.[0])} /></Button>
+                  )}
+                  {settings.background.type === 'video' && (
+                    <Button component="label" size="xs" variant="default" fullWidth leftSection={<IconVideo size={14} />}>选择背景视频<input hidden type="file" accept="video/*,.mkv,.mov,.webm,.mp4,.m4v" disabled={exporting} onChange={(e) => { chooseBackgroundVideo(e.currentTarget.files?.[0]); e.currentTarget.value = '' }} /></Button>
+                  )}
                   {candidate && <Text size="xs" c="dimmed" role="status">正在读取视频首帧…</Text>}
                   {hasSourceVideo && <Button size="xs" color="felt" variant={useSourceVideo && settings.background.type === 'video' ? 'light' : 'default'}
                     aria-pressed={useSourceVideo && settings.background.type === 'video'} onClick={() => selectVideo(true)}>
@@ -919,12 +963,13 @@ export function WaterfallStage({
                 <Stack gap="sm">
                   <SwitchSetting label="显示曲谱" checked={settings.score.enabled} onChange={(v) => update((d) => { d.score.enabled = v })} />
                   <SliderSetting label="曲谱宽度" value={settings.score.width} min={0.3} max={1} step={0.01} onChange={(v) => update((d) => { d.score.width = v })} />
+                  <SliderSetting label="曲谱大小" value={scoreScale} min={0.5} max={1.8} step={0.05} unit="×" onChange={(v) => update((d) => { d.score.scale = v })} />
                   <SliderSetting label="垂直位置" value={settings.score.y} min={0} max={0.55} step={0.005} onChange={(v) => update((d) => { d.score.y = v })} />
-                  <SwitchSetting label="移除曲谱背景" checked={settings.score.removeBackground} onChange={(v) => update((d) => { d.score.removeBackground = v })} />
+                  <SwitchSetting label="显示曲谱背景" checked={!settings.score.removeBackground} onChange={(v) => update((d) => { d.score.removeBackground = !v })} />
                   <Group grow><ColorInput size="xs" label="曲谱主色" value={toHexInput(settings.score.mainColor)} onChange={(v) => update((d) => { d.score.mainColor = fromHexInput(v) })} /><ColorInput size="xs" label="光标颜色" value={toHexInput(settings.score.cursorColor)} onChange={(v) => update((d) => { d.score.cursorColor = fromHexInput(v) })} /></Group>
-                  <SliderSetting label="曲谱亮度" value={settings.score.brightness} min={0} max={5} step={0.05} onChange={(v) => update((d) => { d.score.brightness = v })} />
-                  <SliderSetting label="光标亮度" value={settings.score.cursorBrightness} min={0} max={5} step={0.05} onChange={(v) => update((d) => { d.score.cursorBrightness = v })} />
-                  <NumberInput size="xs" label="小节对齐偏移" min={-999} max={999} value={settings.scoreMeasureOffset} onChange={(v) => update((d) => { d.scoreMeasureOffset = Number(v) })} />
+                  <SliderSetting label="曲谱亮度" value={Math.min(1, Math.max(0.15, settings.score.brightness))} min={0.15} max={1} step={0.05} onChange={(v) => update((d) => { d.score.brightness = v })} />
+                  <SliderSetting label="光标亮度" value={Math.min(1, Math.max(0.15, settings.score.cursorBrightness))} min={0.15} max={1} step={0.05} onChange={(v) => update((d) => { d.score.cursorBrightness = v })} />
+                  <NumberInput size="xs" label="小节对齐偏移" min={-999} max={999} value={settings.scoreMeasureOffset} onChange={(v) => { const n = Number(v); if (v !== '' && Number.isFinite(n)) update((d) => { d.scoreMeasureOffset = Math.round(n) }) }} />
                 </Stack>
               </Accordion.Panel>
             </Accordion.Item>
@@ -1012,7 +1057,7 @@ export function WaterfallStage({
                     onChange={value => {
                       if (value === '320' || value === 'lossless') setExportSettings(old => ({ ...old, audioQuality: value }))
                     }} />
-                  <div style={{ background: 'var(--mantine-color-gray-0)', padding: '9px 12px 12px', borderRadius: 8 }}>
+                  <div className="inspector-export-range">
                     <Group justify="space-between" mb={8}>
                       <Text size="xs" fw={500}>导出区间</Text>
                       <Button size="compact-xs" variant="subtle" color="felt" disabled={exporting}
@@ -1037,6 +1082,7 @@ export function WaterfallStage({
               </Accordion.Panel>
             </Accordion.Item>
               </Accordion>
+              </div>
             </aside>
           )}
         </div>

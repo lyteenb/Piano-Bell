@@ -55,6 +55,8 @@ export function MidiPreviewModal({ duetReady, opened, file, pianoQuality, onPian
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [playing, setPlaying] = useState(false)
+  const [draftQuality, setDraftQuality] = useState<PianoQuality>(pianoQuality)
+  useEffect(() => { if (opened) setDraftQuality(pianoQuality) }, [opened, pianoQuality])
   const [currentTime, setCurrentTime] = useState(0)
   const [skipRequested, setSkipDuet] = useState(false)
   const skipDuet = !duetReady || skipRequested
@@ -168,11 +170,25 @@ export function MidiPreviewModal({ duetReady, opened, file, pianoQuality, onPian
 
   const canConfirm = !loading && !error && !!parsed && parsed.notes.length > 0 && parsed.duration > 0
 
+  const togglePlaybackRef = useRef(togglePlayback)
+  togglePlaybackRef.current = togglePlayback
+  useEffect(() => {
+    if (!opened || !parsed || parsed.notes.length === 0) return
+    const onKey = (event: KeyboardEvent) => {
+      const target = event.target as HTMLElement | null
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT' || target.isContentEditable || target.closest('button, [role="button"]'))) return
+      if (event.code === 'Space') { event.preventDefault(); togglePlaybackRef.current() }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [opened, parsed])
+
   const handleConfirm = () => {
     if (!canConfirm || !parsed) return
     engineRef.current?.pause()
     setPlaying(false)
-    onConfirm({ parsed, skipDuet, engravingConfig, pianoQuality })
+    if (draftQuality !== pianoQuality) onPianoQualityChange(draftQuality)
+    onConfirm({ parsed, skipDuet, engravingConfig, pianoQuality: draftQuality })
   }
 
   const currentPercent = parsed && parsed.duration > 0 ? clamp(currentTime / parsed.duration, 0, 1) * 100 : 0
@@ -182,7 +198,7 @@ export function MidiPreviewModal({ duetReady, opened, file, pianoQuality, onPian
       opened={opened}
       onClose={handleCancel}
       title="MIDI 预览与处理选项"
-      size="760px"
+      size="860px"
       centered
       closeOnClickOutside={false}
       overlayProps={{ backgroundOpacity: 0.42, blur: 3 }}
@@ -218,13 +234,28 @@ export function MidiPreviewModal({ duetReady, opened, file, pianoQuality, onPian
                 <span>{parsed.tracks.length} 轨</span>
                 <span>{formatClock(parsed.duration, true)}</span>
               </div>
-              <div ref={rollRef} className="midi-preview-roll" onPointerDown={seekFromPointer}>
+              {parsed.notes.length === 0 && (
+                <Alert color="orange" variant="light" icon={<IconAlertCircle size={17} />}>
+                  <Text size="xs">该 MIDI 文件不包含可播放音符，无法继续导入。</Text>
+                </Alert>
+              )}
+              <div
+                ref={rollRef}
+                className="midi-preview-roll"
+                onPointerDown={(e) => {
+                  e.currentTarget.setPointerCapture?.(e.pointerId)
+                  seekFromPointer(e)
+                }}
+                onPointerMove={(e) => {
+                  if (e.buttons & 1) seekFromPointer(e)
+                }}
+              >
                 <PianoRollPreview raw={parsed} preview={parsed} showGhost={false} height={220} />
                 <div className="midi-preview-playhead" style={{ left: `${currentPercent}%` }} />
               </div>
               <Group justify="space-between" align="center">
                 <Group gap="xs">
-                  <ActionIcon size="xl" radius="xl" color="felt" onClick={togglePlayback} aria-label={playing ? '暂停 MIDI 预览' : '播放 MIDI 预览'}>
+                  <ActionIcon size="xl" radius="xl" color="felt" disabled={parsed.notes.length === 0} onClick={togglePlayback} aria-label={playing ? '暂停 MIDI 预览' : '播放 MIDI 预览'}>
                     {playing ? <IconPlayerPause size={20} /> : <IconPlayerPlay size={20} />}
                   </ActionIcon>
                   <ActionIcon size="lg" radius="xl" variant="default" onClick={restartPreview} aria-label="回到 MIDI 开头">
@@ -233,12 +264,16 @@ export function MidiPreviewModal({ duetReady, opened, file, pianoQuality, onPian
                   <Text size="xs" className="mono clip-time-readout">{formatClock(currentTime, true)} / {formatClock(parsed.duration, true)}</Text>
                 </Group>
               </Group>
-              <Group justify="space-between" align="center" gap="sm" wrap="nowrap">
+              <Group justify="space-between" align="center" gap="sm" wrap="wrap">
                 <Text size="xs" c="dimmed">钢琴音质</Text>
                 <SegmentedControl
                   size="xs" color="felt" aria-label="钢琴音质"
-                  value={pianoQuality}
-                  onChange={(value) => onPianoQualityChange(value as PianoQuality)}
+                  value={draftQuality}
+                  onChange={(value) => {
+                    const next = value as PianoQuality
+                    setDraftQuality(next)
+                    engineRef.current?.setPianoQuality(next)
+                  }}
                   data={[
                     { label: '快速 · 8 层', value: 'fast' },
                     { label: '高质量 · 16 层', value: 'high' },
@@ -259,12 +294,12 @@ export function MidiPreviewModal({ duetReady, opened, file, pianoQuality, onPian
             </>
           )}
 
-          <Group justify="flex-end" gap="sm">
+          <div className="clip-modal-footer">
             <Button variant="default" onClick={handleCancel}>取消</Button>
             <Button color="felt" onClick={handleConfirm} disabled={!canConfirm} loading={loading}>
               {skipDuet ? '解析 MIDI 并进入瀑布流' : '解析 MIDI 并生成乐谱'}
             </Button>
-          </Group>
+          </div>
         </Stack>
       )}
     </Modal>
