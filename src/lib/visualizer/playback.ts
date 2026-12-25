@@ -212,7 +212,72 @@ export class PlaybackEngine {
   private activePiano: 'synth' | 'sample' | null = null
   private pianoQuality: PianoQuality = DEFAULT_PIANO_QUALITY
   private playbackRate = 1
-  private lastDriftCheck = 0
+  private followingMedia = false
+  private mediaGeneration = 0
+  onMediaError?: (message: string) => void
+
+  private detachMedia = () => {
+    this.mediaGeneration++
+    this.followingMedia = false
+    this.media?.removeEventListener('loadedmetadata', this.metadataReady)
+    this.media?.removeEventListener('error', this.mediaFailed)
+    this.media?.removeEventListener('pause', this.interrupted)
+    this.media?.removeEventListener('timeupdate', this.checkBoundary)
+    this.media?.pause()
+  }
+
+  private metadataReady = () => {
+    if (this.usesOriginalAudio()) this.alignMedia(this.baseTime)
+  }
+
+  private interrupted = () => {
+    // A browser or OS interruption should restore a usable play button.
+    if (!this.followingMedia || !this.media?.paused) return
+    if (this.media.ended) this.checkBoundary()
+    else this.pause()
+  }
+
+  private mediaFailed = () => {
+    if (!this.usesOriginalAudio() || !this.playing) return
+    this.pause()
+    this.onMediaError?.('原音频播放失败，请检查浏览器的格式支持或切换到 MIDI 合成。')
+  }
+
+  private checkBoundary = () => {
+    if (!this.followingMedia || !this.media || this.media.seeking) return
+    const end = this.mediaLimit()
+    if (!this.media.ended && this.media.currentTime < end) return
+    this.baseTime = Math.min(this.duration, Math.min(end, this.media.currentTime) - this.mediaClipStart + this.mediaOffset)
+    this.anchorWall = performance.now()
+    this.followingMedia = false
+    this.mediaGeneration++
+    this.media.pause()
+  }
+
+  // Only explicit transport changes seek the source. While it is buffering,
+  // keep the notes and cursor on the media clock instead of chasing wall time.
+  private alignMedia(time: number) {
+    const media = this.media
+    if (!media || !this.audioEnabled) return
+    const generation = ++this.mediaGeneration
+    const target = this.mediaTarget(time)
+    const limit = this.mediaLimit()
+    const active = this.playing && target >= this.mediaClipStart && target < limit
+    this.followingMedia = active
+    if (!active) media.pause()
+    try {
+      if (media.error) { this.mediaFailed(); return }
+      const at = Math.max(0, Math.min(Math.max(this.mediaClipStart, target), limit))
+      if (media.readyState >= 1 && Math.abs(media.currentTime - at) > 0.002) media.currentTime = at
+      if (!active) return
+      if (media.playbackRate !== this.playbackRate) media.playbackRate = this.playbackRate
+      if (media.paused || media.readyState === 0) {
+        void media.play().catch(() => {
+          if (this.mediaGeneration === generation) this.mediaFailed()
+        })
+      }
+    } catch { this.mediaFailed() }
+  }
   private playToken = 0
 
   private ensureAudioContext(): AudioContext {
@@ -308,12 +373,20 @@ export class PlaybackEngine {
 
   setMedia(element: HTMLMediaElement | null, url: string | null, offsetSeconds = 0, enabled = true, clipStart = 0, clipEnd: number | null = null): void {
     this.pause()
+    this.detachMedia()
     this.media = element
     this.mediaOffset = offsetSeconds
     this.mediaClipStart = Number.isFinite(clipStart) ? Math.max(0, clipStart) : 0
     this.mediaClipEnd = clipEnd !== null && Number.isFinite(clipEnd) ? clipEnd : null
     this.audioEnabled = enabled
-    void url
+    if (element && url && enabled) {
+      element.muted = false
+      element.addEventListener('loadedmetadata', this.metadataReady)
+      element.addEventListener('error', this.mediaFailed)
+      element.addEventListener('pause', this.interrupted)
+      element.addEventListener('timeupdate', this.checkBoundary)
+      this.alignMedia(this.baseTime)
+    }
     if (!enabled) this.prepareSamplesForSong()
   }
 
@@ -322,13 +395,17 @@ export class PlaybackEngine {
   }
 
   private mediaLimit(): number {
-    if (this.mediaClipEnd !== null) return this.mediaClipEnd
     const duration = this.media?.duration
-    return typeof duration === 'number' && Number.isFinite(duration) ? duration : Infinity
+    return Math.min(this.mediaClipEnd ?? Infinity, duration && Number.isFinite(duration) ? duration : Infinity)
   }
 
-  setAudioEnabled(enabled: boolean): void { this.audioEnabled = enabled }
-  setMediaOffset(offset: number): void { this.mediaOffset = offset }
+  setMediaOffset(offset: number): void {
+    if (!Number.isFinite(offset) || offset === this.mediaOffset) return
+    this.baseTime = this.getTime()
+    this.anchorWall = performance.now()
+    this.mediaOffset = offset
+    this.alignMedia(this.baseTime)
+  }
 
   getPlaybackRate(): number { return this.playbackRate }
   setPlaybackRate(rate: number): void {
@@ -353,6 +430,11 @@ export class PlaybackEngine {
 
   getTime(): number {
     if (!this.playing) return Math.min(this.duration, Math.max(0, this.baseTime))
+    if (this.followingMedia && this.media) {
+      if (!this.media.readyState) return this.baseTime
+      const clock = this.media.currentTime - this.mediaClipStart + this.mediaOffset
+      return Math.max(0, Math.min(this.duration, clock))
+    }
     const elapsed = ((performance.now() - this.anchorWall) / 1000) * this.playbackRate
     return Math.min(this.duration, Math.max(0, this.baseTime + elapsed))
   }
@@ -366,18 +448,13 @@ export class PlaybackEngine {
     this.playing = true
     const token = ++this.playToken
     const t = this.baseTime
-    this.lastDriftCheck = performance.now()
+
 
     if (this.usesOriginalAudio() && this.media) {
       this.activePiano = null
       this.synth.stopAll()
       this.sampler.stopAll()
-      const target = this.mediaTarget(t)
-      if (target >= 0 && target < this.mediaLimit()) {
-        this.media.currentTime = target
-        try { this.media.playbackRate = this.playbackRate } catch { /* noop */ }
-        this.media.play().catch(() => undefined)
-      }
+      this.alignMedia(t)
       return
     }
 
@@ -395,6 +472,8 @@ export class PlaybackEngine {
     this.baseTime = this.getTime()
     this.playing = false
     this.playToken += 1
+    this.followingMedia = false
+    this.mediaGeneration++
     this.media?.pause()
     this.synth.stopAll()
     this.sampler.stopAll()
@@ -406,11 +485,8 @@ export class PlaybackEngine {
     this.playing = false
     this.baseTime = 0
     this.media?.pause()
-    if (this.media) {
-      const mediaDuration = this.media.duration
-      const reset = Number.isFinite(mediaDuration) && mediaDuration > 0 ? Math.min(this.mediaClipStart, mediaDuration) : this.mediaClipStart
-      this.media.currentTime = Math.max(0, reset)
-    }
+    this.followingMedia = false
+    this.alignMedia(0)
     this.synth.stopAll()
     this.sampler.stopAll()
     this.activePiano = null
@@ -418,13 +494,18 @@ export class PlaybackEngine {
 
   seek(seconds: number): void {
     const target = Math.max(0, Math.min(this.duration, seconds))
+    if (this.usesOriginalAudio()) {
+      this.baseTime = target
+      this.anchorWall = performance.now()
+      this.alignMedia(target)
+      return
+    }
     const wasPlaying = this.playing
     this.pause()
     this.baseTime = target
     if (wasPlaying) this.play()
   }
 
-  /** Call from requestAnimationFrame; applies small media drift corrections like Trifle's AudioPlayback. */
   tick(): number {
     const t = this.getTime()
     if (this.playing) {
@@ -432,13 +513,11 @@ export class PlaybackEngine {
       else if (this.activePiano === 'synth') this.synth.scheduleAhead(t, this.playbackRate)
     }
     if (this.playing && this.usesOriginalAudio()) {
-      const now = performance.now()
-      if (now - this.lastDriftCheck > 250) {
-        this.lastDriftCheck = now
-        const target = this.mediaTarget(t)
-        if (target >= 0 && target < this.mediaLimit() && Math.abs(this.media!.currentTime - target) > 0.08) {
-          this.media!.currentTime = target
-        }
+      if (this.followingMedia) this.checkBoundary()
+      else if (this.baseTime < this.mediaOffset && t >= this.mediaOffset) {
+        this.baseTime = this.mediaOffset
+        this.anchorWall = performance.now()
+        this.alignMedia(this.baseTime)
       }
     }
     if (this.playing && t >= this.duration) {
@@ -452,7 +531,8 @@ export class PlaybackEngine {
     this.pause()
     this.playToken += 1
     this.playing = false
-    this.media?.pause()
+    this.detachMedia()
+    this.media = null
     this.synth.dispose()
     this.sampler.dispose()
     this.activePiano = null

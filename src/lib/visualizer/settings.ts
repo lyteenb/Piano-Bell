@@ -22,6 +22,7 @@ export interface BackgroundSettings {
   color: string
   imageName: string
   video: {
+    source?: 'input' | 'file'
     name: string
     previewHeight: number
     previewFps: number

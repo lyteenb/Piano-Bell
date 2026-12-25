@@ -592,3 +592,143 @@ p { color: var(--muted); line-height: 1.7; }
   .waterfall-transport .time-duration { order: 3; }
   .waterfall-transport .playback-rate input { width: clamp(55px, calc(100vw - 254px), 140px); }
 }
+
+/* Compact navigation and touch layouts */
+.drop-touch { display: none; }
+.floating-mode-tabs button { white-space: nowrap; }
+.waterfall-main[hidden] { display: none; }
+.waterfall-rotate {
+  height: 100%; display: grid; place-items: center; padding: 70px 24px 24px;
+  background: radial-gradient(ellipse at 50% 42%, #172f48, #081421 70%); text-align: center;
+}
+.waterfall-rotate > div { max-width: 285px; }
+.waterfall-rotate svg { display: block; color: #8fd9fc; margin: 0 auto 16px; }
+.waterfall-rotate h2 { font-size: 22px; margin-bottom: 10px; }
+.waterfall-rotate p { color: #bfd0df; font-size: 14px; line-height: 1.8; text-wrap: pretty; }
+.piano-app.mode-perform .waterfall-layout, .waterfall-layout.ui-hidden .waterfall-stage { height: 100dvh; }
+@media (pointer: coarse) {
+  .drop-touch { display: block; }
+  .drop-desktop { display: none; }
+  .manual-model summary { padding-block: 7px; }
+  .manual-model a { padding-block: 6px; }
+}
+@media (max-width: 980px) {
+  .input-hero, .review-grid, .transcribe-grid, .score-workbench { grid-template-columns: minmax(0, 1fr); }
+  .review-main, .review-aside, .score-sheet, .score-aside, .wave-panel, .pipeline-panel, .hero-copy { min-width: 0; }
+  .floating-nav-tool span { display: none; }
+  .floating-nav-tool { padding: 0; width: 34px; height: 36px; justify-content: center; }
+  .floating-nav-tool svg { width: 17px; height: 17px; }
+  .floating-mode-nav, .floating-utility-dock { top: max(8px, env(safe-area-inset-top)); padding: 3px; }
+  .floating-utility-dock { right: max(8px, env(safe-area-inset-right)); }
+  .floating-mode-tabs button { min-width: 0; min-height: 36px; padding: 6px 11px; }
+  .info-tip-panel, .mantine-Popover-dropdown { max-width: calc(100vw - 24px); }
+}
+@media (max-width: 680px) {
+  .floating-mode-nav { left: 8px; right: 94px; transform: none; }
+  .piano-app.stage-ui-hidden .floating-mode-nav { transform: translateY(-16px); }
+  .floating-mode-tabs { width: 100%; display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 1px; }
+  .floating-mode-tabs button { padding: 6px 0; font-size: 13px; }
+  .stage-scroll { padding: calc(66px + env(safe-area-inset-top)) 14px calc(26px + env(safe-area-inset-bottom)); }
+  .input-stage, .input-hero, .review-grid, .review-main, .review-aside, .score-workbench { gap: 14px; }
+  .input-hero { padding-top: 0; }
+  .hero-copy { padding: 3px 0 0; }
+  .hero-copy .candy-name { margin-block: -6px 0; }
+  .hero-title-row h1 { font-size: clamp(24px, 6.8vw, 34px); line-height: 1.22; text-wrap: balance; }
+  .hero-title-row .info-tip-trigger { margin-top: 0; }
+  .hero-copy .import-actions { display: grid; grid-template-columns: minmax(0,1.2fr) minmax(0,1fr); gap: 6px 8px; }
+  .import-actions .mantine-Button-root { padding-inline: 6px; font-size: 14px; }
+  .import-actions .mantine-Button-section { margin-inline-end: 6px; }
+  .import-actions .mantine-Button-root:last-child { grid-column: 1/-1; height: 36px; background: #e8eceb; }
+  .hero-copy .import-actions + .mantine-Group-root { gap: 5px; }
+  .drop-panel { min-height: 192px; }
+  .drop-roll { height: 78px; inset: 12px 22px auto; gap: 6px; }
+  .drop-copy { margin-top: 82px; gap: 4px; padding: 10px; }
+  .drop-copy strong { font-size: 16px; }
+  .library-empty { padding: 15px; }
+  .library-section h2 { font-size: 18px; margin: 0; }
+  .project-meta, .project-meta strong, .project-meta small { min-width: 0; overflow-wrap: anywhere; }
+  .algorithm-grid, .algorithm-grid.primary-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .algorithm-panel-head, .toggle-panel-head, .duet-split-locked-row, .field-label-row { gap: 8px; flex-wrap: wrap; }
+  .review-grid .mantine-Paper-root, .score-sheet, .review-side-card, .wave-panel, .pipeline-panel { padding: 14px; }
+  .review-grid h3 { font-size: 14px; }
+  .review-grid .mantine-Group-root, .review-grid .mantine-Switch-root, .clip-controls .mantine-Group-root { max-width: 100%; }
+  .pianoroll-host canvas { max-width: 100%; }
+  .score-paper-frame { min-height: 0; padding: 5px; }
+  .score-stage .score-transport { margin: 14px -14px -14px; gap: 8px; padding: 10px; }
+  .score-sheet-head, .score-sheet-meta, .score-sheet-head .mantine-Group-root { flex-wrap: wrap; }
+  .score-transport .score-time-range { min-width: 60px; }
+  .score-transport .playback-rate { flex: 1; }
+  .score-transport .playback-rate input { flex: 1; min-width: 50px; }
+  .clip-modal-content { max-height: calc(100dvh - 20px); }
+  .clip-file-row { flex-wrap: wrap; gap: 4px; }
+  .clip-video-wrap { height: min(26dvh, 190px); }
+  .clip-timeline { height: 86px; }
+  .clip-controls, .clip-controls .mantine-Group-root { gap: 8px; }
+  .clip-controls > .mantine-Group-root:last-child {
+    display: grid; width: 100%; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: center;
+  }
+  .clip-controls .mantine-NumberInput-root { width: 100% !important; }
+  .clip-duet-option { padding: 10px; gap: 8px; }
+  .clip-duet-option .mantine-Switch-root { flex-shrink: 0; }
+  .clip-modal-body, .mantine-Drawer-body { overflow-wrap: anywhere; }
+  .global-alert { margin: 66px 14px 0; }
+  .global-busy { right: 14px; bottom: max(12px, env(safe-area-inset-bottom)); }
+}
+
+@media (orientation: landscape) and (any-pointer: coarse), (orientation: landscape) and (max-height: 500px) and (max-width: 980px) {
+  .piano-app.mode-perform {
+    --bar-top: max(6px, env(safe-area-inset-top));
+    --bar-bottom: max(5px, env(safe-area-inset-bottom));
+    --edge: max(8px, env(safe-area-inset-left), env(safe-area-inset-right));
+    --header-space: calc(46px + var(--bar-top));
+    --player-space: calc(51px + var(--bar-bottom));
+    min-height: 100dvh;
+  }
+  .mode-perform .app-body { min-height: 100dvh; }
+  .mode-perform .floating-mode-nav, .mode-perform .floating-utility-dock {
+    top: var(--bar-top); padding: 2px; height: 40px;
+  }
+  .mode-perform .floating-mode-nav {
+    left: calc(var(--edge) + 202px); right: calc(var(--edge) + 86px); margin-inline: auto;
+    transform: none; width: min(310px, calc(100% - 288px - 2 * var(--edge)));
+  }
+  .mode-perform .floating-mode-tabs { width: 100%; display: flex; gap: 1px; }
+  .mode-perform .floating-mode-tabs button { flex: 1; font-size: 12px; min-width: 0; padding: 4px 0; min-height: 34px; }
+  .mode-perform .floating-utility-dock { right: var(--edge); }
+  .mode-perform .floating-nav-tool span { display: none; }
+  .mode-perform .floating-nav-tool { width: 34px; height: 34px; justify-content: center; padding: 0; }
+  .show-ui-fab-wrap { right: var(--edge); top: var(--bar-top); }
+  .waterfall-layout:not(.ui-hidden) .waterfall-main { padding: var(--header-space) var(--edge) var(--player-space); }
+  .waterfall-layout:not(.ui-hidden) .waterfall-stage { overflow: visible; }
+  .waterfall-layout:not(.ui-hidden) .waterfall-score { top: 2px !important; max-height: 36%; padding: 2px 5px; }
+  .stage-top-actions, .stage-top-actions.is-fullscreen { top: -43px; left: 0; right: auto; }
+  .stage-top-actions .mantine-ActionIcon-root { height: 34px; width: 32px; }
+  .stage-top-actions .mantine-Button-root { height: 34px; padding-inline: 7px; font-size: 11px; }
+  .waterfall-transport-dock { width: 100%; bottom: -50px; height: 48px; }
+  .waterfall-transport-dock::before, .waterfall-transport-handle, .waterfall-transport > .transport-secondary,
+  .waterfall-transport .waterfall-transport-bpm { display: none; }
+  .waterfall-transport-dock .waterfall-transport {
+    bottom: 0; visibility: visible; opacity: 1; transform: none; pointer-events: auto;
+    flex-wrap: nowrap; gap: 6px; border-radius: 12px; padding: 4px 7px; height: 46px;
+  }
+  .waterfall-transport .time-current, .waterfall-transport .time-duration, .waterfall-transport .waterfall-time-range { order: 0; }
+  .waterfall-transport .waterfall-time-range { min-width: 42px; flex: 1 1 0; touch-action: none; }
+  .waterfall-transport .time-label { min-width: 0; font-size: 11px; }
+  .waterfall-transport .playback-rate input { width: clamp(52px, 13vw, 134px); touch-action: none; }
+  .waterfall-transport .playback-rate button { width: 46px; height: 34px; }
+  .waterfall-inspector { top: 0; bottom: 0; right: 0; width: min(350px, 88vw); padding: 0 12px 24px; }
+  .inspector-title-row { position: sticky; top: 0; z-index: 5; padding: 10px 4px 14px; background: var(--surface); }
+  .inspector-title-head h2 { font-size: 16px; }
+  body:has(.mode-perform) .mantine-Notifications-root[data-position="bottom-right"] { bottom: calc(60px + env(safe-area-inset-bottom)); width: min(310px, 46vw); }
+  .clip-video-wrap { height: min(42dvh, 190px); }
+  .clip-timeline { height: 80px; }
+}
+@media (orientation: landscape) and (max-width: 565px) {
+  .mode-perform .floating-mode-nav { left: calc(var(--edge) + 175px); width: auto; }
+  .stage-top-actions .mantine-Button-root { padding-inline: 4px; font-size: 10px; }
+  .stage-top-actions .mantine-ActionIcon-root { width: 26px; min-width: 26px; }
+}
+
+/* Empty notification stacks must not intercept playback or navigation taps. */
+.mantine-Notifications-root { pointer-events: none; }
+.mantine-Notifications-root .mantine-Notification-root { pointer-events: auto; }

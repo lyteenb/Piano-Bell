@@ -67,7 +67,7 @@ export function InputStage({ canInfer, transkunReady, duetReady, onModels, dragg
               </Popover.Dropdown>
             </Popover>
             <div className="hero-title-row">
-              <h1>把一段演奏，铺成能看、能听、能改的谱。</h1>
+              <h1>把一段演奏，铺成<wbr />能看、能听、能改的谱。</h1>
               <InfoTip label="了解 Piano Bell 的端侧流程" width={400}>
                 <Stack gap={6}>
                   <Text size="xs">音频、视频或 MIDI 只在当前浏览器处理。Transkun 转写、DuET 规范化、五线谱排版、Trifle 瀑布流与视频导出，一条工作台完成。</Text>
@@ -75,7 +75,7 @@ export function InputStage({ canInfer, transkunReady, duetReady, onModels, dragg
                 </Stack>
               </InfoTip>
             </div>
-            <Group mt="lg">
+            <Group className="import-actions" mt="lg">
               <Button size="md" color="felt" leftSection={<IconFileUpload size={18} />} disabled={!transkunReady} onClick={() => mediaRef.current?.click()}>选择音频 / 视频</Button>
               <Button size="md" color="felt" leftSection={<IconFileMusic size={18} />} onClick={() => inputRef.current?.click()}>导入 MIDI</Button>
               <Button size="md" variant="subtle" color="gray" leftSection={<IconDeviceFloppy size={16} />} onClick={() => projectInputRef.current?.click()}>导入项目包</Button>
@@ -92,7 +92,8 @@ export function InputStage({ canInfer, transkunReady, duetReady, onModels, dragg
             <div className="drop-roll" aria-hidden><span /><span /><span /><span /><span /><span /><span /><span /><span /><span /></div>
             <div className="drop-copy">
               <ThemeIcon size={44} radius="xl" color="felt" variant="light"><IconFileMusic size={24} /></ThemeIcon>
-              <strong>{transkunReady ? '拖入音频、视频或 MIDI' : '拖入 MIDI'}</strong>
+              <strong className="drop-desktop">{transkunReady ? '拖入音频、视频或 MIDI' : '拖入 MIDI'}</strong>
+              <strong className="drop-touch">{transkunReady ? '轻触选择音频、视频或 MIDI' : '轻触选择 MIDI'}</strong>
               <span>{transkunReady ? 'WAV / MP3 / FLAC / M4A / MP4 / MOV / WebM / MID' : 'MID / MIDI'}</span>
             </div>
           </div>
@@ -198,11 +199,12 @@ export function PianoRollPreview({ raw, preview, showGhost, height = 300 }: { ra
     const draw = () => {
       const rect = host.getBoundingClientRect()
       const dpr = Math.min(2, window.devicePixelRatio || 1)
-      canvas.width = Math.max(300, Math.round(rect.width * dpr)); canvas.height = Math.round(height * dpr)
-      canvas.style.width = `${rect.width}px`; canvas.style.height = `${height}px`
+      const previewHeight = Math.min(height, Math.max(156, Math.round(rect.width * 0.68)))
+      canvas.width = Math.max(1, Math.round(rect.width * dpr)); canvas.height = Math.round(previewHeight * dpr)
+      canvas.style.width = `${rect.width}px`; canvas.style.height = `${previewHeight}px`
       const ctx = canvas.getContext('2d'); if (!ctx) return
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
-      const w = rect.width, h = height
+      const w = rect.width, h = previewHeight
       ctx.fillStyle = '#0e1920'; ctx.fillRect(0, 0, w, h)
       const song = preview ?? raw
       const dur = Math.max(1, song?.duration ?? 1)
@@ -605,15 +607,17 @@ export function ReviewStage({ duetReady, raw, playback, cleaned, cleanup, engrav
               {duet ? <Badge color="teal" variant="light" size="sm">乐谱已生成</Badge> : <Button size="xs" color="felt" loading={busy} disabled={!duetReady} title={duetReady ? undefined : '请先下载 DuET'} onClick={onRunDuet} leftSection={<IconSparkles size={14} />}>运行 DuET FP32</Button>}
             </Group>
             <div className="stat-list"><div><span>输入音符</span><strong className="mono">{raw?.notes.length ?? 0}</strong></div><div><span>预测记录</span><strong className="mono">{duet?.records.length ?? 0}</strong></div><div><span>拍点帧</span><strong className="mono">{duet?.frames.length ?? 0}</strong></div><div><span>review 项</span><strong className="mono">{duet?.review.length ?? 0}</strong></div></div>
-            {duet && <Button fullWidth mt="lg" color="felt" rightSection={<IconArrowRight size={16} />} onClick={onOpenScore}>打开乐谱与瀑布流</Button>}
+            {raw && <Button fullWidth mt="lg" color="felt" rightSection={<IconArrowRight size={16} />} disabled={busy} onClick={onOpenScore}>{duet ? '打开乐谱与瀑布流' : '打开文件与导出'}</Button>}
           </Paper>
         </aside>
       </div>
     </div></div>
   )
 }
-export function ScoreStage({ duet, song, sourceUrl, sourceKind, audioSource, onAudioSourceChange, pianoQuality, onPianoQualityChange, clipStart = 0, clipEnd = null, scoreSettings, onScoreSettingsChange, onExportMusicXML, onExportScoreMidi, midiExportLabel = '导出当前 MIDI', onExportReview, onExportProject, onOpenPerform, onSaveProject }: {
+export function ScoreStage({ duet, duetReady, onPrepareScore, song, sourceUrl, sourceKind, audioSource, onAudioSourceChange, pianoQuality, onPianoQualityChange, clipStart = 0, clipEnd = null, scoreSettings, onScoreSettingsChange, onExportMusicXML, onExportScoreMidi, midiExportLabel = '导出当前 MIDI', onExportReview, onExportProject, onOpenPerform, onSaveProject }: {
   duet: DuetArtifacts | null
+  duetReady: boolean
+  onPrepareScore: () => void
   song: ParsedMidi | null
   sourceUrl: string | null
   sourceKind: 'audio' | 'video' | 'midi' | null
@@ -662,7 +666,7 @@ export function ScoreStage({ duet, song, sourceUrl, sourceKind, audioSource, onA
   const autoPageTurn = scoreSettings.autoPageTurn !== false
 
   const bars = duet ? resolveScoreBars(duet.sync, duet.musicxml) : []
-  const totalDuration = Math.max(effectiveSongDuration(song), duet?.sync.duration ?? 0)
+  const totalDuration = Math.max(effectiveSongDuration(song), duet?.sync.duration ?? 0, (clipEnd ?? 0) - clipStart)
   const canUseOriginal = canUseOriginalAudio(sourceKind, sourceUrl)
   const effectiveAudioSource = normalizeAudioSource(audioSource, sourceKind, sourceUrl)
   const setScore = (patch: Partial<ScoreSettings>) => onScoreSettingsChange({ ...scoreSettings, ...patch })
@@ -711,6 +715,7 @@ export function ScoreStage({ duet, song, sourceUrl, sourceKind, audioSource, onA
 
   useEffect(() => {
     const engine = new PlaybackEngine()
+    engine.onMediaError = message => notifications.show({ color: 'red', title: '播放失败', message })
     engine.setPianoQuality(pianoQualityRef.current)
     engineRef.current = engine
     return () => { stopLoop(); engine.dispose(); engineRef.current = null }
@@ -730,7 +735,7 @@ export function ScoreStage({ duet, song, sourceUrl, sourceKind, audioSource, onA
     if (song) {
       engine.setSong(song)
       engine.setMedia(mediaRef.current, sourceUrl, 0, normalizeAudioSource(audioSourceRef.current, sourceKind, sourceUrl) === 'original', clipStart, clipEnd)
-      engine.setDuration(Math.max(effectiveSongDuration(song), duet?.sync.duration ?? 0))
+      engine.setDuration(Math.max(effectiveSongDuration(song), duet?.sync.duration ?? 0, (clipEnd ?? 0) - clipStart))
     }
     appliedAudioSourceRef.current = audioSourceRef.current
     setPlayingState(false)
@@ -746,7 +751,7 @@ export function ScoreStage({ duet, song, sourceUrl, sourceKind, audioSource, onA
     const wasPlaying = engine.isPlaying()
     const position = engine.getTime()
     engine.setMedia(mediaRef.current, sourceUrl, 0, normalizeAudioSource(audioSource, sourceKind, sourceUrl) === 'original', clipStart, clipEnd)
-    engine.setDuration(Math.max(effectiveSongDuration(song), duet?.sync.duration ?? 0))
+    engine.setDuration(Math.max(effectiveSongDuration(song), duet?.sync.duration ?? 0, (clipEnd ?? 0) - clipStart))
     engine.seek(position)
     if (wasPlaying) { engine.play(); startLoop() }
     setPlayingState(wasPlaying)
@@ -846,8 +851,40 @@ export function ScoreStage({ duet, song, sourceUrl, sourceKind, audioSource, onA
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [duet, pageInfo.totalPages, time])
 
+  const filePanel = (
+    <Paper radius="md" p="lg" className="review-side-card">
+      <h3>文件与导出</h3>
+      <Stack gap="xs" mt="md">
+        {duet && <Button variant="default" onClick={onExportMusicXML} leftSection={<IconDownload size={15} />}>下载 MusicXML</Button>}
+        <Button variant="default" onClick={onExportScoreMidi} leftSection={<IconFileMusic size={15} />}>{midiExportLabel}</Button>
+        {duet && <Button variant="default" onClick={onExportReview} leftSection={<IconInfoCircle size={15} />}>下载 review.json</Button>}
+        <Button variant="default" onClick={onExportProject} leftSection={<IconDeviceFloppy size={15} />}>导出项目包（含源文件）</Button>
+        <Button variant="subtle" color="gray" onClick={onSaveProject} leftSection={<IconDeviceFloppy size={15} />}>保存到本机项目库</Button>
+      </Stack>
+    </Paper>
+  )
+
   if (!duet) {
-    return <div className="stage-scroll"><div className="stage-container"><div className="library-empty"><IconFileMusic size={24} /><div><strong>还没有生成乐谱</strong><span>回到“整理”运行 DuET，或先导入一个 MIDI / 音频文件。</span></div></div></div></div>
+    return <div className="stage-scroll">
+      <Stack maw={560} mx="auto" mt="lg" gap="md">
+        <Group gap="xs">
+          <ThemeIcon color="felt" variant="light" size="lg"><IconFileMusic size={20} /></ThemeIcon>
+          <div>
+            <Text fw={700} size="lg">演奏 MIDI 已就绪</Text>
+            <Text c="dimmed" size="sm">{formatDuration(totalDuration)} · {song?.notes.length ?? 0} 个音符</Text>
+          </div>
+        </Group>
+        {filePanel}
+        <Paper radius="md" p="lg" className="review-side-card">
+          <Text fw={600}>需要五线谱？</Text>
+          <Text size="sm" c="dimmed" mt={4}>在「整理」页运行 DuET 生成五线谱后，即可导出 PDF、MusicXML、乐谱 MIDI 和 review.json。</Text>
+          <Group mt="md" gap="xs">
+            <Button size="sm" variant="light" color="felt" onClick={onPrepareScore}>{duetReady ? '前往整理' : '打开模型设置'}</Button>
+            <Button size="sm" variant="subtle" color="gray" onClick={onOpenPerform}>进入瀑布流</Button>
+          </Group>
+        </Paper>
+      </Stack>
+    </div>
   }
 
   const pageNumbers = Array.from({ length: pageInfo.totalPages }, (_, i) => i + 1)
@@ -1053,16 +1090,7 @@ export function ScoreStage({ duet, song, sourceUrl, sourceKind, audioSource, onA
             </Stack>
           </Paper>
 
-          <Paper radius="md" p="lg" className="review-side-card">
-            <h3>文件与导出</h3>
-            <Stack gap="xs" mt="md">
-              <Button variant="default" onClick={onExportMusicXML} leftSection={<IconDownload size={15} />}>下载 MusicXML</Button>
-              <Button variant="default" onClick={onExportScoreMidi} leftSection={<IconFileMusic size={15} />}>{midiExportLabel}</Button>
-              <Button variant="default" onClick={onExportReview} leftSection={<IconInfoCircle size={15} />}>下载 review.json</Button>
-              <Button variant="default" onClick={onExportProject} leftSection={<IconDeviceFloppy size={15} />}>导出项目包（含源文件）</Button>
-              <Button variant="subtle" color="gray" onClick={onSaveProject} leftSection={<IconDeviceFloppy size={15} />}>保存到本机项目库</Button>
-            </Stack>
-          </Paper>
+          {filePanel}
         </aside>
       </div>
 

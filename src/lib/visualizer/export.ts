@@ -1,3 +1,4 @@
+import { videoPosition, type SourceClip } from './videoTimeline'
 import {
   BufferTarget, CanvasSource, MkvOutputFormat, Output, Quality, canEncodeVideo,
 } from 'mediabunny'
@@ -29,7 +30,7 @@ export interface ExportVideoOptions {
   scoreOverlay?: ExportScoreOverlay | null
   exportSettings: ExportSettings
   audio?: ExportAudio
-  sourceVideoStart?: number
+  sourceClip?: SourceClip
   audioBuffer?: AudioBuffer | null
   title?: string
   totalDuration?: number
@@ -159,6 +160,7 @@ export async function exportWaterfallVideo(options: ExportVideoOptions): Promise
       // Do not sample the playing preview. Seek an independent decoder for every output timestamp.
       background = document.createElement('video')
       background.muted = true
+      background.playsInline = true
       background.preload = 'auto'
       const ready = waitForVideo(background, 'loadeddata', signal)
       background.src = src
@@ -197,10 +199,8 @@ export async function exportWaterfallVideo(options: ExportVideoOptions): Promise
       const elapsed = frame / s.fps
       const t = s.startSeconds + elapsed
       if (background) {
-        const original = options.sourceVideoStart !== undefined
-        const targetTime = Math.max(0, t + (options.sourceVideoStart ?? settings.background.video.offsetSeconds))
-        const pos = !original && settings.background.video.loop
-          ? targetTime % background.duration : Math.min(targetTime, Math.max(0, background.duration - 0.001))
+        const { position: pos } = videoPosition(t, background.duration, settings.background.video.offsetSeconds,
+          settings.background.video.loop, options.sourceClip)
         if (Math.abs(background.currentTime - pos) > 1e-6) {
           const sought = waitForVideo(background, 'seeked', signal)
           background.currentTime = pos

@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
-import { Accordion, Alert, Anchor, Badge, Button, FileButton, Drawer, Group, Modal, Paper, Progress, Stack, Text, TextInput } from '@mantine/core'
-import { IconArrowRight, IconBrandGithub, IconCheck, IconDownload, IconPlayerPause, IconTrash } from '@tabler/icons-react'
+import { Accordion, Alert, Anchor, Badge, Button, FileButton, Drawer, Group, Modal, ActionIcon, Popover, Paper, Progress, Stack, Text, TextInput } from '@mantine/core'
+import { IconArrowRight, IconBrandGithub, IconCheck, IconDownload, IconPlayerPause, IconHelpCircle, IconTrash } from '@tabler/icons-react'
 import { packs, type Pack } from '../lib/modelAssets'
 import { changePack, pauseDownload, refreshLibrary, saveSources, type useModelLibrary } from '../lib/modelLibrary'
 import { manualFiles } from '../lib/modelImport'
@@ -131,6 +131,7 @@ function ProjectCredits() {
 
 export function ModelSettings({ opened, setOpened, support, busy, library }: Props) {
   const { sources, inventory, job, error, storage, persisted } = library
+  const [showAdvice, setShowAdvice] = useState(false)
   const [welcome, setWelcome] = useState(false)
   const [confirm, setConfirm] = useState<Pack>()
   const [draft, setDraft] = useState(sources)
@@ -158,11 +159,26 @@ export function ModelSettings({ opened, setOpened, support, busy, library }: Pro
       centered size="lg" title={<Text span fw={700} size="xl">欢迎使用 Piano Bell</Text>} overlayProps={{ blur: 4 }}>
       <Stack gap="md">
         <Text size="sm">把钢琴演奏转为 MIDI、五线谱和瀑布流视频。文件在浏览器内处理，首次使用按需下载模型。</Text>
+        <Group gap={6} wrap="nowrap">
+          <Text size="sm" fw={600}>推荐使用配备 16 GB 或更大内存的电脑</Text>
+          <Popover opened={showAdvice} onChange={setShowAdvice} position="bottom" width="min(300px, calc(100vw - 64px))" shadow="md" withArrow withinPortal={false}>
+            <Popover.Target>
+              <ActionIcon variant="subtle" color="gray" radius="xl" size="md" aria-label="查看内存建议详情"
+                onClick={() => setShowAdvice(value => !value)}
+                onKeyDown={event => { if (event.key === 'Escape') setShowAdvice(false) }}>
+                <IconHelpCircle size={19} />
+              </ActionIcon>
+            </Popover.Target>
+            <Popover.Dropdown>
+              <Text size="sm">在手机、平板或内存低于 16 GB 的电脑上，界面可能显示不完整，DuET 也可能无法加载或完成制谱。建议在运行 DuET 前确保可用内存大于 6 GB。</Text>
+            </Popover.Dropdown>
+          </Popover>
+        </Group>
         <Device support={support} library={library} />
         <Stack gap={7}>
           <Text fw={600} size="sm">从哪一步开始？</Text>
           <Text size="sm">① 有音频或视频，先下载 Transkun。已有 MIDI 可直接导入。</Text>
-          <Text size="sm">② 想生成五线谱，再下载 DuET。只想跟弹，可直接进入瀑布流。</Text>
+          <Text size="sm">② 想生成五线谱，再下载 DuET。跳过 DuET 仍可跟弹，也可在「乐谱」页导出演奏 MIDI 和项目包。</Text>
           <Text size="sm">③ 钢琴音源默认按曲目加载。网络不稳定时，建议提前下载完整采样。</Text>
         </Stack>
         <Text size="xs" c="dimmed">建议使用桌面版 Chrome 或 Edge。模型保存在当前浏览器，清除站点数据会移除模型和本地项目，请定期导出项目包备份。</Text>

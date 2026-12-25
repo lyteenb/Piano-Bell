@@ -121,7 +121,7 @@ export async function prepareOriginal(
     const sink = new EncodedPacketSink(track)
     const origin = audio.clipStart - audio.offset
     const start = origin + settings.startSeconds
-    const from = Math.max(0, start)
+    const from = Math.max(audio.clipStart, start)
     const to = Math.min(audio.clipEnd ?? Infinity, origin + settings.endSeconds)
     if (to <= from) throw new Error('所选区间和原音频没有交集，请调整区间或音频偏移。')
     const bits = /^pcm-[suf](\d+)/.exec(codec)?.[1]

@@ -250,7 +250,7 @@ export function MidiPreviewModal({ duetReady, opened, file, pianoQuality, onPian
               <div className={`clip-duet-option ${skipDuet ? 'is-active' : ''}`}>
                 <div>
                   <strong>{duetReady ? '跳过 DuET' : '未下载 DuET，已跳过制谱'}</strong>
-                  <span>解析 MIDI 后直接进入瀑布流；乐谱与曲谱同步将不可用。</span>
+                  <span>解析 MIDI 后直接进入瀑布流。仍可在「乐谱」页导出演奏 MIDI 和项目包，五线谱同步需先制谱。</span>
                 </div>
                 <Switch size="md" color="felt" disabled={!duetReady} checked={skipDuet} onChange={(event) => setSkipDuet(event.currentTarget.checked)} aria-label="跳过 DuET" />
               </div>

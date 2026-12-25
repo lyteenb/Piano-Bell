@@ -1,3 +1,5 @@
+import { useMediaQuery } from '@mantine/hooks'
+import { VideoFollower } from '../lib/visualizer/videoTimeline'
 import { PlaybackRate, usePlaybackRate } from './PlaybackRate'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
@@ -7,7 +9,7 @@ import {
 import { notifications } from '@mantine/notifications'
 import {
   IconPlayerPause, IconPlayerPlay, IconPlayerStop, IconRotateClockwise, IconMaximize, IconMinimize,
-  IconEyeOff, IconEye, IconDownload, IconPhoto, IconVideo, IconDeviceFloppy, IconAdjustmentsHorizontal, IconX, IconChevronUp, IconPin, IconPinFilled,
+  IconDeviceMobileRotated, IconEyeOff, IconEye, IconDownload, IconPhoto, IconVideo, IconDeviceFloppy, IconAdjustmentsHorizontal, IconX, IconChevronUp, IconPin, IconPinFilled,
 } from '@tabler/icons-react'
 import type { AudioSourceMode, ParsedMidi, PianoQuality, SyncMap } from '../lib/types'
 import { canUseOriginalAudio, normalizeAudioSource } from '../lib/store'
@@ -24,6 +26,13 @@ import { encoderSupport, videoCapability, type VideoOptions, exportFrameCount, e
 import { LOSSLESS_KBPS } from '../lib/visualizer/exportAudio'
 import { PianoSampleStatusLine } from './PianoSampleStatusLine'
 import { ScoreView, type ScoreViewHandle } from './ScoreView'
+
+// Keep local selections across stage changes without persisting blob URLs.
+const externalVideos = new WeakMap<Blob | ParsedMidi, File>()
+function prefersSource(settings: VisualSettings) {
+  const video = settings.background.video
+  return video.source === 'input' || (!video.source && !video.name)
+}
 
 interface WaterfallStageProps {
   song: ParsedMidi
@@ -153,7 +162,9 @@ export function WaterfallStage({
   const dirtyCanvasRef = useRef(true)
   const lastScoreSyncRef = useRef(0)
   const lastClockSyncRef = useRef(0)
-  const lastBgVideoSyncRef = useRef(0)
+  const follower = useRef(new VideoFollower())
+  const jumpVideo = useRef(true)
+  const resumeAfterDrag = useRef(false)
   const settingsRef = useRef(settings)
   settingsRef.current = settings
   const playingRef = useRef(false)
@@ -162,6 +173,10 @@ export function WaterfallStage({
   const pianoQualityRef = useRef(pianoQuality)
   pianoQualityRef.current = pianoQuality
   const appliedAudioSourceRef = useRef<AudioSourceMode>(audioSource)
+  const portrait = useMediaQuery(
+    '(orientation: portrait) and (any-pointer: coarse), (orientation: portrait) and (max-width: 600px)',
+    false, { getInitialValueInEffect: false },
+  )
   const [playing, setPlaying] = useState(false)
   const [localHiddenUi, setLocalHiddenUi] = useState(false)
   const hiddenUi = uiHiddenProp !== undefined ? uiHiddenProp : localHiddenUi
@@ -175,12 +190,12 @@ export function WaterfallStage({
   const [scrubbing, setScrubbing] = useState(false)
   const [inspectorOpen, setInspectorOpen] = useState(false)
   const bgImageUrlRef = useRef('')
-  const bgVideoUrlRef = useRef('')
+  const assetKey = sourceFile ?? song
   const loopActiveRef = useRef(false)
   const renderOnceRef = useRef<() => void>(() => undefined)
   const startLoopRef = useRef<() => void>(() => undefined)
   const stopLoopRef = useRef<() => void>(() => undefined)
-  const totalDuration = useMemo(() => Math.max(effectiveSongDuration(song), sync?.duration ?? 0), [song, sync?.duration])
+  const totalDuration = useMemo(() => Math.max(effectiveSongDuration(song), sync?.duration ?? 0, (clipEnd ?? 0) - clipStart), [song, sync?.duration, clipStart, clipEnd])
   const bars = useMemo(() => (sync ? resolveScoreBars(sync, musicxml) : []), [sync, musicxml])
   const songDurationRef = useRef(totalDuration)
   songDurationRef.current = totalDuration
@@ -193,7 +208,54 @@ export function WaterfallStage({
   const [exportMessage, setExportMessage] = useState('')
   const [exportSettings, setExportSettings] = useState<ExportSettings>(() => ({ ...DEFAULT_EXPORT_SETTINGS, startSeconds: 0, endSeconds: totalDuration }))
   const [bgImageUrl, setBgImageUrl] = useState('')
+  const [externalFile, setExternalFile] = useState(() => externalVideos.get(assetKey))
   const [bgVideoUrl, setBgVideoUrl] = useState('')
+  const [candidate, setCandidate] = useState<{ file: File; url: string } | null>(null)
+  const ownedVideos = useRef(new Set<string>())
+  const hasSourceVideo = sourceKind === 'video' && !!sourceUrl
+  const useSourceVideo = hasSourceVideo && prefersSource(settings)
+  const showExternal = settings.background.type === 'video' && !useSourceVideo
+  const videoError = (source: boolean) => notifications.show({
+    id: source ? 'source-playback-error' : 'background-playback-error', color: 'red',
+    title: source ? '源视频无法播放' : '背景视频无法播放',
+    message: '请检查视频是否完整，或改用浏览器支持的 MP4 / WebM 文件。可切换到其他背景。',
+  })
+  const redrawMedia = () => {
+    dirtyCanvasRef.current = true
+    if (!playingRef.current) renderOnceRef.current()
+  }
+  const localVideo = (file: File) => {
+    const url = URL.createObjectURL(file)
+    ownedVideos.current.add(url)
+    return url
+  }
+  useEffect(() => {
+    const saved = externalVideos.get(assetKey)
+    setExternalFile(saved)
+    setBgVideoUrl(saved ? localVideo(saved) : '')
+    setCandidate(null)
+    return () => {
+      for (const url of ownedVideos.current) URL.revokeObjectURL(url)
+      ownedVideos.current.clear()
+    }
+  }, [assetKey])
+  useEffect(() => {
+    // The mount effect schedules a state update for a restored selection.
+    if (!bgVideoUrl && externalFile && !candidate && externalVideos.get(assetKey) === externalFile) return
+    for (const url of ownedVideos.current) {
+      if (url === bgVideoUrl || url === candidate?.url) continue
+      URL.revokeObjectURL(url)
+      ownedVideos.current.delete(url)
+    }
+    if (!candidate) return
+    const timer = setTimeout(() => { setCandidate(null); videoError(false) }, 20000)
+    return () => clearTimeout(timer)
+  }, [bgVideoUrl, candidate, externalFile, assetKey])
+  useEffect(() => {
+    jumpVideo.current = true
+    follower.current.release()
+  }, [settings.background.type, useSourceVideo, bgVideoUrl, sourceUrl])
+  useEffect(() => { jumpVideo.current = true }, [settings.background.video.offsetSeconds, settings.background.video.loop, settings.audio.offsetSeconds])
   const [midiEnabled, setMidiEnabled] = useState(false)
   const [midiName, setMidiName] = useState('')
   const { width, height, fps, preset } = exportSettings
@@ -220,9 +282,10 @@ export function WaterfallStage({
 
   useEffect(() => {
     const engine = new PlaybackEngine()
+    engine.onMediaError = message => notifications.show({ color: 'red', title: '原声播放失败', message })
     engine.setPianoQuality(pianoQualityRef.current)
     engineRef.current = engine
-    return () => { cancelAnimationFrame(rafRef.current); engine.dispose(); webMidiRef.current.dispose(); engineRef.current = null }
+    return () => { cancelAnimationFrame(rafRef.current); follower.current.release(); engine.dispose(); webMidiRef.current.dispose(); engineRef.current = null }
   }, [])
   useEffect(() => {
     engineRef.current?.setPianoQuality(pianoQuality)
@@ -230,14 +293,15 @@ export function WaterfallStage({
 
   useEffect(() => {
     engineRef.current?.setPlaybackRate(playbackRate)
-    if (bgVideoRef.current) bgVideoRef.current.playbackRate = playbackRate
-  }, [playbackRate, bgVideoUrl])
+  }, [playbackRate])
 
   useEffect(() => {
     const engine = engineRef.current
     if (!engine) return
     const useOriginal = normalizeAudioSource(audioSourceRef.current, sourceKind, sourceUrl) === 'original'
     engine.setSong(song)
+    follower.current.release()
+    jumpVideo.current = true
     engine.setMedia(mediaRef.current, sourceUrl, settingsRef.current.audio.offsetSeconds, useOriginal, clipStart, clipEnd)
     engine.setDuration(totalDuration)
     webMidiRef.current.setSong(song)
@@ -268,6 +332,8 @@ export function WaterfallStage({
     const wasPlaying = engine.isPlaying()
     const position = engine.getTime()
     const useOriginal = normalizeAudioSource(audioSource, sourceKind, sourceUrl) === 'original'
+    follower.current.release()
+    jumpVideo.current = true
     engine.setMedia(mediaRef.current, sourceUrl, settingsRef.current.audio.offsetSeconds, useOriginal, clipStart, clipEnd)
     engine.setDuration(totalDuration)
     engine.seek(position)
@@ -278,13 +344,6 @@ export function WaterfallStage({
     renderOnceRef.current()
     webMidiRef.current.reset(song, position)
   }, [audioSource, sourceKind, sourceUrl, song, clipStart, clipEnd])
-
-  useEffect(() => {
-    if (!bgImageUrl) return
-    const img = new Image()
-    img.onload = () => { if (bgImageRef.current) { bgImageRef.current.src = bgImageUrl; dirtyCanvasRef.current = true } }
-    img.src = bgImageUrl
-  }, [bgImageUrl])
 
   const syncTimeDom = (t: number) => {
     const dur = songDurationRef.current
@@ -307,7 +366,6 @@ export function WaterfallStage({
 
   useEffect(() => () => {
     if (bgImageUrlRef.current) URL.revokeObjectURL(bgImageUrlRef.current)
-    if (bgVideoUrlRef.current) URL.revokeObjectURL(bgVideoUrlRef.current)
   }, [])
 
   useEffect(() => {
@@ -328,6 +386,7 @@ export function WaterfallStage({
   }
 
   useEffect(() => {
+    if (portrait) return
     const onKeyDown = (event: KeyboardEvent) => {
       const target = event.target as HTMLElement | null
       const inInput = !!target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT' || target.isContentEditable)
@@ -346,7 +405,7 @@ export function WaterfallStage({
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [inspectorOpen, hiddenUi, song])
+  }, [inspectorOpen, hiddenUi, song, portrait])
 
   useEffect(() => {
     const canvas = canvasRef.current
@@ -394,11 +453,19 @@ export function WaterfallStage({
       const { width: w, height: h, dpr } = stageSizeRef.current
       const ctx = ctxRef.current
       const s = settingsRef.current
+      const input = sourceKind === 'video' && prefersSource(s)
+      const video = s.background.type !== 'video' ? null : input ? mediaRef.current as HTMLVideoElement | null : bgVideoRef.current
+      if (video && !(input && audioSourceRef.current === 'original')) {
+        follower.current.sync(video, t, playingNow, engine.getPlaybackRate(), s.background.video.offsetSeconds,
+          s.background.video.loop, jumpVideo.current, () => videoError(input),
+          input ? { start: clipStart, end: clipEnd, offset: s.audio.offsetSeconds } : undefined)
+        jumpVideo.current = !video.readyState
+      }
       if (ctx && w > 0 && h > 0 && (forceCanvas || playingNow || dirtyCanvasRef.current)) {
         ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
         const assets: StageAssets = {
           backgroundImage: bgImageRef.current?.src ? bgImageRef.current : null,
-          backgroundVideo: bgVideoRef.current?.src ? bgVideoRef.current : (sourceKind === 'video' ? mediaRef.current as HTMLVideoElement : null),
+          backgroundVideo: video,
         }
         const hm = hudMetaRef.current
         let currentBar: number | undefined
@@ -426,22 +493,6 @@ export function WaterfallStage({
         lastScoreSyncRef.current = now
       }
       webMidiRef.current.tick(song, t, playingNow)
-      const bgVideo = bgVideoRef.current
-      if (bgVideo && s.background.type !== 'video' && !bgVideo.paused) bgVideo.pause()
-      if (bgVideo?.src && bgVideo.readyState >= 1 && s.background.type === 'video') {
-        if (forceCanvas || now - lastBgVideoSyncRef.current >= 50) {
-          lastBgVideoSyncRef.current = now
-          const target = Math.max(0, t + s.background.video.offsetSeconds)
-          const pos = s.background.video.loop && bgVideo.duration > 0
-            ? target % bgVideo.duration : Math.min(target, Math.max(0, bgVideo.duration - 0.001))
-          if (!bgVideo.seeking && Math.abs(bgVideo.currentTime - pos) > (playingNow ? 0.12 : 0.001)) bgVideo.currentTime = pos
-        }
-        if (playingNow && (s.background.video.loop || t + s.background.video.offsetSeconds < bgVideo.duration)) {
-          if (bgVideo.paused) void bgVideo.play().catch(() => undefined)
-        } else if (!bgVideo.paused) {
-          bgVideo.pause()
-        }
-      }
       if (forceCanvas || now - lastClockSyncRef.current >= 50) {
         lastClockSyncRef.current = now
         syncTimeDom(t)
@@ -478,11 +529,11 @@ export function WaterfallStage({
     if (engineRef.current?.isPlaying()) startLoop()
 
     return () => { stopLoop() }
-  }, [song, sourceKind])
+  }, [song, sourceKind, clipStart, clipEnd])
 
   const togglePlay = () => {
     const engine = engineRef.current
-    if (!engine) return
+    if (!engine || portrait || exportController.current) return
     if (engine.isPlaying()) {
       engine.pause()
       stopLoopRef.current()
@@ -496,13 +547,34 @@ export function WaterfallStage({
       webMidiRef.current.reset(song, position)
     } else {
       dirtyCanvasRef.current = true
+      jumpVideo.current = true
       engine.play()
-      setPlayingState(true)
+      setPlayingState(engine.isPlaying())
       startLoopRef.current()
     }
   }
+  // Keep the same media and canvas mounted across rotations. Pause instead
+  // of resetting, and never let a hidden transport resume during a gesture.
+  useEffect(() => {
+    if (!portrait) return
+    resumeAfterDrag.current = false
+    setScrubbing(false)
+    setInspectorOpen(false)
+    setHiddenUi(false)
+    const engine = engineRef.current
+    if (!engine) return
+    engine.pause()
+    stopLoopRef.current()
+    setPlayingState(false)
+    const time = engine.getTime()
+    syncTimeDom(time)
+    webMidiRef.current.reset(song, time)
+    renderOnceRef.current()
+  }, [portrait, song])
+
   const stop = () => {
     stopLoopRef.current()
+    jumpVideo.current = true
     engineRef.current?.stop()
     setPlayingState(false)
     dirtyCanvasRef.current = true
@@ -515,6 +587,7 @@ export function WaterfallStage({
   }
   const seek = (value: number) => {
     const clamped = Math.max(0, Math.min(totalDuration, value))
+    jumpVideo.current = true
     engineRef.current?.seek(clamped)
     dirtyCanvasRef.current = true
     lastScoreSyncRef.current = 0
@@ -542,15 +615,22 @@ export function WaterfallStage({
     const url = URL.createObjectURL(file)
     bgImageUrlRef.current = url
     setBgImageUrl(url)
+    setCandidate(null)
     update((d) => { d.background.type = 'image'; d.background.imageName = file.name })
+  }
+  const selectVideo = (source: boolean, file = externalFile) => {
+    setCandidate(null)
+    if (source ? !hasSourceVideo : !file) return
+    update(d => {
+      d.background.type = 'video'
+      d.background.video.source = source ? 'input' : 'file'
+      d.background.video.name = source ? '' : file!.name
+    })
   }
   const chooseBackgroundVideo = (file?: File) => {
     if (!file) return
-    if (bgVideoUrlRef.current) URL.revokeObjectURL(bgVideoUrlRef.current)
-    const url = URL.createObjectURL(file)
-    bgVideoUrlRef.current = url
-    setBgVideoUrl(url)
-    update((d) => { d.background.type = 'video'; d.background.video.name = file.name })
+    if (!file.size) { videoError(false); return }
+    setCandidate({ file, url: localVideo(file) })
   }
 
   const resetSection = (section: InspectorSection) => {
@@ -560,15 +640,17 @@ export function WaterfallStage({
     }
     const next = cloneSettings(settings)
     if (section === 'background') {
+      if (exportController.current) return
       next.introEnabled = DEFAULT_VISUAL_SETTINGS.introEnabled
       next.introSubtitle = ''
       next.introCredits = ''
       next.background = cloneSettings(DEFAULT_VISUAL_SETTINGS.background)
       if (bgImageUrlRef.current) URL.revokeObjectURL(bgImageUrlRef.current)
-      if (bgVideoUrlRef.current) URL.revokeObjectURL(bgVideoUrlRef.current)
       bgImageUrlRef.current = ''
-      bgVideoUrlRef.current = ''
+      externalVideos.delete(assetKey)
       setBgImageUrl('')
+      setExternalFile(undefined)
+      setCandidate(null)
       setBgVideoUrl('')
     } else if (section === 'score') {
       next.score = cloneSettings(DEFAULT_VISUAL_SETTINGS.score)
@@ -588,7 +670,7 @@ export function WaterfallStage({
   )
 
   const runExport = async () => {
-    if (exportController.current || exportUnavailable || !exportFrameCount(exportSettings)) return
+    if (candidate || exportController.current || exportUnavailable || !exportFrameCount(exportSettings)) return
     if (engineRef.current?.isPlaying()) togglePlay()
     const controller = new AbortController()
     exportController.current = controller
@@ -604,7 +686,6 @@ export function WaterfallStage({
         file = await response.blob()
       }
       if (original && !file?.size) throw new Error('找不到原音频，请重新载入源文件。')
-      const useSourceVideo = !bgVideoUrl && sourceKind === 'video'
       const assets: StageAssets = {
         backgroundImage: bgImageRef.current,
         backgroundVideo: useSourceVideo ? mediaRef.current as HTMLVideoElement : bgVideoRef.current,
@@ -614,7 +695,7 @@ export function WaterfallStage({
       const blob = await exportWaterfallVideo({
         song, settings, assets, exportSettings, title, totalDuration, sync, bars,
         scoreOverlay: score && sync ? { ...score, sync } : null,
-        sourceVideoStart: useSourceVideo ? clipStart - settings.audio.offsetSeconds : undefined,
+        sourceClip: useSourceVideo ? { start: clipStart, end: clipEnd, offset: settings.audio.offsetSeconds } : undefined,
         audio: original && file
           ? { kind: 'original', file, clipStart, clipEnd, offset: settings.audio.offsetSeconds }
           : { kind: 'synth', quality: pianoQuality },
@@ -646,13 +727,42 @@ export function WaterfallStage({
 
   return (
     <div className={`waterfall-layout ${hiddenUi ? 'ui-hidden' : ''}`}>
-      <div className="waterfall-main">
+      {portrait && <div className="waterfall-rotate" role="status">
+        <div>
+          <IconDeviceMobileRotated size={48} stroke={1.5} aria-hidden />
+          <h2>请切换至横屏</h2>
+          <p>横屏可显示完整琴键和瀑布流。<br />若画面未旋转，请关闭竖屏锁定。</p>
+          {exporting && <Button variant="light" size="xs" onClick={() => exportController.current?.abort()}>取消导出（{Math.round(exportProgress * 100)}%）</Button>}
+        </div>
+      </div>}
+      <div className="waterfall-main" hidden={portrait} inert={portrait}>
         <div ref={stageRef} className="waterfall-stage">
           <canvas ref={canvasRef} className="waterfall-canvas" aria-label="钢琴瀑布流" />
-          {sourceKind === 'video' && sourceUrl && <video ref={mediaRef as any} src={sourceUrl} preload="auto" playsInline className="media-proxy" />}
-          {sourceKind === 'audio' && sourceUrl && <audio ref={mediaRef as any} src={sourceUrl} preload="auto" className="media-proxy" />}
-          {(bgImageUrl || bgVideoUrl) && <div className="bg-assets-proxy" aria-hidden>{bgImageUrl && <img ref={bgImageRef} src={bgImageUrl} alt="" />}{bgVideoUrl && <video ref={bgVideoRef} src={bgVideoUrl} muted loop={settings.background.video.loop} playsInline
-                onLoadedData={e => { e.currentTarget.playbackRate = playbackRate; renderOnceRef.current() }} onSeeked={() => { if (!playingRef.current) renderOnceRef.current() }} />}</div>}
+          {sourceKind === 'video' && sourceUrl && <video key={sourceUrl} ref={mediaRef as any} src={sourceUrl}
+            preload="auto" playsInline className="media-proxy" onLoadedData={redrawMedia} onSeeked={redrawMedia}
+            onError={() => videoError(true)} />}
+          {sourceKind === 'audio' && sourceUrl && <audio key={sourceUrl} ref={mediaRef as any} src={sourceUrl} preload="auto" className="media-proxy" />}
+          {(bgImageUrl || candidate || (showExternal && bgVideoUrl)) && <div className="bg-assets-proxy" aria-hidden>
+            {bgImageUrl && <img ref={bgImageRef} src={bgImageUrl} alt="" onLoad={redrawMedia} />}
+            {/* Keep the previous decoder live until the new file yields a frame.
+                Stable keys let React promote the loaded node without fetching twice. */}
+            {[showExternal && bgVideoUrl, candidate?.url].map(url => url && (
+              <video key={url} ref={url === bgVideoUrl ? bgVideoRef : undefined} src={url}
+                muted preload="auto" playsInline onSeeked={redrawMedia}
+                onLoadedData={event => {
+                  if (!candidate || candidate.url !== url) { redrawMedia(); return }
+                  if (!event.currentTarget.videoWidth) { setCandidate(null); videoError(false); return }
+                  externalVideos.set(assetKey, candidate.file)
+                  setExternalFile(candidate.file)
+                  setBgVideoUrl(candidate.url)
+                  selectVideo(false, candidate.file)
+                }}
+                onError={() => {
+                  if (candidate?.url === url) setCandidate(null)
+                  videoError(false)
+                }} />
+            ))}
+          </div>}
           {settings.score.enabled && musicxml && (
             <div
               className={`waterfall-score ${settings.score.removeBackground ? 'transparent' : ''}`}
@@ -717,9 +827,17 @@ export function WaterfallStage({
                   max={Math.max(0.01, totalDuration)}
                   step={0.01}
                   defaultValue={0}
-                  onPointerDown={() => setScrubbing(true)}
-                  onPointerUp={() => setScrubbing(false)}
-                  onPointerCancel={() => setScrubbing(false)}
+                  onPointerDown={event => {
+                    event.currentTarget.setPointerCapture(event.pointerId)
+                    resumeAfterDrag.current = !!engineRef.current?.isPlaying()
+                    if (resumeAfterDrag.current) togglePlay()
+                    setScrubbing(true)
+                  }}
+                  onLostPointerCapture={() => {
+                    setScrubbing(false)
+                    if (resumeAfterDrag.current && !engineRef.current?.isPlaying()) togglePlay()
+                    resumeAfterDrag.current = false
+                  }}
                   onChange={(e) => seek(Number(e.currentTarget.value))}
                   aria-label="播放时间"
                 />
@@ -752,7 +870,7 @@ export function WaterfallStage({
               <Accordion.Panel>
                 {resetButton('background', '背景与素材')}
                 <Stack gap="sm">
-                  <SegmentedControl fullWidth size="xs" value={settings.background.type} onChange={(v) => update((d) => { d.background.type = v as any })} data={[{ label: '纯色', value: 'solid' }, { label: '渐变', value: 'gradient' }, { label: '图片', value: 'image' }, { label: '视频', value: 'video' }]} />
+                  <SegmentedControl fullWidth size="xs" value={settings.background.type} onChange={(v) => { setCandidate(null); update(d => { d.background.type = v as typeof d.background.type }) }} data={[{ label: '纯色', value: 'solid' }, { label: '渐变', value: 'gradient' }, { label: '图片', value: 'image' }, { label: '视频', value: 'video' }]} />
                   <SwitchSetting label="无曲谱片头（隐藏界面与导出）" checked={settings.introEnabled !== false} onChange={(v) => update((d) => { d.introEnabled = v })} />
                   {settings.introEnabled !== false && <>
                     <TextInput size="xs" label="副标题" maxLength={64} value={settings.introSubtitle ?? ''} onChange={(e) => {
@@ -773,11 +891,24 @@ export function WaterfallStage({
                   <SegmentedControl fullWidth size="xs" value={settings.background.fit} onChange={(v) => update((d) => { d.background.fit = v as any })} data={[{ label: 'Contain', value: 'contain' }, { label: 'Cover', value: 'cover' }]} />
                   <Group grow>
                     <Button component="label" size="xs" variant="default" leftSection={<IconPhoto size={14} />}>背景图片<input hidden type="file" accept="image/png,image/jpeg,image/webp" onChange={(e) => chooseBackgroundImage(e.currentTarget.files?.[0])} /></Button>
-                    <Button component="label" size="xs" variant="default" leftSection={<IconVideo size={14} />}>背景视频<input hidden type="file" accept="video/mp4,video/mov,video/webm,video/mkv" onChange={(e) => chooseBackgroundVideo(e.currentTarget.files?.[0])} /></Button>
+                    <Button component="label" size="xs" variant="default" leftSection={<IconVideo size={14} />}>背景视频<input hidden type="file" accept="video/*,.mkv,.mov,.webm,.mp4,.m4v" disabled={exporting} onChange={(e) => { chooseBackgroundVideo(e.currentTarget.files?.[0]); e.currentTarget.value = '' }} /></Button>
                   </Group>
-                  <Text size="xs" c="dimmed">{settings.background.imageName || settings.background.video.name || '未选择外部背景素材'}</Text>
+                  {candidate && <Text size="xs" c="dimmed" role="status">正在读取视频首帧…</Text>}
+                  {hasSourceVideo && <Button size="xs" color="felt" variant={useSourceVideo && settings.background.type === 'video' ? 'light' : 'default'}
+                    aria-pressed={useSourceVideo && settings.background.type === 'video'} onClick={() => selectVideo(true)}>
+                    使用上传的源视频
+                  </Button>}
+                  {externalFile && (!showExternal) && <Button size="xs" variant="default" onClick={() => selectVideo(false)}>切回外部视频</Button>}
+                  {settings.background.type === 'image' && <Text size="xs" c="dimmed">{bgImageUrl ? settings.background.imageName : '请重新选择背景图片'}</Text>}
+                  {settings.background.type === 'video' && <Text size="xs" c="dimmed" style={{ overflowWrap: 'anywhere' }}>
+                    {useSourceVideo ? '源视频 · ' + sourceName + '（跟随剪辑区间和音频偏移）'
+                      : externalFile ? '外部视频 · ' + externalFile.name + '（静音，仅本次会话有效）'
+                        : '请选择背景视频' + (settings.background.video.name ? ' · ' + settings.background.video.name : '')}
+                  </Text>}
+                  {showExternal && <>
                   <SwitchSetting label="背景视频循环" checked={settings.background.video.loop} onChange={(v) => update((d) => { d.background.video.loop = v })} />
                   <SliderSetting label="背景视频偏移" value={settings.background.video.offsetSeconds} min={-10} max={10} step={0.05} unit="s" onChange={(v) => update((d) => { d.background.video.offsetSeconds = v })} />
+                  </>}
                 </Stack>
               </Accordion.Panel>
             </Accordion.Item>
@@ -830,7 +961,7 @@ export function WaterfallStage({
                       <PianoSampleStatusLine compact />
                     </div>
                   )}
-                  {effectiveAudioSource === 'original' && (
+                  {(effectiveAudioSource === 'original' || (useSourceVideo && settings.background.type === 'video')) && (
                     <SliderSetting label="音频偏移" value={settings.audio.offsetSeconds} min={-10} max={10} step={0.01} unit="s" onChange={(v) => update((d) => { d.audio.offsetSeconds = v })} />
                   )}
                   <Text size="xs" c="dimmed">源音频/视频：{sourceName || '无（MIDI 合成使用 Salamander Grand Piano V3）'}</Text>
@@ -900,7 +1031,7 @@ export function WaterfallStage({
                     </Group>
                   </div>
                   {exporting && <div><Progress value={exportProgress * 100} color="felt" size="sm" /><Text size="xs" mt={4}>{exportMessage}</Text></div>}
-                  <Button color="felt" size="sm" leftSection={<IconDownload size={15} />} loading={exporting} disabled={!!exportUnavailable || !exportFrameCount(exportSettings)} onClick={runExport}>导出 MKV · {exportFrameCount(exportSettings)} 帧</Button>
+                  <Button color="felt" size="sm" leftSection={<IconDownload size={15} />} loading={exporting} disabled={!!candidate || !!exportUnavailable || !exportFrameCount(exportSettings)} onClick={runExport}>导出 MKV · {exportFrameCount(exportSettings)} 帧</Button>
                   {exporting && <Button size="xs" variant="subtle" color="gray" onClick={() => exportController.current?.abort()}>取消导出</Button>}
                 </Stack>
               </Accordion.Panel>

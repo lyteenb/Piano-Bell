@@ -151,6 +151,7 @@ export class TrifleRenderer {
 
   private bgCache: HTMLCanvasElement | null = null
   private bgCacheKey = ''
+  private previewFrame?: { video: HTMLVideoElement; canvas: HTMLCanvasElement; time: number }
   private bloomTinyCanvas: HTMLCanvasElement | null = null
 
   private songSource: ParsedMidi | null = null
@@ -284,8 +285,9 @@ export class TrifleRenderer {
   }
 
   drawBackground(
-    ctx: CanvasRenderingContext2D, width: number, height: number, bg: BackgroundSettings, assets: StageAssets,
+    ctx: CanvasRenderingContext2D, width: number, height: number, bg: BackgroundSettings, assets: StageAssets, live = false,
   ): void {
+    if (this.previewFrame && (bg.type !== 'video' || this.previewFrame.video !== assets.backgroundVideo)) this.previewFrame = undefined
     const needsBgFilter = bg.blur > 0 || Math.abs(bg.brightness - 1) > 1e-3
     if (bg.type === 'solid' && !needsBgFilter && bg.opacity >= 0.999) {
       ctx.fillStyle = cssColor(bg.color)
@@ -356,17 +358,38 @@ export class TrifleRenderer {
       }
     }
     ctx.save()
-    ctx.globalAlpha = Math.max(0, Math.min(1, bg.opacity))
-    const needsFilter = bg.blur > 0 || Math.abs(bg.brightness - 1) > 1e-3
-    if (needsFilter) ctx.filter = bg.blur > 0 ? `blur(${Math.max(0, bg.blur) * (height / 1080)}px) brightness(${bg.brightness})` : `brightness(${bg.brightness})`
     ctx.fillStyle = cssColor(bg.color)
     ctx.fillRect(0, 0, width, height)
     const video = assets.backgroundVideo
-    if (video && video.readyState >= 2 && video.videoWidth > 0 && video.videoHeight > 0) {
+    if (video && video.videoWidth && video.videoHeight && bg.opacity > 0) {
       const scale = bg.fit === 'cover' ? Math.max(width / video.videoWidth, height / video.videoHeight) : Math.min(width / video.videoWidth, height / video.videoHeight)
       const dw = video.videoWidth * scale
       const dh = video.videoHeight * scale
-      ctx.drawImage(video, (width - dw) / 2, (height - dh) / 2, dw, dh)
+      const ready = video.readyState >= 2 && !video.seeking
+      let frame: CanvasImageSource | undefined = ready ? video : undefined
+      if (live) {
+        // Preserve the last decoded frame during a seek. Cap preview work only,
+        // leaving the export renderer at native resolution for every timestamp.
+        const h = Math.min(video.videoHeight, bg.video.previewHeight || 720, Math.ceil(dh * ctx.getTransform().d))
+        const w = Math.max(1, Math.round(h * video.videoWidth / video.videoHeight))
+        if (ready && (!this.previewFrame || this.previewFrame.canvas.width !== w || this.previewFrame.canvas.height !== h)) {
+          const canvas = document.createElement('canvas')
+          canvas.width = w
+          canvas.height = h
+          this.previewFrame = { canvas, video, time: -Infinity }
+        }
+        const cached = this.previewFrame
+        if (ready && cached && (video.paused || Math.abs(cached.time - video.currentTime) >= video.playbackRate / (bg.video.previewFps || 30) - 0.003)) {
+          cached.canvas.getContext('2d')?.drawImage(video, 0, 0, w, h)
+          cached.time = video.currentTime
+        }
+        frame = cached?.canvas
+      }
+      if (frame) {
+        ctx.globalAlpha = Math.max(0, Math.min(1, bg.opacity))
+        if (needsBgFilter) ctx.filter = bg.blur > 0 ? `blur(${bg.blur * height / 1080}px) brightness(${bg.brightness})` : `brightness(${bg.brightness})`
+        ctx.drawImage(frame, (width - dw) / 2, (height - dh) / 2, dw, dh)
+      }
     }
     ctx.restore()
   }
@@ -411,7 +434,7 @@ export class TrifleRenderer {
       }
     }
 
-    this.drawBackground(ctx, width, height, settings.background, assets)
+    this.drawBackground(ctx, width, height, settings.background, assets, !!options.live)
     const hud = options.hud
     const intro = (!options.live || time > 0) && hud?.showTopHud && hud.title && settings.introEnabled !== false && time < 2.5
     const reveal = intro ? Math.min(1, Math.max(0, (time - 1.75) / 0.75)) : 1

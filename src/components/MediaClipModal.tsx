@@ -67,6 +67,7 @@ export function MediaClipModal({ duetReady, opened, file, url, kind, onCancel, o
   const [start, setStart] = useState(0)
   const [end, setEnd] = useState(0)
   const [currentTime, setCurrentTime] = useState(0)
+  const playRequest = useRef(0)
   const [playing, setPlaying] = useState(false)
   const [loop, setLoop] = useState(true)
   const [skipRequested, setSkipDuet] = useState(false)
@@ -89,6 +90,7 @@ export function MediaClipModal({ duetReady, opened, file, url, kind, onCancel, o
 
   useEffect(() => {
     if (!opened || !file || !url) return
+    playRequest.current++
     mediaRef.current?.pause()
     durationRef.current = 0
     setDuration(0)
@@ -100,6 +102,7 @@ export function MediaClipModal({ duetReady, opened, file, url, kind, onCancel, o
     setSkipDuet(false)
     setEngravingConfig({ ...DEFAULT_ENGRAVING_CONFIG })
     setPlaybackError(null)
+    if (mediaRef.current?.readyState) handleMediaMetadata()
     const cached = peekAudioPrepSnapshot(file)
     if (cached?.status === 'ready' && cached.duration > 0) applyDuration(cached.duration)
     // Let the native media preview paint before starting the off-main-thread spectrum extraction.
@@ -112,6 +115,7 @@ export function MediaClipModal({ duetReady, opened, file, url, kind, onCancel, o
       })
     })
     return () => {
+      playRequest.current++
       cancelAnimationFrame(frameA)
       cancelAnimationFrame(frameB)
       window.clearTimeout(prepTimer)
@@ -139,7 +143,7 @@ export function MediaClipModal({ duetReady, opened, file, url, kind, onCancel, o
       if (!media) return
       const t = media.currentTime
       const clipEnd = end || durationRef.current
-      if (clipEnd > 0 && t >= clipEnd - 0.015) {
+      if (!media.seeking && clipEnd > 0 && (media.ended || t >= clipEnd - 0.015)) {
         if (loop && clipEnd > start) {
           media.currentTime = start
           setCurrentTime(start)
@@ -165,6 +169,7 @@ export function MediaClipModal({ duetReady, opened, file, url, kind, onCancel, o
   }, [playing, opened, start, end, loop])
 
   const pausePreview = () => {
+    playRequest.current++
     const media = mediaRef.current
     if (media) {
       media.pause()
@@ -186,10 +191,15 @@ export function MediaClipModal({ duetReady, opened, file, url, kind, onCancel, o
     if (playing) { pausePreview(); return }
     setPlaybackError(null)
     if (media.currentTime < start || media.currentTime >= end - 0.02) media.currentTime = start
+    const request = ++playRequest.current
+    setPlaying(true)
     void media.play().then(() => {
+      if (request !== playRequest.current) return
       setCurrentTime(media.currentTime)
       setPlaying(true)
     }).catch((error) => {
+      if (request !== playRequest.current) return
+      setPlaying(false)
       setPlaybackError(error instanceof Error ? error.message : '当前浏览器无法播放该媒体文件。')
     })
   }
@@ -329,9 +339,10 @@ export function MediaClipModal({ duetReady, opened, file, url, kind, onCancel, o
             <div className="clip-video-wrap">
               <video
                 ref={mediaRef as any}
+                key={shownClip.url}
                 src={shownClip.url}
                 playsInline
-                preload="metadata"
+                preload="auto"
                 onLoadedMetadata={handleMediaMetadata}
                 onError={() => setPlaybackError('当前浏览器无法预览该视频文件。')}
               />
@@ -340,7 +351,7 @@ export function MediaClipModal({ duetReady, opened, file, url, kind, onCancel, o
             <audio
               ref={mediaRef as any}
               src={shownClip.url}
-              preload="metadata"
+              preload="auto"
               onLoadedMetadata={handleMediaMetadata}
               onError={() => setPlaybackError('当前浏览器无法预览该音频文件。')}
             />
@@ -421,7 +432,7 @@ export function MediaClipModal({ duetReady, opened, file, url, kind, onCancel, o
           <div className={`clip-duet-option ${skipDuet ? 'is-active' : ''}`}>
             <div>
               <strong>{duetReady ? '跳过 DuET' : '未下载 DuET，已跳过制谱'}</strong>
-              <span>只生成演奏 MIDI，Transkun 完成后直接进入瀑布流；乐谱与曲谱同步将不可用。</span>
+              <span>只生成演奏 MIDI，Transkun 完成后直接进入瀑布流。仍可在「乐谱」页导出演奏 MIDI 和项目包，五线谱同步需先制谱。</span>
             </div>
             <Switch size="md" color="felt" disabled={!duetReady} checked={skipDuet} onChange={(event) => setSkipDuet(event.currentTarget.checked)} aria-label="跳过 DuET" />
           </div>
