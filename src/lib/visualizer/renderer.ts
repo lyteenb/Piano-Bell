@@ -127,6 +127,14 @@ const WHITE_RGB: Rgb = { r: 255, g: 255, b: 255, a: 1 }
 const BLACK_RGB: Rgb = { r: 0, g: 0, b: 0, a: 1 }
 
 export class TrifleRenderer {
+  private readonly softwareCanvas: boolean
+  constructor(options?: { softwareCanvas?: boolean }) {
+    this.softwareCanvas = !!options?.softwareCanvas
+  }
+  private get2dContext(canvas: HTMLCanvasElement): CanvasRenderingContext2D | null {
+    return this.softwareCanvas ? canvas.getContext('2d', { willReadFrequently: true }) : canvas.getContext('2d')
+  }
+
   private layout: KeyGeometry[] = []
   private layoutFirstPitch = Number.NaN
   private layoutLastPitch = Number.NaN
@@ -304,7 +312,7 @@ export class TrifleRenderer {
         const canvas = this.bgCache ?? document.createElement('canvas')
         canvas.width = Math.max(1, Math.round(width))
         canvas.height = Math.max(1, Math.round(height))
-        const bctx = canvas.getContext('2d')
+        const bctx = this.get2dContext(canvas)
         if (bctx) {
           bctx.clearRect(0, 0, canvas.width, canvas.height)
           bctx.save()
@@ -381,7 +389,7 @@ export class TrifleRenderer {
         }
         const cached = this.previewFrame
         if (ready && cached && (video.paused || Math.abs(cached.time - video.currentTime) >= video.playbackRate / (bg.video.previewFps || 30) - 0.003)) {
-          cached.canvas.getContext('2d')?.drawImage(video, 0, 0, w, h)
+          this.get2dContext(cached.canvas)?.drawImage(video, 0, 0, w, h)
           cached.time = video.currentTime
         }
         frame = cached?.canvas
@@ -591,7 +599,7 @@ export class TrifleRenderer {
       const tCanvas = this.bloomTinyCanvas ?? document.createElement('canvas')
       if (tCanvas.width !== tw || tCanvas.height !== th) { tCanvas.width = tw; tCanvas.height = th }
       this.bloomTinyCanvas = tCanvas
-      const tctx = tCanvas.getContext('2d')
+      const tctx = this.get2dContext(tCanvas)
       if (tctx && 'filter' in tctx) {
         tctx.filter = 'none'
         tctx.clearRect(0, 0, tw, th)
@@ -1123,7 +1131,7 @@ export class TrifleRenderer {
       const canvas = document.createElement('canvas')
       canvas.width = Math.max(1, Math.ceil(kb.w * pixelRatio))
       canvas.height = Math.max(1, Math.ceil(kb.h * pixelRatio))
-      const layer = canvas.getContext('2d')
+      const layer = this.get2dContext(canvas)
       if (!layer) return null
       layer.setTransform(pixelRatio, 0, 0, pixelRatio, 0, 0)
 

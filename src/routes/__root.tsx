@@ -1,3 +1,4 @@
+import princessIcon from '../assets/princess-bubblegum.svg?inline'
 import { HeadContent, Scripts, createRootRoute } from '@tanstack/react-router'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MantineProvider, createTheme, type MantineColorsTuple } from '@mantine/core'
@@ -30,7 +31,7 @@ export const Route = createRootRoute({
       { title: 'Piano Bell' },
       { name: 'description', content: '浏览器端钢琴转 MIDI、DuET 乐谱规范化、MusicXML 排版与 Trifle 瀑布流。' },
     ],
-    links: [{ rel: 'icon', href: 'data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 64 64%22><rect width=%2264%22 height=%2264%22 rx=%2216%22 fill=%22%2316232d%22/><path d=%22M12 36h8V20h4v16h8V26h4v10h8V16h4v20h4%22 stroke=%22%2369d2ff%22 stroke-width=%225%22 fill=%22none%22 stroke-linecap=%22round%22 stroke-linejoin=%22round%22/></svg>' }],
+    links: [{ rel: 'icon', type: 'image/svg+xml', sizes: 'any', href: princessIcon }],
   }),
   shellComponent: RootDocument,
 })

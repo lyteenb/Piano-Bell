@@ -488,6 +488,7 @@ if (skipHands.playbackChannels.length !== 2 || !skipHands.playbackChannels.inclu
 if (!skipHands.handSplit || skipHands.handSplit.left + skipHands.handSplit.right !== skipHands.rawCount || skipHands.rawCount !== skipHands.playbackCount) throw new Error(`Skip-DuET hand split stats mismatch: ${JSON.stringify(skipHands.handSplit)}`)
 if (!(await page.getByRole('switch', { name: '左右手分手' }).isChecked())) throw new Error('Skip-DuET Review should show hand split enabled')
 if (await page.getByRole('switch', { name: '启用轻量演奏清理' }).isChecked()) throw new Error('Skip-DuET Review should keep lightweight cleanup off')
+await page.locator('details.review-fold > summary', { hasText: '算法参数' }).click()
 if (!(await page.locator('.algorithm-panel').isVisible()) || await page.locator('.algorithm-panel .primary-grid .mantine-NumberInput-input').count() !== 3 || await page.locator('.algorithm-panel .advanced-toggle').count() !== 1) throw new Error('Skip-DuET Review should show shared options and the advanced toggle when hand split is on')
 await page.locator('.floating-mode-tabs button', { hasText: '转写' }).click()
 await page.waitForSelector('.pipeline-panel', { timeout: 10000 })

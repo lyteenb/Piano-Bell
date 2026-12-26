@@ -494,7 +494,7 @@ export class ScoreStripRasterizer {
     const canvas = document.createElement('canvas')
     canvas.width = width
     canvas.height = height
-    const cctx = canvas.getContext('2d')
+    const cctx = canvas.getContext('2d', { willReadFrequently: true })
     if (cctx) cctx.drawImage(img, 0, 0, width, height)
     this.tiles.set(tileIdx, canvas)
     return canvas

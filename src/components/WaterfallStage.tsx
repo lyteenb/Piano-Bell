@@ -1,6 +1,6 @@
 import { useMediaQuery } from '@mantine/hooks'
 import { VideoFollower } from '../lib/visualizer/videoTimeline'
-import { PlaybackRate, usePlaybackRate } from './PlaybackRate'
+import { PlaybackTools, SeekBar, usePlaybackRate, usePreviewVolume } from './PlaybackRate'
 import { LiquidGlassBar } from './LiquidGlassBar'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
@@ -193,9 +193,14 @@ export function WaterfallStage({
   }
   const [isFullscreen, setIsFullscreen] = useState(false)
   const [dockPinned, setDockPinned] = useState(false)
+  const [volume, setVolume] = usePreviewVolume()
   const [playbackRate, setPlaybackRate] = usePlaybackRate(song)
   const [scrubbing, setScrubbing] = useState(false)
-  const [inspectorOpen, setInspectorOpen] = useState(false)
+  const [inspector, setInspector] = useState<'settings' | 'export' | null>(null)
+  const inspectorOpen = inspector !== null
+  const settingsOpen = inspector === 'settings'
+  const exportOpen = inspector === 'export'
+  const panelTitle = exportOpen ? '视频导出' : '画面设置'
   const bgImageUrlRef = useRef('')
   const assetKey = sourceFile ?? song
   const loopActiveRef = useRef(false)
@@ -306,6 +311,8 @@ export function WaterfallStage({
     engineRef.current?.setPlaybackRate(playbackRate)
   }, [playbackRate])
 
+  useEffect(() => { engineRef.current?.setVolume(volume) }, [volume])
+
   useEffect(() => {
     const engine = engineRef.current
     if (!engine) return
@@ -402,16 +409,17 @@ export function WaterfallStage({
       const target = event.target as HTMLElement | null
       const inInput = !!target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT' || target.isContentEditable)
       if (event.key === 'Escape') {
-        if (inspectorOpen) { setInspectorOpen(false); return }
+        if (inspectorOpen) { setInspector(null); return }
         if (hiddenUi) { setHiddenUi(false); return }
         return
       }
-      if (inInput || (target?.tagName === 'BUTTON' && event.code === 'Space')) return
+      if (event.defaultPrevented || inInput || target?.closest('[role="slider"], [role="combobox"], [role="radiogroup"]')
+        || (target?.tagName === 'BUTTON' && event.code === 'Space')) return
       if (event.code === 'Space') { event.preventDefault(); togglePlay() }
       else if (event.key === 'ArrowLeft') { event.preventDefault(); seek((engineRef.current?.getTime() ?? 0) - 5) }
       else if (event.key === 'ArrowRight') { event.preventDefault(); seek((engineRef.current?.getTime() ?? 0) + 5) }
       else if (event.key === 'Home') { event.preventDefault(); seek(0) }
-      else if (event.key === 'h' || event.key === 'H') { event.preventDefault(); setInspectorOpen(false); setHiddenUi(!hiddenUi) }
+      else if (event.key === 'h' || event.key === 'H') { event.preventDefault(); setInspector(null); setHiddenUi(!hiddenUi) }
       else if (event.key === 'f' || event.key === 'F') { event.preventDefault(); void toggleFullscreen() }
     }
     window.addEventListener('keydown', onKeyDown)
@@ -570,7 +578,7 @@ export function WaterfallStage({
     if (!portrait) return
     resumeAfterDrag.current = false
     setScrubbing(false)
-    setInspectorOpen(false)
+    setInspector(null)
     setHiddenUi(false)
     const engine = engineRef.current
     if (!engine) return
@@ -819,23 +827,30 @@ export function WaterfallStage({
                 <Group gap={4} wrap="nowrap" className="stage-top-actions-group">
                 <Button size="compact-xs" radius="md" color={settings.practiceMode ? 'teal.7' : 'gray.7'} variant="filled"
                   aria-label="跟弹模式"
-                  aria-pressed={!!settings.practiceMode} onClick={() => update(d => { d.practiceMode = !d.practiceMode })}>跟弹模式 · {settings.practiceMode ? '开' : '关'}</Button>
-                <Tooltip label={inspectorOpen ? '关闭画面设置' : '瀑布流画面与导出设置'} disabled={isTouch}>
+                  aria-pressed={!!settings.practiceMode} onClick={() => update(d => { d.practiceMode = !d.practiceMode })}>跟弹<span className="practice-state">模式 · {settings.practiceMode ? '开' : '关'}</span></Button>
+                <Tooltip label={settingsOpen ? '关闭画面设置' : '瀑布流画面设置'} disabled={isTouch}>
                   <Button
                     size="compact-xs"
                     radius="md"
                     className="stage-settings-btn"
-                    variant={inspectorOpen ? 'filled' : 'default'}
-                    color={inspectorOpen ? 'felt' : undefined}
+                    variant="subtle"
+                    color={settingsOpen ? 'felt' : undefined}
                     leftSection={<IconAdjustmentsHorizontal size={15} />}
-                    aria-label={inspectorOpen ? '关闭画面设置' : '打开画面设置'}
-                    aria-pressed={inspectorOpen}
-                    onClick={() => setInspectorOpen((v) => !v)}
+                    aria-label={settingsOpen ? '关闭画面设置' : '打开画面设置'}
+                    aria-pressed={settingsOpen}
+                    onClick={() => setInspector(settingsOpen ? null : 'settings')}
                   >
                     <span className="stage-btn-label">画面设置</span>
                   </Button>
                 </Tooltip>
-                <Tooltip label="隐藏界面 (H)" disabled={isTouch}><ActionIcon variant="subtle" color="gray" aria-label="隐藏界面" onClick={() => { setInspectorOpen(false); setHiddenUi(true) }}><IconEyeOff size={17} /></ActionIcon></Tooltip>
+                <Tooltip label={exportOpen ? '关闭视频导出' : '导出视频 · MKV'} disabled={isTouch}>
+                  <ActionIcon size="lg" radius="xl" variant="subtle" className="stage-export-btn"
+                    aria-label={exportOpen ? '关闭视频导出' : '打开视频导出'} aria-pressed={exportOpen}
+                    onClick={() => setInspector(exportOpen ? null : 'export')}>
+                    <IconDownload size={18} stroke={1.9} />
+                  </ActionIcon>
+                </Tooltip>
+                <Tooltip label="隐藏界面 (H)" disabled={isTouch}><ActionIcon variant="subtle" color="gray" aria-label="隐藏界面" onClick={() => { setInspector(null); setHiddenUi(true) }}><IconEyeOff size={17} /></ActionIcon></Tooltip>
                 <Tooltip label={isFullscreen ? '退出全屏 (F)' : '全屏 (F)'} disabled={isTouch}><ActionIcon variant="subtle" color="gray" aria-label={isFullscreen ? '退出全屏' : '全屏'} onClick={() => void toggleFullscreen()}>{isFullscreen ? <IconMinimize size={17} /> : <IconMaximize size={17} />}</ActionIcon></Tooltip>
                 </Group>
               </LiquidGlassBar>
@@ -854,7 +869,7 @@ export function WaterfallStage({
                   <ActionIcon size="lg" radius="xl" color="gray" variant="subtle" className="transport-secondary" onClick={() => seek(0)} aria-label="回到开头"><IconRotateClockwise size={17} /></ActionIcon>
                 </Group>
                 <span ref={timeLabelRef} className="mono time-label time-current">{formatTime(0)}</span>
-                <input
+                <SeekBar
                   ref={timeRangeRef}
                   className="time-range waterfall-time-range"
                   type="range"
@@ -877,7 +892,7 @@ export function WaterfallStage({
                   aria-label="播放时间"
                 />
                 <span className="mono time-label time-duration">{formatTime(totalDuration)}</span>
-                <PlaybackRate value={playbackRate} onChange={setPlaybackRate} />
+                <PlaybackTools value={playbackRate} onChange={setPlaybackRate} volume={volume} onVolume={setVolume} dark />
                 <Badge variant="outline" color="gray" size="sm" className="waterfall-transport-bpm">{tempoBpm} BPM</Badge>
                 <Tooltip label={dockPinned ? '取消固定控制栏' : '固定控制栏'} disabled={isTouch}>
                   <ActionIcon size="md" radius="xl" variant="subtle" color={dockPinned ? 'teal' : 'gray'} className="transport-secondary" aria-label={dockPinned ? '取消固定控制栏' : '固定控制栏'} onClick={() => setDockPinned((v) => !v)}>
@@ -891,14 +906,14 @@ export function WaterfallStage({
             </div>
           )}
           {!hiddenUi && (
-            <aside className={`waterfall-inspector ${inspectorOpen ? 'is-open' : ''}`} aria-label="画面设置" aria-hidden={!inspectorOpen} inert={!inspectorOpen}>
+            <aside className={`waterfall-inspector ${inspectorOpen ? 'is-open' : ''}`} aria-label={panelTitle} aria-hidden={!inspectorOpen} inert={!inspectorOpen}>
               <div className="inspector-title-row">
                 <div className="inspector-title-head">
-                  <div><h2>画面设置</h2></div>
-                  <ActionIcon variant="subtle" color="gray" size="md" aria-label="关闭画面设置" onClick={() => setInspectorOpen(false)}><IconX size={18} /></ActionIcon>
+                  <div><h2>{exportOpen ? '视频导出 · MKV' : '画面设置'}</h2></div>
+                  <ActionIcon variant="subtle" color="gray" size="md" aria-label={`关闭${panelTitle}`} onClick={() => setInspector(null)}><IconX size={18} /></ActionIcon>
                 </div>
               </div>
-              <div className="inspector-scroll-body">
+              <div className="inspector-scroll-body" hidden={exportOpen}>
               <div className="inspector-top-slider">
                 <SliderSetting label="同屏音符时长" value={settings.lookAheadSeconds} min={1} max={12} step={0.1} unit="s" onChange={(v) => update((d) => { d.lookAheadSeconds = v })} />
               </div>
@@ -1015,74 +1030,83 @@ export function WaterfallStage({
                 </Stack>
               </Accordion.Panel>
             </Accordion.Item>
-            <Accordion.Item value="export">
-              <Accordion.Control>视频导出 · MKV</Accordion.Control>
-              <Accordion.Panel>
-                {!exporting && resetButton('export', '视频导出')}
-                <Stack gap="sm">
-                  <Group grow>
-                    <Select size="xs" allowDeselect={false} disabled={exporting} label="分辨率" value={`${exportSettings.width}x${exportSettings.height}`} onChange={(v) => { if (!v) return; const [w, h] = v.split('x').map(Number); setExportSettings((e) => ({ ...e, width: w, height: h })) }} data={[{ label: '1080p', value: '1920x1080' }, { label: '1440p', value: '2560x1440' }, { label: '4K', value: '3840x2160' }]} />
-                    <Select size="xs" label="帧率" allowDeselect={false} disabled={exporting} value={String(fps)} onChange={(v) => {
-                      const rate = Number(v) || 30
-                      setExportSettings(e => ({ ...e, fps: rate, startSeconds: Math.floor(e.startSeconds * rate + 1e-9) / rate,
-                        endSeconds: Math.min(totalDuration, Math.ceil(e.endSeconds * rate - 1e-9) / rate) }))
-                    }} data={[{ label: '24 FPS', value: '24' }, { label: '30 FPS', value: '30' }, { label: '60 FPS', value: '60' }]} />
-                  </Group>
-                  <Select size="xs" label="视频编码 · MKV" allowDeselect={false}
-                    disabled={exporting}
-                    value={exportSettings.encoder}
-                    error={exportUnavailable}
-                    data={codecs.map(value => ({ value, label: VIDEO_LABELS[value] }))}
-                    onChange={value => {
-                      const encoder = codecs.find(x => x === value)
-                      if (encoder) setExportSettings(old => ({ ...old, encoder }))
-                    }} />
-                  {inspectorOpen && !exporting && !exportUnavailable && (
-                    <EncoderHint key={[exportSettings.encoder, width, height, fps, preset].join(':')}
-                      options={exportSettings} playing={playing} />
-                  )}
-                  <div className="inspector-field-block">
-                    <Text size="xs" fw={500}>画质预设</Text>
-                    <SegmentedControl size="xs" color="felt" fullWidth disabled={exporting}
-                      aria-label="画质预设" value={preset}
-                      data={Object.entries(VIDEO_PRESETS).map(([value, label]) => ({ value, label }))}
-                      onChange={value => setExportSettings(old => ({ ...old, preset: value as ExportSettings['preset'] }))} />
-                  </div>
-                  <Select size="xs" label="音频码率" allowDeselect={false}
-                    disabled={exporting || effectiveAudioSource === 'original'}
-                    data={effectiveAudioSource === 'original'
-                      ? [{ value: 'source', label: '原音频 · 保留原码率' }]
-                      : [{ value: '320', label: '有损 · Opus 320 kbps' }, { value: 'lossless', label: `无损 · PCM ${LOSSLESS_KBPS} kbps` }]}
-                    value={effectiveAudioSource === 'original' ? 'source' : exportSettings.audioQuality}
-                    onChange={value => {
-                      if (value === '320' || value === 'lossless') setExportSettings(old => ({ ...old, audioQuality: value }))
-                    }} />
-                  <div className="inspector-export-range">
-                    <Group justify="space-between" mb={8}>
-                      <Text size="xs" fw={500}>导出区间</Text>
-                      <Button size="compact-xs" variant="subtle" color="felt" disabled={exporting}
-                        onClick={() => setExportSettings(old => ({ ...old, startSeconds: 0, endSeconds: totalDuration }))}>全曲</Button>
-                    </Group>
-                    <RangeSlider color="felt" size="lg" radius="sm" min={0} max={lastFrame} step={1}
-                      minRange={1} value={trimRange} disabled={exporting || totalDuration <= 0}
-                      thumbFromLabel="导出起点" thumbToLabel="导出终点"
-                      label={frame => formatTime(rangeTime(frame))}
-                      styles={{ thumb: { width: 10, height: 22, borderRadius: 3 }, bar: { opacity: 0.8 } }}
-                      onChange={([from, to]) => setExportSettings(old => ({ ...old, startSeconds: rangeTime(from), endSeconds: rangeTime(to) }))} />
-                    <Group justify="space-between" mt={9} gap={3}>
-                      <Text size="xs" className="mono">{formatTime(exportSettings.startSeconds)}</Text>
-                      <Text size="xs" c="dimmed">{(exportSettings.endSeconds - exportSettings.startSeconds).toFixed(2)} 秒</Text>
-                      <Text size="xs" className="mono">{formatTime(exportSettings.endSeconds)}</Text>
-                    </Group>
-                  </div>
-                  {exporting && <div><Progress value={exportProgress * 100} color="felt" size="sm" /><Text size="xs" mt={4}>{exportMessage}</Text></div>}
-                  <Button color="felt" size="sm" leftSection={<IconDownload size={15} />} loading={exporting} disabled={!!candidate || !!exportUnavailable || !exportFrameCount(exportSettings)} onClick={runExport}>导出 MKV · {exportFrameCount(exportSettings)} 帧</Button>
-                  {exporting && <Button size="xs" variant="subtle" color="gray" onClick={() => exportController.current?.abort()}>取消导出</Button>}
-                </Stack>
-              </Accordion.Panel>
-            </Accordion.Item>
               </Accordion>
               </div>
+              {exportOpen && (
+                <div className="inspector-scroll-body export-panel">
+                  {!exporting && resetButton('export', '视频导出')}
+                  <Stack gap="sm">
+                    <Group grow>
+                      <Select size="xs" allowDeselect={false} disabled={exporting} label="分辨率" value={`${exportSettings.width}x${exportSettings.height}`} onChange={(v) => { if (!v) return; const [w, h] = v.split('x').map(Number); setExportSettings((e) => ({ ...e, width: w, height: h })) }} data={[{ label: '1080p', value: '1920x1080' }, { label: '1440p', value: '2560x1440' }, { label: '4K', value: '3840x2160' }]} />
+                      <Select size="xs" label="帧率" allowDeselect={false} disabled={exporting} value={String(fps)} onChange={(v) => {
+                        const rate = Number(v) || 30
+                        setExportSettings(e => ({ ...e, fps: rate, startSeconds: Math.floor(e.startSeconds * rate + 1e-9) / rate,
+                          endSeconds: Math.min(totalDuration, Math.ceil(e.endSeconds * rate - 1e-9) / rate) }))
+                      }} data={[{ label: '24 FPS', value: '24' }, { label: '30 FPS', value: '30' }, { label: '60 FPS', value: '60' }]} />
+                    </Group>
+                    <Select size="xs" label="视频编码 · MKV" allowDeselect={false}
+                      disabled={exporting}
+                      value={exportSettings.encoder}
+                      error={exportUnavailable}
+                      data={codecs.map(value => ({ value, label: VIDEO_LABELS[value] }))}
+                      onChange={value => {
+                        const encoder = codecs.find(x => x === value)
+                        if (encoder) setExportSettings(old => ({ ...old, encoder }))
+                      }} />
+                    {!exporting && !exportUnavailable && (
+                      <EncoderHint key={[exportSettings.encoder, width, height, fps, preset].join(':')}
+                        options={exportSettings} playing={playing} />
+                    )}
+                    <div className="inspector-field-block">
+                      <Text size="xs" fw={500}>画质预设</Text>
+                      <SegmentedControl size="xs" color="felt" fullWidth disabled={exporting}
+                        aria-label="画质预设" value={preset}
+                        data={Object.entries(VIDEO_PRESETS).map(([value, label]) => ({ value, label }))}
+                        onChange={value => setExportSettings(old => ({ ...old, preset: value as ExportSettings['preset'] }))} />
+                    </div>
+                    <Select size="xs" label="音频码率" allowDeselect={false}
+                      disabled={exporting || effectiveAudioSource === 'original'}
+                      data={effectiveAudioSource === 'original'
+                        ? [{ value: 'source', label: '原音频 · 保留原码率' }]
+                        : [{ value: '320', label: '有损 · Opus 320 kbps' }, { value: 'lossless', label: `无损 · PCM ${LOSSLESS_KBPS} kbps` }]}
+                      value={effectiveAudioSource === 'original' ? 'source' : exportSettings.audioQuality}
+                      onChange={value => {
+                        if (value === '320' || value === 'lossless') setExportSettings(old => ({ ...old, audioQuality: value }))
+                      }} />
+                    <div className="inspector-export-range" onKeyDown={event => {
+                      const target = event.target as HTMLElement
+                      if (exporting || !target.matches('[role="slider"]') || (event.key !== 'Home' && event.key !== 'End')) return
+                      event.preventDefault()
+                      event.stopPropagation()
+                      const start = target === event.currentTarget.querySelector('[role="slider"]')
+                      const home = event.key === 'Home'
+                      setExportSettings(old => start
+                        ? { ...old, startSeconds: rangeTime(home ? 0 : trimRange[1] - 1) }
+                        : { ...old, endSeconds: rangeTime(home ? trimRange[0] + 1 : lastFrame) })
+                    }}>
+                      <Group justify="space-between" mb={8}>
+                        <Text size="xs" fw={500}>导出区间</Text>
+                        <Button size="compact-xs" variant="subtle" color="felt" disabled={exporting}
+                          onClick={() => setExportSettings(old => ({ ...old, startSeconds: 0, endSeconds: totalDuration }))}>全曲</Button>
+                      </Group>
+                      <RangeSlider color="felt" size="lg" radius="sm" min={0} max={lastFrame} step={1}
+                        minRange={1} value={trimRange} disabled={exporting || totalDuration <= 0}
+                        thumbFromLabel="导出起点" thumbToLabel="导出终点"
+                        label={frame => formatTime(rangeTime(frame))}
+                        styles={{ thumb: { width: 10, height: 22, borderRadius: 3 }, bar: { opacity: 0.8 } }}
+                        onChange={([from, to]) => setExportSettings(old => ({ ...old, startSeconds: rangeTime(from), endSeconds: rangeTime(to) }))} />
+                      <Group justify="space-between" mt={9} gap={3}>
+                        <Text size="xs" className="mono">{formatTime(exportSettings.startSeconds)}</Text>
+                        <Text size="xs" c="dimmed">{(exportSettings.endSeconds - exportSettings.startSeconds).toFixed(2)} 秒</Text>
+                        <Text size="xs" className="mono">{formatTime(exportSettings.endSeconds)}</Text>
+                      </Group>
+                    </div>
+                    {exporting && <div><Progress value={exportProgress * 100} color="felt" size="sm" /><Text size="xs" mt={4}>{exportMessage}</Text></div>}
+                    <Button color="felt" size="sm" leftSection={<IconDownload size={15} />} loading={exporting} disabled={!!candidate || !!exportUnavailable || !exportFrameCount(exportSettings)} onClick={runExport}>导出 MKV · {exportFrameCount(exportSettings)} 帧</Button>
+                    {exporting && <Button size="xs" variant="subtle" color="gray" onClick={() => exportController.current?.abort()}>取消导出</Button>}
+                  </Stack>
+                </div>
+              )}
             </aside>
           )}
         </div>

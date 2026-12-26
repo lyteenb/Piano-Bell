@@ -1,6 +1,6 @@
 import { videoPosition, type SourceClip } from './videoTimeline'
 import {
-  BufferTarget, CanvasSource, MkvOutputFormat, Output, Quality, canEncodeVideo,
+  BufferTarget, MkvOutputFormat, Output, Quality, VideoSample, VideoSampleSource, canEncodeVideo,
 } from 'mediabunny'
 import { prepareBuffer, prepareOriginal, renderMidiAudio, type ExportAudio, type PreparedAudio } from './exportAudio'
 import type { EngravedBar, ParsedMidi, SyncMap } from '../types'
@@ -63,13 +63,30 @@ function createVideo(settings: VideoOptions) {
   const canvas = document.createElement('canvas')
   canvas.width = settings.width
   canvas.height = settings.height
-  const ctx = canvas.getContext('2d', { alpha: false })
+  // Use a CPU-backed canvas + immutable RGBX pixel snapshot per frame so offline
+  // export cannot hit Windows GPU SharedImage/tile readback races (black blocks).
+  const ctx = canvas.getContext('2d', { alpha: false, willReadFrequently: true })
   if (!ctx) throw new Error('无法创建视频画布。')
   const target = new BufferTarget()
   const output = new Output({ format: new MkvOutputFormat(), target })
-  const video = new CanvasSource(canvas, videoConfig(settings))
+  const video = new VideoSampleSource(videoConfig(settings))
   output.addVideoTrack(video, { frameRate: settings.fps })
-  return { ctx, canvas, target, output, video }
+  const addFrame = async (timestamp: number, duration: number) => {
+    const { data } = ctx.getImageData(0, 0, canvas.width, canvas.height)
+    const sample = new VideoSample(data, {
+      format: 'RGBX',
+      codedWidth: canvas.width,
+      codedHeight: canvas.height,
+      timestamp,
+      duration,
+    })
+    try {
+      await video.add(sample)
+    } finally {
+      sample.close()
+    }
+  }
+  return { ctx, canvas, target, output, video, addFrame }
 }
 
 const probes = new Map<string, Promise<boolean>>()
@@ -88,11 +105,11 @@ export function encoderSupport(settings: VideoOptions): Promise<boolean> {
     if (typeof VideoEncoder === 'undefined') return false
     if (!await videoCapability(settings)) return false
     // Some drivers advertise support but fail on configure or the first frame.
-    const { output, video, target, ctx } = createVideo(settings)
+    const { output, video, target, ctx, addFrame } = createVideo(settings)
     try {
       await output.start()
       ctx.fillRect(0, 0, width, height)
-      await video.add(0, 1 / fps)
+      await addFrame(0, 1 / fps)
       await video.close()
       await output.finalize()
       return !!target.buffer?.byteLength
@@ -147,8 +164,8 @@ export async function exportWaterfallVideo(options: ExportVideoOptions): Promise
   notify('检查视频编码器')
   if (!await encoderSupport(s)) throw new Error(`${VIDEO_LABELS[s.encoder]} 无法编码 ${s.width}×${s.height} @ ${s.fps} FPS，请更换编码或降低分辨率。`)
   signal?.throwIfAborted()
-  const { ctx, canvas, target, output, video } = createVideo(s)
-  const renderer = new TrifleRenderer()
+  const { ctx, canvas, target, output, video, addFrame } = createVideo(s)
+  const renderer = new TrifleRenderer({ softwareCanvas: true })
   const assets = { ...options.assets }
   let background: HTMLVideoElement | undefined
   let rasterizer: ScoreStripRasterizer | null = null
@@ -225,7 +242,7 @@ export async function exportWaterfallVideo(options: ExportVideoOptions): Promise
         ctx.restore()
       }
       signal?.throwIfAborted()
-      await video.add(elapsed, Math.min(1 / s.fps, s.endSeconds - t))
+      await addFrame(elapsed, Math.min(1 / s.fps, s.endSeconds - t))
       if (frame % 3 === 0 || frame === totalFrames - 1) {
         onProgress?.({ stage: 'rendering', frame: frame + 1, totalFrames, message: `渲染 ${frame + 1}/${totalFrames}` })
         await new Promise<void>(resolve => setTimeout(resolve, 0))

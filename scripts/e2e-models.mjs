@@ -32,7 +32,7 @@ try {
   await expect(ready('piano')).toBeVisible({ timeout: 180000 })
   requests.length = 0
   await page.reload()
-  await expect(button('选择音频 / 视频')).toBeEnabled()
+  await expect(page.locator('input[type=file][accept^=".wav"]')).toBeEnabled()
   await expect(button('载入示例演奏')).toHaveCount(0)
   await expect(button('打开模型设置')).toHaveCount(0)
   await page.evaluate(async () => {
@@ -55,7 +55,11 @@ try {
   await button('确认删除').click()
   await expect(card('transkun')).toContainText('未下载')
   await page.keyboard.press('Escape')
-  await expect(button('选择音频 / 视频')).toBeDisabled()
+  await expect(page.locator('input[type=file][accept^=".wav"]')).toBeDisabled()
+  await button('选择音频 / 视频').click()
+  await expect(drawer).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(drawer).toBeHidden()
   await expect(button('导入 MIDI')).toBeEnabled()
   await expect(button('载入示例演奏')).toHaveCount(0)
   console.log('Model installation, pause, resume, reuse and removal passed')

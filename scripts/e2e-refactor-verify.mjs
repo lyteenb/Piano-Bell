@@ -260,15 +260,13 @@ try {
   console.log('STRIP_TRANSFORM_AT_10S:', stripTransform)
 
   // Test WebCodecs video export with overlay score (1s clip at 1080p 24fps or default)
-  const exportPanel = page.locator('.inspector-accordion .mantine-Accordion-item', { hasText: '视频导出' })
-  if (!(await exportPanel.locator('.mantine-Accordion-panel').isVisible())) {
-    await exportPanel.locator('.mantine-Accordion-control').click()
-    await page.waitForTimeout(200)
-  }
-  const endInput = exportPanel.getByLabel('结束秒')
-  await endInput.fill('0.5')
+  await page.getByRole('button', { name: '打开视频导出' }).click()
+  const exportPanel = page.locator('.export-panel')
   await exportPanel.getByLabel('帧率').click()
   await page.getByRole('option', { name: '24 FPS' }).click()
+  const end = exportPanel.getByRole('slider', { name: '导出终点' })
+  await end.press('Home')
+  for (let i = 1; i < 12; i++) await end.press('ArrowRight')
   const dlPromise = page.waitForEvent('download', { timeout: 60000 }).catch(() => null)
   await exportPanel.getByRole('button', { name: /导出 .* 帧/ }).click()
   const dl = await dlPromise

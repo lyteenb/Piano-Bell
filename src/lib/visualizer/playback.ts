@@ -43,7 +43,7 @@ export class SynthPiano {
   private nextIndex = 0
   private volume = 0.8
 
-  constructor(private readonly getSharedContext?: () => AudioContext) {}
+  constructor(private readonly getSharedContext?: () => AudioContext, private readonly output?: () => AudioNode) {}
 
   ensureContext(): AudioContext {
     if (!this.ctx || this.ctx.state === 'closed') {
@@ -121,7 +121,7 @@ export class SynthPiano {
     gain.gain.exponentialRampToValueAtTime(Math.max(0.001, vel * 0.22), when + 0.012)
     gain.gain.exponentialRampToValueAtTime(Math.max(0.0001, vel * 0.09), when + Math.min(0.6, duration * 0.45))
     gain.gain.exponentialRampToValueAtTime(0.0001, releaseAt)
-    gain.connect(ctx.destination)
+    gain.connect(this.output?.() ?? ctx.destination)
     const nodes: AudioNode[] = [gain]
     const partials: Array<[number, number, OscillatorType]> = [
       [1, 0.36, 'triangle'], [2, 0.1, 'sine'], [3, 0.055, 'sine'], [4.01, 0.028, 'sine'],
@@ -207,8 +207,10 @@ export class PlaybackEngine {
   private mediaClipEnd: number | null = null
   private audioEnabled = true
   private audioContext: AudioContext | null = null
-  private synth = new SynthPiano(() => this.ensureAudioContext())
-  private sampler = new SampledPiano(() => this.ensureAudioContext())
+  private monitor: GainNode | null = null
+  private level = 1
+  private synth = new SynthPiano(() => this.ensureAudioContext(), () => this.monitor!)
+  private sampler = new SampledPiano(() => this.ensureAudioContext(), () => this.monitor!)
   private activePiano: 'synth' | 'sample' | null = null
   private pianoQuality: PianoQuality = DEFAULT_PIANO_QUALITY
   private playbackRate = 1
@@ -283,8 +285,29 @@ export class PlaybackEngine {
   private ensureAudioContext(): AudioContext {
     if (!this.audioContext || this.audioContext.state === 'closed') {
       this.audioContext = new AudioContext({ latencyHint: 'interactive' })
+      this.monitor = this.audioContext.createGain()
+      this.monitor.gain.value = this.level
+      this.monitor.connect(this.audioContext.destination)
     }
     return this.audioContext
+  }
+
+  // Only preview voices pass through this bus. Offline rendering keeps its mix.
+  setVolume(value: number): void {
+    if (!Number.isFinite(value)) return
+    this.level = Math.max(0, Math.min(1, value))
+    if (this.monitor) {
+      const gain = this.monitor.gain
+      const now = this.monitor.context.currentTime
+      gain.cancelScheduledValues(now)
+      gain.setTargetAtTime(this.level, now, 0.012)
+    }
+    if (this.media && this.audioEnabled) this.applyMediaVolume(this.media)
+  }
+
+  private applyMediaVolume(media: HTMLMediaElement) {
+    media.muted = this.level === 0
+    media.volume = this.level
   }
 
   private async resumeAudioContext(): Promise<void> {
@@ -380,7 +403,7 @@ export class PlaybackEngine {
     this.mediaClipEnd = clipEnd !== null && Number.isFinite(clipEnd) ? clipEnd : null
     this.audioEnabled = enabled
     if (element && url && enabled) {
-      element.muted = false
+      this.applyMediaVolume(element)
       element.addEventListener('loadedmetadata', this.metadataReady)
       element.addEventListener('error', this.mediaFailed)
       element.addEventListener('pause', this.interrupted)
@@ -537,6 +560,7 @@ export class PlaybackEngine {
     this.sampler.dispose()
     this.activePiano = null
     const ctx = this.audioContext
+    this.monitor = null
     this.audioContext = null
     if (ctx && ctx.state !== 'closed') {
       void ctx.close().catch(() => undefined)

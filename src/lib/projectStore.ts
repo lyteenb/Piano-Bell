@@ -36,15 +36,33 @@ async function tx<T>(store: string, mode: IDBTransactionMode, run: (s: IDBObject
   return new Promise((resolve, reject) => {
     const transaction = db.transaction(store, mode)
     const request = run(transaction.objectStore(store))
-    request.onsuccess = () => resolve(request.result)
+    transaction.oncomplete = () => resolve(request.result)
     request.onerror = () => reject(request.error ?? new Error('本地存储失败'))
     transaction.onerror = () => reject(transaction.error ?? new Error('本地存储事务失败'))
     transaction.onabort = () => reject(transaction.error ?? new Error('本地存储事务已中止'))
   })
 }
 
-export async function saveProject(project: ProjectRecord): Promise<void> {
-  await tx('projects', 'readwrite', (s) => s.put({ ...project, updatedAt: Date.now() }))
+// Metadata and its source must commit together. A successful put can
+// still be followed by a transaction abort (for example, quota exhaustion).
+async function editProject(write: (transaction: IDBTransaction) => void): Promise<void> {
+  const db = await openDb()
+  return new Promise((resolve, reject) => {
+    const transaction = db.transaction(['projects', 'media'], 'readwrite')
+    transaction.oncomplete = () => resolve()
+    transaction.onabort = () => reject(transaction.error ?? new Error('项目写入中止'))
+    try { write(transaction) } catch (error) {
+      transaction.abort()
+      reject(error)
+    }
+  })
+}
+
+export async function saveProject(project: ProjectRecord, source?: Blob): Promise<void> {
+  await editProject(transaction => {
+    transaction.objectStore('projects').put({ ...project, updatedAt: Date.now() })
+    if (source) transaction.objectStore('media').put(source, project.id)
+  })
 }
 
 export async function loadProject(id: string): Promise<ProjectRecord | null> {
@@ -58,8 +76,10 @@ export async function listProjects(): Promise<ProjectRecord[]> {
 }
 
 export async function deleteProject(id: string): Promise<void> {
-  await tx('projects', 'readwrite', (s) => s.delete(id))
-  await tx('media', 'readwrite', (s) => s.delete(id))
+  await editProject(transaction => {
+    transaction.objectStore('projects').delete(id)
+    transaction.objectStore('media').delete(id)
+  })
 }
 
 export async function saveProjectMedia(id: string, blob: Blob): Promise<void> {
@@ -152,6 +172,8 @@ export function buildProjectBundle(input: BundleInput): Uint8Array {
   return zipSync(files, { level: 6 })
 }
 
+export const MAX_BUNDLE_SOURCE_BYTES = 300 * 1024 * 1024
+
 export async function buildProjectBundleWithSource(input: BundleInput): Promise<Uint8Array> {
   const base = safeDownloadBase(input.project.name)
   const files: Record<string, Uint8Array> = {}
@@ -195,7 +217,7 @@ export async function buildProjectBundleWithSource(input: BundleInput): Promise<
     files['sync.json'] = strToU8(JSON.stringify(input.duet.sync, null, 2))
     files['frames.csv'] = strToU8(framesToCsv(input.duet.frames))
   }
-  if (input.sourceBlob && input.sourceBlob.size <= 300 * 1024 * 1024) {
+  if (input.sourceBlob && input.sourceBlob.size <= MAX_BUNDLE_SOURCE_BYTES) {
     const ext = input.project.sourceName.split('.').pop() || 'bin'
     files[`source.${ext}`] = new Uint8Array(await input.sourceBlob.arrayBuffer())
   }
@@ -208,6 +230,14 @@ export function parseProjectBundle(bytes: Uint8Array): { manifest: any; files: R
   if (!files['manifest.json']) throw new Error('项目包缺少 manifest.json')
   const manifest = JSON.parse(strFromU8(files['manifest.json']))
   if (manifest.format !== 'piano-bell-project-v1') throw new Error('不是 Piano Bell 项目包')
+  const midi: ParsedMidi | undefined = manifest.project?.performanceMidi
+  if (!midi || !Array.isArray(midi.notes) || !midi.notes.length ||
+    !Number.isFinite(midi.duration) || midi.duration < 0 ||
+    !Array.isArray(midi.tempos) || !Array.isArray(midi.pedal) || !Array.isArray(midi.timeSignatures) ||
+    midi.notes.some(note => !note || !Number.isInteger(note.pitch) || note.pitch < 0 || note.pitch > 127 ||
+      !Number.isFinite(note.start) || !Number.isFinite(note.end) || note.end < note.start || !Number.isFinite(note.velocity))) {
+    throw new Error('项目包中的演奏 MIDI 数据不完整或格式错误。')
+  }
   return { manifest, files }
 }
 

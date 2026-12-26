@@ -72,7 +72,7 @@ export class SampledPiano {
   private quality: PianoQuality = 'fast'
   private random = () => Math.random()
 
-  constructor(private readonly getContext: () => BaseAudioContext) {}
+  constructor(private readonly getContext: () => BaseAudioContext, private readonly destination?: () => AudioNode) {}
 
   private createOutput(ctx: BaseAudioContext): SampledOutput {
     if (this.output) {
@@ -92,7 +92,7 @@ export class SampledPiano {
     master.gain.value = SAMPLE_MASTER_GAIN
     bus.connect(compressor)
     compressor.connect(master)
-    master.connect(ctx.destination)
+    master.connect(this.destination?.() ?? ctx.destination)
     return { context: ctx, bus, compressor, master }
   }
 

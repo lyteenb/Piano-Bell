@@ -1,220 +1,147 @@
-import { useEffect, useId, useMemo, useRef, useState, type PointerEvent, type ReactNode } from 'react'
-import LiquidGlass from 'liquid-glass-react'
+import { useEffect, useId, useRef, useState, type PointerEvent, type ReactNode } from 'react'
 
 export interface LiquidGlassBarProps {
   tone: 'light' | 'dark'
   className?: string
-  padding?: string
-  cornerRadius?: number
   fullWidth?: boolean
-  mode?: 'standard' | 'polar' | 'prominent' | 'shader'
   children: ReactNode
 }
 
-// Cache generated capsule displacement maps by exact pixel dimensions.
-const mapCache = new Map<string, string>()
-
-function buildCapsuleDisplacementMap(w: number, h: number, bezel: number): string {
-  const key = `${w}x${h}x${bezel}`
-  const cached = mapCache.get(key)
-  if (cached) return cached
-
+// Only the curved shoulders bend the view. Trace rays from air into the
+// elliptical rim, storing the inward sampling vector in the red/green pair.
+function makeLens(width: number, height: number) {
   const canvas = document.createElement('canvas')
-  canvas.width = w
-  canvas.height = h
+  const w = canvas.width = width * 2
+  const h = canvas.height = height * 2
   const ctx = canvas.getContext('2d')
-  if (!ctx) return ''
+  if (!ctx) return
+  const pixels = ctx.createImageData(w, h)
+  const reflection = ctx.createImageData(w, h)
+  const radius = Math.min(w, h) / 2
+  const rim = radius * 0.56
+  const span = w / 2 - radius
+  const depth = radius * 1.42
+  const scale = depth * 1.12 // twice the maximum offset in CSS pixels
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const px = x + 0.5 - w / 2
+      const dx = px - Math.max(-span, Math.min(span, px))
+      const dy = y + 0.5 - h / 2
+      const distance = Math.hypot(dx, dy)
+      const u = Math.min(1, Math.max(0, 1 - (radius - distance) / rim))
+      const angle = Math.asin(u)
+      const bend = angle - Math.asin(u / 1.48)
+      const travel = depth * (0.7 + 0.3 * Math.cos(angle)) * Math.tan(bend)
+      const gain = 255 * travel / (2 * scale * Math.max(distance, 1))
+      const i = (y * w + x) * 4
+      pixels.data[i] = 127.5 - dx * gain
+      pixels.data[i + 1] = 127.5 - dy * gain
+      // Blue masks the sharper rim over a diffuse center.
+      pixels.data[i + 2] = 255 * Math.min(1, u * 1.45)
+      pixels.data[i + 3] = 255
 
-  const img = ctx.createImageData(w, h)
-  const data = img.data
-  const r = h / 2
-  const halfW = w / 2
-  const halfH = h / 2
-  const straightHalf = Math.max(0, halfW - r)
-
-  // Apple squircle / quartic convex glass bezel height profile.
-  const heightAt = (t: number) => Math.pow(1 - Math.pow(1 - t, 4), 0.25)
-
-  for (let y = 0; y < h; y += 1) {
-    for (let x = 0; x < w; x += 1) {
-      const px = x + 0.5 - halfW
-      const py = y + 0.5 - halfH
-      const qx = Math.max(Math.abs(px) - straightHalf, 0)
-      const dist = Math.hypot(qx, py)
-      const d = r - dist
-
-      let dx = 0
-      let dy = 0
-      if (d > 0 && d < bezel) {
-        let nx = 0
-        let ny = 0
-        if (Math.abs(px) > straightHalf) {
-          const len = Math.max(1e-5, dist)
-          nx = (px > 0 ? qx : -qx) / len
-          ny = py / len
-        } else {
-          ny = py >= 0 ? 1 : -1
-        }
-        const t = d / bezel
-        const eps = 0.01
-        const slope = (heightAt(Math.min(1, t + eps)) - heightAt(Math.max(0, t - eps))) / (2 * eps)
-        const mag = Math.min(1, slope * 0.28)
-        dx = -nx * mag
-        dy = -ny * mag
+      // Grazing light catches the two rounded ends at different angles.
+      // Keep this pass independent from the moving background and the text.
+      if (u > 0) {
+        const incidence = (dx * 0.68 + dy * 0.73) / distance
+        const key = Math.max(0, -incidence) ** 6
+        const bounce = Math.max(0, incidence) ** 8
+        const glint = (0.87 * key + 0.66 * bounce) * u ** 8
+        const caustic = Math.exp(-(((u - 0.78) / 0.13) ** 2)) * (key + bounce)
+        reflection.data[i] = 240 + 15 * key
+        reflection.data[i + 1] = 250
+        reflection.data[i + 2] = 255
+        reflection.data[i + 3] = 255 * (glint + 0.29 * caustic)
       }
-
-      const idx = (y * w + x) * 4
-      data[idx] = Math.round(Math.max(0, Math.min(255, (dx * 0.5 + 0.5) * 255)))
-      data[idx + 1] = Math.round(Math.max(0, Math.min(255, (dy * 0.5 + 0.5) * 255)))
-      data[idx + 2] = 128
-      data[idx + 3] = 255
     }
   }
-
-  ctx.putImageData(img, 0, 0)
+  ctx.putImageData(pixels, 0, 0)
   const url = canvas.toDataURL()
-  if (mapCache.size > 48) mapCache.clear()
-  mapCache.set(key, url)
-  return url
+  ctx.putImageData(reflection, 0, 0)
+  return { url, light: canvas.toDataURL(), width, height, scale }
 }
 
-function supportsSvgBackdrop(): boolean {
-  if (typeof window === 'undefined' || typeof navigator === 'undefined') return false
-  const ua = navigator.userAgent
-  // Only Chromium engines reliably refract live backdrop pixels through SVG url(#id) filters.
-  const isChromium = /Chrome|Edg|Chromium/i.test(ua) && !/Firefox/i.test(ua)
-  return isChromium && typeof CSS !== 'undefined' && CSS.supports('backdrop-filter', 'url(#a) blur(2px)')
-}
+export function LiquidGlassBar({ tone, className = '', fullWidth, children }: LiquidGlassBarProps) {
+  const host = useRef<HTMLDivElement>(null)
+  const id = 'lens-' + useId().replace(/[^a-zA-Z0-9_-]/g, '')
+  const [lens, setLens] = useState<ReturnType<typeof makeLens>>()
 
-/**
- * Apple Liquid Glass capsule built on top of `liquid-glass-react`.
- * Adds an aspect-exact Snell's-law convex bevel displacement map + RGB dispersion
- * applied via `backdrop-filter: url(#...)` in Chromium, with crisp crystal
- * blur fallback in Safari/Firefox and SSR prerendering.
- */
-export function LiquidGlassBar({
-  tone,
-  className = '',
-  padding = '4px',
-  cornerRadius = 999,
-  fullWidth = false,
-  mode = 'shader',
-  children,
-}: LiquidGlassBarProps) {
-  const [mounted, setMounted] = useState(false)
-  const [size, setSize] = useState({ w: 0, h: 0 })
-  const [canRefract, setCanRefract] = useState(false)
-  const hostRef = useRef<HTMLDivElement>(null)
-  const rawId = useId()
-  const snellId = `pb-snell-${rawId.replace(/[^a-zA-Z0-9_-]/g, '')}`
-
+  // Animate just the highlight. With reduced motion CSS skips the
+  // transform transition, so there is no transitionrun event either.
   useEffect(() => {
-    setMounted(true)
-    setCanRefract(supportsSvgBackdrop())
+    const el = host.current
+    if (!el || typeof KeyframeEffect === 'undefined' || !('pseudoElement' in KeyframeEffect.prototype)) return
+    let stretch: Animation | undefined
+    const onSlide = (event: TransitionEvent) => {
+      const tabs = event.target
+      if (event.propertyName !== 'transform' || event.pseudoElement !== '::before'
+        || !(tabs instanceof HTMLElement) || !tabs.matches('.floating-mode-tabs')) return
+      stretch?.cancel()
+      stretch = tabs.animate([
+        { scale: '1 1' },
+        { scale: '1.18 0.96', offset: 0.3 },
+        { scale: '1 1' },
+      ], { duration: 350, easing: 'ease-out', pseudoElement: '::before' })
+    }
+    el.addEventListener('transitionrun', onSlide)
+    return () => {
+      el.removeEventListener('transitionrun', onSlide)
+      stretch?.cancel()
+    }
   }, [])
 
-  useEffect(() => {
-    if (!mounted) return
-    const el = hostRef.current
-    if (!el) return
-    const measure = () => {
-      const r = el.getBoundingClientRect()
-      const w = Math.max(0, Math.round(r.width))
-      const h = Math.max(0, Math.round(r.height))
-      setSize((prev) => (prev.w === w && prev.h === h ? prev : { w, h }))
-    }
-    measure()
-    if (typeof ResizeObserver === 'undefined') return
-    const ro = new ResizeObserver(measure)
-    ro.observe(el)
-    return () => ro.disconnect()
-  }, [mounted])
-
-  const bezel = Math.min(14, Math.max(9, Math.round(size.h * 0.32)))
-  const mapUrl = useMemo(() => {
-    if (!mounted || !canRefract || size.w < 16 || size.h < 16) return ''
-    return buildCapsuleDisplacementMap(size.w, size.h, bezel)
-  }, [mounted, canRefract, size.w, size.h, bezel])
-
-  const isLight = tone === 'light'
-  const maxDisp = isLight ? 24 : 28
-  const aberration = isLight ? 0.14 : 0.16
-
-  useEffect(() => {
-    if (!mounted) return
-    const el = hostRef.current
-    if (!el) return
-    const warp = el.querySelector<HTMLElement>('.glass__warp')
-    if (!warp) return
-    if (canRefract && mapUrl) {
-      warp.style.filter = 'none'
-      warp.style.backdropFilter = isLight
-        ? `url(#${snellId}) blur(2px) saturate(185%) brightness(1.04)`
-        : `url(#${snellId}) blur(2.2px) saturate(195%) brightness(1.08)`
-      ;(warp.style as CSSStyleDeclaration & { webkitBackdropFilter?: string }).webkitBackdropFilter = warp.style.backdropFilter
-    } else {
-      warp.style.filter = 'none'
-      const fb = isLight ? 'blur(16px) saturate(180%) brightness(1.03)' : 'blur(16px) saturate(190%) brightness(1.06)'
-      warp.style.backdropFilter = fb
-      ;(warp.style as CSSStyleDeclaration & { webkitBackdropFilter?: string }).webkitBackdropFilter = fb
-    }
-  }, [mounted, canRefract, mapUrl, isLight, snellId])
-
-  const onPointerMove = (e: PointerEvent<HTMLDivElement>) => {
-    const el = hostRef.current
-    if (!el) return
-    const r = el.getBoundingClientRect()
-    if (!r.width || !r.height) return
-    el.style.setProperty('--lg-x', `${(((e.clientX - r.left) / r.width) * 100).toFixed(1)}%`)
-    el.style.setProperty('--lg-y', `${(((e.clientY - r.top) / r.height) * 100).toFixed(1)}%`)
+  const trackLight = (event: PointerEvent<HTMLDivElement>) => {
+    const el = event.currentTarget
+    const rect = el.getBoundingClientRect()
+    el.style.setProperty('--lg-x', (event.clientX - rect.left) + 'px')
+    el.style.setProperty('--lg-y', (event.clientY - rect.top) + 'px')
   }
 
-  const hostClass = `lg-bar-host lg-tone-${tone}${fullWidth ? ' is-full' : ''}${className ? ` ${className}` : ''}`
-
-  if (!mounted) {
-    return (
-      <div className={hostClass}>
-        <div className="lg-bar-fallback" style={{ padding, borderRadius: `${cornerRadius}px` }}>
-          <div className="lg-bar-content">{children}</div>
-        </div>
-      </div>
-    )
-  }
+  useEffect(() => {
+    const el = host.current
+    if (!el || !window.ResizeObserver || !/Chrom(e|ium)\//.test(navigator.userAgent)
+      || !CSS.supports('backdrop-filter', 'url(#lens)')) return
+    let frame = 0
+    const observer = new ResizeObserver(() => {
+      cancelAnimationFrame(frame)
+      frame = requestAnimationFrame(() => {
+        const { offsetWidth: w, offsetHeight: h } = el
+        if (w && h) setLens(makeLens(w, h))
+      })
+    })
+    observer.observe(el)
+    return () => { observer.disconnect(); cancelAnimationFrame(frame) }
+  }, [])
 
   return (
-    <div ref={hostRef} className={hostClass} onPointerMove={onPointerMove}>
-      {canRefract && mapUrl && (
-        <svg className="lg-snell-svg" aria-hidden="true">
+    <div ref={host} className={`lg-bar-host lg-tone-${tone} ${fullWidth ? 'is-full' : ''} ${className}`}
+      onPointerLeave={(event) => {
+        event.currentTarget.style.removeProperty('--lg-x')
+        event.currentTarget.style.removeProperty('--lg-y')
+      }}
+      onPointerDown={trackLight}
+      onPointerMove={trackLight}>
+      {lens && (
+        <svg width="0" height="0" aria-hidden="true" style={{ position: 'absolute', pointerEvents: 'none' }}>
           <defs>
-            <filter id={snellId} x="0%" y="0%" width="100%" height="100%" colorInterpolationFilters="sRGB">
-              <feImage href={mapUrl} x="0" y="0" width={size.w} height={size.h} result="map" preserveAspectRatio="none" />
-              <feDisplacementMap in="SourceGraphic" in2="map" scale={maxDisp * (1 + aberration)} xChannelSelector="R" yChannelSelector="G" result="dispR" />
-              <feColorMatrix in="dispR" type="matrix" values="1 0 0 0 0  0 0 0 0 0  0 0 0 0 0  0 0 0 1 0" result="R" />
-              <feDisplacementMap in="SourceGraphic" in2="map" scale={maxDisp} xChannelSelector="R" yChannelSelector="G" result="dispG" />
-              <feColorMatrix in="dispG" type="matrix" values="0 0 0 0 0  0 1 0 0 0  0 0 0 0 0  0 0 0 1 0" result="G" />
-              <feDisplacementMap in="SourceGraphic" in2="map" scale={maxDisp * (1 - aberration)} xChannelSelector="R" yChannelSelector="G" result="dispB" />
-              <feColorMatrix in="dispB" type="matrix" values="0 0 0 0 0  0 0 0 0 0  0 0 1 0 0  0 0 0 1 0" result="B" />
-              <feBlend in="R" in2="G" mode="screen" result="RG" />
-              <feBlend in="RG" in2="B" mode="screen" />
+            <filter id={id} x="0%" y="0%" width="100%" height="100%" colorInterpolationFilters="sRGB">
+              <feGaussianBlur in="SourceGraphic" stdDeviation="5.5" edgeMode="duplicate" result="center" />
+              <feGaussianBlur in="SourceGraphic" stdDeviation="1.25" edgeMode="duplicate" result="soft" />
+              <feImage href={lens.url} width={lens.width} height={lens.height} preserveAspectRatio="none" result="offset" />
+              <feDisplacementMap in="soft" in2="offset" scale={lens.scale} xChannelSelector="R" yChannelSelector="G" result="warped" />
+              <feColorMatrix in="offset" type="matrix" values="0 0 0 0 0  0 0 0 0 0  0 0 0 0 0  0 0 1 0 0" result="rim" />
+              <feComposite in="warped" in2="rim" operator="in" result="edge" />
+              <feComposite in="edge" in2="center" operator="over" />
             </filter>
           </defs>
         </svg>
       )}
-      <LiquidGlass
-        mode={mode}
-        overLight={isLight}
-        cornerRadius={cornerRadius}
-        padding={padding}
-        elasticity={0}
-        displacementScale={0}
-        blurAmount={0}
-        saturation={isLight ? 185 : 195}
-        aberrationIntensity={0}
-        className={`lg-bar-shell lg-shell-${tone}${fullWidth ? ' is-full' : ''}`}
-        style={{ position: 'relative', top: '50%', left: '50%' }}
-      >
-        <div className="lg-bar-content">{children}</div>
-      </LiquidGlass>
+      <div className="lg-lens" aria-hidden="true"
+        style={lens ? {
+          backdropFilter: `url(#${id}) saturate(158%)`,
+          backgroundImage: `url("${lens.light}"), var(--glass-wash)`,
+        } : undefined} />
+      <div className="lg-bar-content">{children}</div>
     </div>
   )
 }
