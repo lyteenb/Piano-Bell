@@ -276,6 +276,7 @@ function extractMeasureNoteOnsets(body: string): MeasureOnsetMap {
   const all = new Set<number>()
   const staff1 = new Set<number>()
   let pos = 0
+  let lastNotePos = 0
   const tokenRe = /<(backup|forward|note)\b[^>]*>([\s\S]*?)<\/\1>/g
   let tok: RegExpExecArray | null
   while ((tok = tokenRe.exec(body)) !== null) {
@@ -287,18 +288,24 @@ function extractMeasureNoteOnsets(body: string): MeasureOnsetMap {
       const isRest = /<rest\b/.test(inner)
       const durMatch = /<duration>\s*(\d+)\s*<\/duration>/.exec(inner)
       const dur = durMatch ? Number.parseInt(durMatch[1], 10) : 0
+      // MusicXML <chord/> notes share the preceding note's onset tick, NOT post-advance `pos`!
+      const onsetTick = isChord ? lastNotePos : pos
       if (!isRest) {
-        all.add(pos)
+        all.add(onsetTick)
         const staffMatch = /<staff>\s*(\d+)\s*<\/staff>/.exec(inner)
-        if (!staffMatch || staffMatch[1] === '1') staff1.add(pos)
+        if (!staffMatch || staffMatch[1] === '1') staff1.add(onsetTick)
       }
-      if (!isChord && Number.isFinite(dur) && dur > 0) pos += dur
+      if (!isChord) {
+        lastNotePos = pos
+        if (Number.isFinite(dur) && dur > 0) pos += dur
+      }
     } else {
       const durMatch = /<duration>\s*(\d+)\s*<\/duration>/.exec(inner)
       const dur = durMatch ? Number.parseInt(durMatch[1], 10) : 0
       if (!Number.isFinite(dur) || dur <= 0) continue
       if (tag === 'backup') pos = Math.max(0, pos - dur)
       else pos += dur
+      lastNotePos = pos
     }
   }
   return {
@@ -340,42 +347,6 @@ function snapTickToRealOnset(
   return pickNearest(onsets.allOnsets, tolerance)
 }
 
-function buildHarmonyBlockForMeasure(
-  placements: MeasureChordPlacement[],
-  onsets: MeasureOnsetMap,
-  divisions: number,
-  maxMeasureTicks: number,
-): string {
-  if (!placements.length || divisions <= 0 || !onsets.allOnsets.length) return ''
-
-  // Anchor every chord to an actual note onset tick in this measure (no empty-space phantom <forward>)
-  const anchored: Array<{ tick: number; item: MeasureChordPlacement }> = []
-  for (const item of [...placements].sort((a, b) => a.localBeat - b.localBeat)) {
-    const rawTick = Math.round(item.localBeat * divisions)
-    const clampedTick = maxMeasureTicks > 0 ? Math.max(0, Math.min(maxMeasureTicks - 1, rawTick)) : Math.max(0, rawTick)
-    const snapped = snapTickToRealOnset(clampedTick, item.durationBeats, onsets, divisions)
-    if (snapped === null) continue
-    const prev = anchored[anchored.length - 1]
-    if (prev && snapped - prev.tick < Math.round(divisions * 0.9)) continue
-    anchored.push({ tick: snapped, item })
-  }
-  if (!anchored.length) return ''
-
-  const chunks: string[] = []
-  let cursor = 0
-  for (const { tick, item } of anchored) {
-    if (tick > cursor) {
-      chunks.push(`<forward><duration>${tick - cursor}</duration><staff>1</staff></forward>`)
-      cursor = tick
-    }
-    chunks.push(formatHarmonyXml(item.parsed))
-  }
-  if (cursor > 0) {
-    chunks.push(`<backup><duration>${cursor}</duration></backup>`)
-  }
-  return chunks.join('\n        ')
-}
-
 function findMeasureBodyInsertionIndex(body: string): number {
   // Insert right before the first <note>, <backup>, or <forward> (after leading <attributes>, <print>, <direction>, <sound>)
   const firstTiming = /<(note|backup|forward)\b/.exec(body)
@@ -394,9 +365,10 @@ export function injectChordSymbolsIntoMusicXml(
   musicxml: string,
   midi: Pick<ParsedMidi, 'ppq' | 'tempos' | 'timeSignatures' | 'notes' | 'pedal'> | null | undefined,
   sync?: SyncMap | null,
+  analyzed?: ChordSegment[],
 ): string {
   if (!musicxml || !midi || !midi.notes.length) return musicxml
-  const segments = analyzeChords(midi, midi.notes, midi.pedal ?? [])
+  const segments = analyzed ?? analyzeChords(midi, midi.notes, midi.pedal ?? [])
   if (!segments.length) return musicxml
 
   const bars = resolveScoreBars(sync ?? undefined, musicxml)
@@ -410,26 +382,90 @@ export function injectChordSymbolsIntoMusicXml(
   if (!partMatch || partMatch.index === undefined) return musicxml
 
   const partXml = partMatch[0]
-  let divisions = 24
-  let measureIdx = 0
-
-  const updatedPart = partXml.replace(/<measure\b([^>]*)>([\s\S]*?)<\/measure>/g, (full, attrs: string, body: string) => {
+  const measureMeta: Array<{ divisions: number; onsets: MeasureOnsetMap; maxMeasureTicks: number }> = []
+  let scanDivisions = 24
+  let scanIdx = 0
+  partXml.replace(/<measure\b([^>]*)>([\s\S]*?)<\/measure>/g, (_full, _attrs: string, body: string) => {
     const divMatch = /<divisions>\s*(\d+)\s*<\/divisions>/.exec(body)
     if (divMatch) {
       const parsedDiv = Number.parseInt(divMatch[1], 10)
-      if (Number.isFinite(parsedDiv) && parsedDiv > 0) divisions = parsedDiv
+      if (Number.isFinite(parsedDiv) && parsedDiv > 0) scanDivisions = parsedDiv
     }
+    const bar = bars[scanIdx]
+    const maxMeasureTicks = bar ? Math.max(1, Math.round(bar.lengthBeats * scanDivisions)) : scanDivisions * 4
+    measureMeta.push({
+      divisions: scanDivisions,
+      onsets: extractMeasureNoteOnsets(body),
+      maxMeasureTicks,
+    })
+    scanIdx += 1
+    return _full
+  })
 
+  // Anchor every chord to a real non-rest onset; if it landed on a rest near a barline and extends into
+  // the next measure, roll it forward to beat 0 of the next measure so the harmony is not lost or floating on a rest.
+  const anchoredByBar = new Map<number, Array<{ tick: number; item: MeasureChordPlacement }>>()
+  const orderedAll: MeasureChordPlacement[] = []
+  for (const idx of [...chordsByBar.keys()].sort((a, b) => a - b)) {
+    const list = chordsByBar.get(idx) ?? []
+    for (const item of [...list].sort((a, b) => a.localBeat - b.localBeat)) orderedAll.push(item)
+  }
+
+  let lastEmittedSymbol = ''
+  for (const item of orderedAll) {
+    let targetBar = item.barIndex
+    let targetLocalBeat = item.localBeat
+    let meta = measureMeta[targetBar]
+    if (!meta) continue
+
+    let rawTick = Math.round(targetLocalBeat * meta.divisions)
+    let clampedTick = meta.maxMeasureTicks > 0 ? Math.max(0, Math.min(meta.maxMeasureTicks - 1, rawTick)) : Math.max(0, rawTick)
+    let snapped = snapTickToRealOnset(clampedTick, item.durationBeats, meta.onsets, meta.divisions)
+
+    if (snapped === null && targetBar + 1 < measureMeta.length) {
+      const bar = bars[targetBar]
+      const extendsToNext = bar && targetLocalBeat + item.durationBeats > bar.lengthBeats - 0.1
+      if (extendsToNext) {
+        const nextMeta = measureMeta[targetBar + 1]
+        const nextSnapped = snapTickToRealOnset(0, item.durationBeats, nextMeta.onsets, nextMeta.divisions)
+        if (nextSnapped !== null) {
+          targetBar += 1
+          targetLocalBeat = 0
+          meta = nextMeta
+          snapped = nextSnapped
+        }
+      }
+    }
+    if (snapped === null) continue
+    if (item.symbol === lastEmittedSymbol) continue
+
+    const list = anchoredByBar.get(targetBar) ?? []
+    const prevInBar = list[list.length - 1]
+    if (prevInBar && snapped - prevInBar.tick < Math.round(meta.divisions * 0.9)) continue
+    list.push({ tick: snapped, item })
+    anchoredByBar.set(targetBar, list)
+    lastEmittedSymbol = item.symbol
+  }
+
+  let measureIdx = 0
+  const updatedPart = partXml.replace(/<measure\b([^>]*)>([\s\S]*?)<\/measure>/g, (full, attrs: string, body: string) => {
     const idx = measureIdx
     measureIdx += 1
 
-    const placements = chordsByBar.get(idx)
-    if (!placements || !placements.length) return full
+    const anchored = anchoredByBar.get(idx)
+    if (!anchored || !anchored.length) return full
 
-    const onsets = extractMeasureNoteOnsets(body)
-    const bar = bars[idx]
-    const maxMeasureTicks = bar ? Math.max(1, Math.round(bar.lengthBeats * divisions)) : divisions * 4
-    const block = buildHarmonyBlockForMeasure(placements, onsets, divisions, maxMeasureTicks)
+    const chunks: string[] = []
+    let cursor = 0
+    for (const { tick, item } of anchored) {
+      if (tick > cursor) {
+        chunks.push(`<forward><duration>${tick - cursor}</duration><staff>1</staff></forward>`)
+        cursor = tick
+      }
+      chunks.push(formatHarmonyXml(item.parsed))
+    }
+    if (cursor > 0) chunks.push(`<backup><duration>${cursor}</duration></backup>`)
+    const block = chunks.join('\n        ')
     if (!block) return full
 
     const insertAt = findMeasureBodyInsertionIndex(body)

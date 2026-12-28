@@ -6,7 +6,7 @@ import {
   DEFAULT_HAND_SPLIT_OPTIONS,
 
 } from '../src/lib/types.ts'
-import { buildPlaybackMidi, resolvePlaybackMidi } from '../src/lib/cleanup.ts'
+import { buildPlaybackMidi, resolvePlaybackMidi, resolvePreview } from '../src/lib/cleanup.ts'
 import { splitHands } from '../src/lib/handSplit.ts'
 import { parseMeter, detectMeter, isCompoundMeter, barBeatsFromMeter } from '../src/lib/pmc/meter.ts'
 import { detectKeySignatures } from '../src/lib/pmc/keySignature.ts'
@@ -375,6 +375,19 @@ function makeParsed(notes, extras = {}) {
   assert.equal(standalone.cleaned.report.removedSoftShort, 1)
   assert.ok(standalone.playback.keySignatures && standalone.playback.keySignatures.length >= 1)
 
+  const legacy = { ...raw, keySignatures: undefined }
+  const alignment = normalizeCleanupOptions({
+    ...DEFAULT_CLEANUP_OPTIONS, enabled: true, useDuetMidi: false,
+    bpmFix: { ...DEFAULT_CLEANUP_OPTIONS.bpmFix, enabled: true, firstBeatMode: 'manual', firstBeatSeconds: 0.25, exportOnly: true },
+  })
+  const preview = resolvePreview(alignment, legacy)
+  const exported = resolvePlaybackMidi(legacy, null, alignment)
+  assert.equal(preview.playback.notes[0].start, 0)
+  assert.ok(exported.playback.playbackShift > 0)
+  assert.deepEqual(exported.playback.keySignatures, [])
+  alignment.bpmFix.exportOnly = false
+  const synced = resolvePreview(alignment, legacy)
+  assert.equal(synced.playback.notes[0].start, exported.playback.playbackShift)
   const duetScoreBytes = writeMidi([
     { id: 'd1', track: 0, channel: 0, staff: 0, pitch: 72, velocity: 90, start: 0.0, end: 0.5 },
     { id: 'd2', track: 0, channel: 2, staff: 1, pitch: 48, velocity: 90, start: 0.0, end: 0.5 },
@@ -446,3 +459,42 @@ function makeParsed(notes, extras = {}) {
 }
 
 console.log('\nAll piano-midi-cleanup module tests passed!')
+
+// 12) Regression: Beat 3 has a 2-note <chord/> and Beat 4 is a <rest/>; Bb starting at Beat 4 must roll to Bar 2 Beat 1
+{
+  const restXml = `<?xml version="1.0" encoding="UTF-8"?>
+<score-partwise version="3.1"><part-list><score-part id="P1"><part-name>Piano</part-name></score-part></part-list>
+<part id="P1">
+  <measure number="1">
+    <attributes><divisions>24</divisions><time><beats>4</beats><beat-type>4</beat-type></time><staves>2</staves></attributes>
+    <note><pitch><step>B</step><alter>-1</alter><octave>3</octave></pitch><duration>48</duration><voice>1</voice><staff>1</staff></note>
+    <note><pitch><step>F</step><octave>3</octave></pitch><duration>24</duration><voice>1</voice><staff>1</staff></note>
+    <note><chord/><pitch><step>C</step><octave>4</octave></pitch><duration>24</duration><voice>1</voice><staff>1</staff></note>
+    <note><rest/><duration>24</duration><voice>1</voice><staff>1</staff></note>
+    <backup><duration>96</duration></backup>
+    <note><pitch><step>B</step><alter>-1</alter><octave>1</octave></pitch><duration>72</duration><voice>2</voice><staff>2</staff></note>
+    <note><rest/><duration>24</duration><voice>2</voice><staff>2</staff></note>
+  </measure>
+  <measure number="2">
+    <note><pitch><step>D</step><octave>4</octave></pitch><duration>96</duration><voice>1</voice><staff>1</staff></note>
+    <backup><duration>96</duration></backup>
+    <note><pitch><step>B</step><alter>-1</alter><octave>1</octave></pitch><duration>96</duration><voice>2</voice><staff>2</staff></note>
+  </measure>
+</part></score-partwise>`
+  const restMidi = makeParsed([
+    { pitch: 46, velocity: 80, start: 0.0, end: 1.4 },
+    { pitch: 53, velocity: 80, start: 1.0, end: 1.45 },
+    { pitch: 60, velocity: 80, start: 1.0, end: 1.45 },
+    { pitch: 34, velocity: 88, start: 2.0, end: 3.9 },
+    { pitch: 62, velocity: 86, start: 2.0, end: 3.9 },
+  ])
+  const forcedSegs = [
+    { startTick: 1440, endTick: 3840, start: 1.5, end: 4.0, bar: 1, beat: 4, name: 'Bb', candidates: ['Bb'], bass: 'Bb', pitchClasses: ['Bb', 'D', 'F'] },
+  ]
+  const restInjected = injectChordSymbolsIntoMusicXml(restXml, restMidi, null, forcedSegs)
+  const m1Xml = /<measure number="1">([\s\S]*?)<\/measure>/.exec(restInjected)?.[1] ?? ''
+  const m2Xml = /<measure number="2">([\s\S]*?)<\/measure>/.exec(restInjected)?.[1] ?? ''
+  assert.ok(!m1Xml.includes('<harmony'), 'beat-4 rest must never get a <harmony> via preceding <chord/> advance')
+  assert.ok(m2Xml.includes('<harmony') && m2Xml.includes('<root-step>B</root-step><root-alter>-1</root-alter>'), 'Bb rolling off beat-4 rest must land on Measure 2 Beat 1')
+  console.log('✓ musicXmlChords.ts (<chord/> onset fix + rest-beat roll forward to next bar)')
+}

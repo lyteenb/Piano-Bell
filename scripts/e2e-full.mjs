@@ -15,7 +15,7 @@ const context = await chromium.launchPersistentContext(PROFILE, {
 const page = context.pages()[0] || await context.newPage()
 async function latestProjectSnapshot(page) {
   return await page.evaluate(async () => {
-    const db = await new Promise((resolve, reject) => { const request = indexedDB.open('piano-bell-local', 1); request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error) })
+    const db = await new Promise((resolve, reject) => { const request = indexedDB.open('piano-bell-local'); request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error) })
     const all = await new Promise((resolve, reject) => { const request = db.transaction('projects', 'readonly').objectStore('projects').getAll(); request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error) })
     db.close()
     const latest = all.sort((a, b) => b.updatedAt - a.updatedAt)[0]
@@ -93,7 +93,7 @@ for (let i = 0; i < 180; i++) {
   if (i === 179) throw new Error('Timed out waiting for DuET score')
 }
 const scorePedal = await page.evaluate(async () => {
-  const db = await new Promise((resolve, reject) => { const request = indexedDB.open('piano-bell-local', 1); request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error) })
+  const db = await new Promise((resolve, reject) => { const request = indexedDB.open('piano-bell-local'); request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error) })
   const all = await new Promise((resolve, reject) => { const request = db.transaction('projects', 'readonly').objectStore('projects').getAll(); request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error) })
   const latest = all.sort((a, b) => b.updatedAt - a.updatedAt)[0]
   if (!latest?.duet?.scoreMidiBase64) return null
@@ -158,7 +158,7 @@ const luma = (pixel) => pixel ? pixel[0] * 0.2126 + pixel[1] * 0.7152 + pixel[2]
 console.log('keyboard edge pixels:', edgeKeyboard)
 if (!edgeKeyboard || luma(edgeKeyboard.left) < 110 || luma(edgeKeyboard.right) < 110) throw new Error(`Keyboard should touch both viewport edges with no side gutters: ${JSON.stringify(edgeKeyboard)}`)
 const savedKeyboard = await page.evaluate(async () => {
-  const db = await new Promise((resolve, reject) => { const request = indexedDB.open('piano-bell-local', 1); request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error) })
+  const db = await new Promise((resolve, reject) => { const request = indexedDB.open('piano-bell-local'); request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error) })
   const all = await new Promise((resolve, reject) => { const request = db.transaction('projects', 'readonly').objectStore('projects').getAll(); request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error) })
   db.close()
   const latest = all.sort((a, b) => b.updatedAt - a.updatedAt)[0]

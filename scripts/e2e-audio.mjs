@@ -250,7 +250,7 @@ console.log('pipeline steps seen:', [...seenSteps])
 if (syncMismatches.length) throw new Error(`Pipeline step/progress sync mismatches: ${syncMismatches.slice(0, 5).join('; ')}`)
 console.log('score badges:', await page.locator('.score-sheet-meta .mantine-Badge-label').allTextContents())
 const savedClip = await page.evaluate(async () => {
-  const db = await new Promise((resolve, reject) => { const r = indexedDB.open('piano-bell-local', 1); r.onsuccess = () => resolve(r.result); r.onerror = () => reject(r.error) })
+  const db = await new Promise((resolve, reject) => { const r = indexedDB.open('piano-bell-local'); r.onsuccess = () => resolve(r.result); r.onerror = () => reject(r.error) })
   const all = await new Promise((resolve, reject) => { const r = db.transaction('projects', 'readonly').objectStore('projects').getAll(); r.onsuccess = () => resolve(r.result); r.onerror = () => reject(r.error) })
   db.close()
   const latest = all.sort((a, b) => b.updatedAt - a.updatedAt)[0]
@@ -385,7 +385,7 @@ await page.locator('.waterfall-transport button').first().click()
 await waterfallSource.getByText('原音频', { exact: true }).click()
 await page.waitForTimeout(700)
 const savedSource = await page.evaluate(async () => {
-  const db = await new Promise((resolve, reject) => { const r = indexedDB.open('piano-bell-local', 1); r.onsuccess = () => resolve(r.result); r.onerror = () => reject(r.error) })
+  const db = await new Promise((resolve, reject) => { const r = indexedDB.open('piano-bell-local'); r.onsuccess = () => resolve(r.result); r.onerror = () => reject(r.error) })
   const all = await new Promise((resolve, reject) => { const r = db.transaction('projects', 'readonly').objectStore('projects').getAll(); r.onsuccess = () => resolve(r.result); r.onerror = () => reject(r.error) })
   const latest = all.sort((a, b) => b.updatedAt - a.updatedAt)[0]
   return latest ? { audioSource: latest.audioSource, audioEnabled: latest.visualSettings?.audio?.enabled, pianoQuality: latest.pianoQuality } : null
@@ -467,7 +467,7 @@ await page.waitForSelector('.cleanup-paper', { timeout: 10000 })
 if (await page.locator('.engrave-paper').count() !== 0) throw new Error('DuET readable options must be hidden when DuET was skipped')
 // Skip-DuET Transkun playback still hands off from raw channel-0 MIDI to split playback MIDI.
 const skipHands = await page.evaluate(async () => {
-  const db = await new Promise((resolve, reject) => { const r = indexedDB.open('piano-bell-local', 1); r.onsuccess = () => resolve(r.result); r.onerror = () => reject(r.error) })
+  const db = await new Promise((resolve, reject) => { const r = indexedDB.open('piano-bell-local'); r.onsuccess = () => resolve(r.result); r.onerror = () => reject(r.error) })
   const all = await new Promise((resolve, reject) => { const r = db.transaction('projects', 'readonly').objectStore('projects').getAll(); r.onsuccess = () => resolve(r.result); r.onerror = () => reject(r.error) })
   db.close()
   const latest = all.sort((a, b) => b.updatedAt - a.updatedAt)[0]

@@ -4,7 +4,7 @@ import { IconArrowRight, IconBrandGithub, IconCheck, IconDownload, IconPlayerPau
 import { InfoTip } from './InfoTip'
 import { packs, type Pack } from '../lib/modelAssets'
 import { changePack, pauseDownload, refreshLibrary, saveSources, type useModelLibrary } from '../lib/modelLibrary'
-import { manualFiles } from '../lib/modelImport'
+import { manualFiles } from '../lib/manualFiles'
 import { formatBytes, getDefaultModelSources, DEFAULT_MODEL_SOURCES, FALLBACK_MODEL_SOURCES } from '../lib/modelSource'
 import type { BrowserSupport } from '../lib/browserSupport'
 

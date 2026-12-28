@@ -153,6 +153,7 @@ export async function exportScoreToPdf(opts: ExportScorePdfOptions): Promise<Exp
     osmd.EngravingRules.RenderSingleHorizontalStaffline = false
     osmd.EngravingRules.RenderChordSymbols = true
     osmd.EngravingRules.DefaultColorChordSymbol = '#111820'
+    osmd.EngravingRules.TempoYSpacing = 1.2
     if (musicxml.includes('<harmony')) {
       osmd.EngravingRules.ChordSymbolYAlignment = true
       osmd.EngravingRules.ChordOverlapAllowedIntoNextMeasure = 0
@@ -172,6 +173,11 @@ export async function exportScoreToPdf(opts: ExportScorePdfOptions): Promise<Exp
     const svgEl = host.querySelector('svg') as SVGSVGElement | null
     if (!svgEl) {
       throw new Error('未能生成任何乐谱页面。')
+    }
+    const wordLift = Math.max(4, Math.round(15 * (Number.isFinite(osmd.Zoom) && osmd.Zoom > 0 ? osmd.Zoom : 1)))
+    for (const node of svgEl.querySelectorAll<SVGTextElement>('text.osmd-words, .osmd-words text')) {
+      const y = Number.parseFloat(node.getAttribute('y') ?? '')
+      if (Number.isFinite(y)) node.setAttribute('y', (y - wordLift).toFixed(2))
     }
     const vb = svgEl.viewBox?.baseVal
     const vbX = vb && Number.isFinite(vb.x) ? vb.x : 0

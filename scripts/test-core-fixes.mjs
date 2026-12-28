@@ -438,6 +438,25 @@ console.log('\nAll core fix unit tests passed!')
   assert.equal(cleanedParsed.notes.length, 3)
   assert.equal(cleanedParsed.pedal.length, 2)
   assert.equal(cleanedParsed.keySignatures[0].key, 'G')
+const override = writeCleanedDuetScoreMidi(resCleanDuet.duetMidi, resCleanDuet.playback.notes, [{ tick: 0, time: 0, key: 'D' }])
+const changed = parseDuetScoreMidiForPlayback(override, 'changed.midi')
+assert.equal(changed.keySignatures[0].key, 'D')
+for (const field of ['tempos', 'timeSignatures', 'notes', 'pedal']) assert.deepEqual(changed[field], cleanedParsed[field])
+assert.equal(normalizeCleanupOptions().bpmFix.exportOnly, true)
+assert.equal(normalizeCleanupOptions({ bpmFix: { firstBeatMode: 'manual' } }).bpmFix.exportOnly, false)
+const { encodePerformance } = await import('../src/lib/midi.ts')
+const huge = Array.from({ length: 150000 }, (_, i) => ({
+  id: String(i), pitch: 60 + i % 12, start: i / 40, end: i / 40 + 0.08, velocity: 65, channel: i % 4, track: 0,
+}))
+const stress = parseMidiFile(encodePerformance({
+  ...bmParsed, notes: huge, pedal: [{ time: 0, value: 127 }, { time: 1, value: 0 }],
+  tempos: [{ time: 0, bpm: 120, microsecondsPerBeat: 500000 }],
+  timeSignatures: [{ time: 0, numerator: 4, denominator: 4 }, { time: 2, numerator: 3, denominator: 4 }],
+}).buffer)
+assert.equal(stress.notes.length, huge.length)
+assert.deepEqual(stress.timeSignatures.map(t => [t.tick, t.numerator]), [[0, 4], [4 * stress.ppq, 3]])
+assert.deepEqual([...new Set(stress.channelEvents.filter(e => e.data1 === 64 && e.status >> 4 === 11).map(e => e.status & 15))], [0, 1, 2, 3])
+console.log('✓ 150k notes, changing meter, four pedal channels and DuET key override')
   console.log('✓ Beat-Mapped Format-1 score.midi, parseDuetScoreMidiForPlayback & writeCleanedDuetScoreMidi round-trip OK')
 }
 

@@ -1,7 +1,7 @@
 import bubblegum from '../assets/bubblegum.png'
 import { PlaybackTools, SeekBar, usePlaybackRate, usePreviewVolume } from './PlaybackRate'
 import { notifications } from '@mantine/notifications'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   ActionIcon, Alert, Badge, Button, Group, NumberInput, Paper, Popover, Progress,
   SegmentedControl, Slider, Stack, Switch, Text, ThemeIcon, Tooltip,
@@ -12,7 +12,7 @@ import {
   IconFileUpload, IconHistory, IconInfoCircle, IconPlayerPause,
   IconPlayerPlay, IconPlayerStop, IconRefresh, IconTrash, IconWaveSine,
 } from '@tabler/icons-react'
-import type { AudioSourceMode, DuetArtifacts, ParsedMidi, PianoQuality, ProjectRecord } from '../lib/types'
+import type { AudioSourceMode, DuetArtifacts, ParsedMidi, PianoQuality, ProjectSummary } from '../lib/types'
 import { canUseOriginalAudio, normalizeAudioSource } from '../lib/store'
 import { AUDIO_PIPELINE_STEPS, resolvePipelineStepState } from '../lib/pipelineSteps'
 import { InfoTip } from './InfoTip'
@@ -40,8 +40,8 @@ export function InputStage({ canInfer, transkunReady, duetReady, onModels, dragg
   dragging: boolean
   onDragState: (dragging: boolean) => void
   onFile: (file: File) => void
-  recent: ProjectRecord[]
-  onOpenProject: (project: ProjectRecord) => void
+  recent: ProjectSummary[]
+  onOpenProject: (project: ProjectSummary) => void
   onDeleteProject: (id: string) => void
   onImportProject: (file: File) => void
 }) {
@@ -134,7 +134,7 @@ export function InputStage({ canInfer, transkunReady, duetReady, onModels, dragg
                     <button className="project-open" onClick={() => onOpenProject(p)}>
                       <ThemeIcon variant="light" color={p.sourceKind === 'midi' ? 'brass' : 'teal'} radius="lg"><IconFileMusic size={18} /></ThemeIcon>
                       <span className="project-meta"><strong>{p.name}</strong><small>{p.sourceKind.toUpperCase()} · {formatDuration(p.duration)} · {new Date(p.updatedAt).toLocaleString('zh-CN')}</small></span>
-                      <Badge variant="dot" color={p.duet ? 'teal' : 'gray'}>{p.duet ? '乐谱已生成' : '仅演奏'}</Badge>
+                      <Badge variant="dot" color={p.hasDuet ? 'teal' : 'gray'}>{p.hasDuet ? '乐谱已生成' : '仅演奏'}</Badge>
                     </button>
                     {confirmDeleteId === p.id ? (
                       <div className="project-delete-confirm">
@@ -267,7 +267,7 @@ export function TranscribeStage({ duetReady, busy, progress, waveform, performan
 }
 export { PianoRollPreview, ReviewStage } from './ReviewStage'
 
-export function ScoreStage({ duet, duetReady, onPrepareScore, song, sourceUrl, sourceKind, audioSource, onAudioSourceChange, pianoQuality, onPianoQualityChange, clipStart = 0, clipEnd = null, scoreSettings, onScoreSettingsChange, onExportMusicXML, onExportScoreMidi, midiExportLabel = '导出当前 MIDI', onExportReview, onExportProject, includesSource, onOpenPerform, onSaveProject, overlayOpen = false }: {
+export function ScoreStage({ chordsPending, duet, duetReady, onPrepareScore, song, sourceUrl, sourceKind, audioSource, onAudioSourceChange, pianoQuality, onPianoQualityChange, clipStart = 0, clipEnd = null, scoreSettings, onScoreSettingsChange, onExportMusicXML, onExportScoreMidi, midiExportLabel = '导出当前 MIDI', onExportReview, onExportProject, includesSource, onOpenPerform, onSaveProject, overlayOpen = false }: {
   duet: DuetArtifacts | null
   duetReady: boolean
   onPrepareScore: () => void
@@ -282,6 +282,7 @@ export function ScoreStage({ duet, duetReady, onPrepareScore, song, sourceUrl, s
   clipEnd?: number | null
   scoreSettings: ScoreSettings
   onScoreSettingsChange: (next: ScoreSettings) => void
+  chordsPending?: boolean
   onExportMusicXML: () => void
   onExportScoreMidi: () => void
   midiExportLabel?: string
@@ -326,19 +327,19 @@ export function ScoreStage({ duet, duetReady, onPrepareScore, song, sourceUrl, s
   const showChordSymbols = scoreSettings.showChordSymbols === true
   const autoPageTurn = scoreSettings.autoPageTurn !== false
 
-  const bars = duet ? resolveScoreBars(duet.sync, duet.musicxml) : []
-  const displayBpm = (() => {
+  const bars = useMemo(() => duet ? resolveScoreBars(duet.sync, duet.musicxml) : [], [duet])
+  const displayBpm = useMemo(() => {
     if (duet?.musicxml) {
       const m = duet.musicxml.match(/<sound[^>]*tempo="([0-9.]+)"/) ?? duet.musicxml.match(/<per-minute>\s*([0-9.]+)\s*<\/per-minute>/)
       const v = m ? Number(m[1]) : NaN
       if (Number.isFinite(v) && v > 0) return Math.round(v)
     }
     return Math.round(duet?.sync.bpm || song?.tempos?.[0]?.bpm || 120)
-  })()
+  }, [duet, song])
   useEffect(() => {
     setJumpInput(bars[0]?.number ?? 1)
   }, [duet?.musicxml])
-  const totalDuration = Math.max(effectiveSongDuration(song), duet?.sync.duration ?? 0, (clipEnd ?? 0) - clipStart)
+  const totalDuration = Math.max(effectiveSongDuration(song), duet?.sync.duration ?? 0, (clipEnd ?? 0) - clipStart + (song?.playbackShift ?? 0))
   const canUseOriginal = canUseOriginalAudio(sourceKind, sourceUrl)
   const effectiveAudioSource = normalizeAudioSource(audioSource, sourceKind, sourceUrl)
   const setScore = (patch: Partial<ScoreSettings>) => onScoreSettingsChange({ ...scoreSettings, ...patch })
@@ -409,8 +410,8 @@ export function ScoreStage({ duet, duetReady, onPrepareScore, song, sourceUrl, s
     stopLoop()
     if (song) {
       engine.setSong(song)
-      engine.setMedia(mediaRef.current, sourceUrl, 0, normalizeAudioSource(audioSourceRef.current, sourceKind, sourceUrl) === 'original', clipStart, clipEnd)
-      engine.setDuration(Math.max(effectiveSongDuration(song), duet?.sync.duration ?? 0, (clipEnd ?? 0) - clipStart))
+      engine.setMedia(mediaRef.current, sourceUrl, song?.playbackShift ?? 0, normalizeAudioSource(audioSourceRef.current, sourceKind, sourceUrl) === 'original', clipStart, clipEnd)
+      engine.setDuration(Math.max(effectiveSongDuration(song), duet?.sync.duration ?? 0, (clipEnd ?? 0) - clipStart + (song?.playbackShift ?? 0)))
     }
     appliedAudioSourceRef.current = audioSourceRef.current
     setPlayingState(false)
@@ -425,8 +426,8 @@ export function ScoreStage({ duet, duetReady, onPrepareScore, song, sourceUrl, s
     appliedAudioSourceRef.current = audioSource
     const wasPlaying = engine.isPlaying()
     const position = engine.getTime()
-    engine.setMedia(mediaRef.current, sourceUrl, 0, normalizeAudioSource(audioSource, sourceKind, sourceUrl) === 'original', clipStart, clipEnd)
-    engine.setDuration(Math.max(effectiveSongDuration(song), duet?.sync.duration ?? 0, (clipEnd ?? 0) - clipStart))
+    engine.setMedia(mediaRef.current, sourceUrl, song?.playbackShift ?? 0, normalizeAudioSource(audioSource, sourceKind, sourceUrl) === 'original', clipStart, clipEnd)
+    engine.setDuration(Math.max(effectiveSongDuration(song), duet?.sync.duration ?? 0, (clipEnd ?? 0) - clipStart + (song?.playbackShift ?? 0)))
     engine.seek(position)
     if (wasPlaying) { engine.play(); startLoop() }
     setPlayingState(wasPlaying)
@@ -531,11 +532,12 @@ export function ScoreStage({ duet, duetReady, onPrepareScore, song, sourceUrl, s
     <Paper radius="md" p="lg" className="review-side-card">
       <h3>文件与导出</h3>
       <Stack gap="xs" mt="md">
-        {duet && <Button variant="default" onClick={onExportMusicXML} leftSection={<IconDownload size={15} />}>下载 MusicXML</Button>}
+        {duet && <Button variant="default" disabled={chordsPending} onClick={onExportMusicXML} leftSection={<IconDownload size={15} />}>下载 MusicXML</Button>}
         <Button variant="default" onClick={onExportScoreMidi} leftSection={<IconFileMusic size={15} />}>{midiExportLabel}</Button>
         {duet && <Button variant="default" onClick={onExportReview} leftSection={<IconInfoCircle size={15} />}>下载 review.json</Button>}
         <Button variant="default" onClick={onExportProject} leftSection={<IconDeviceFloppy size={15} />}>导出项目包{includesSource ? '（含源文件）' : '（不含源文件）'}</Button>
-        <Button variant="subtle" color="gray" onClick={onSaveProject} leftSection={<IconDeviceFloppy size={15} />}>保存到本机项目库</Button>
+        <Text size="xs" c="dimmed">项目包保留原始 MIDI 和整理设置。处理版 MIDI 按当前来源与导出选项生成，重新打开时会按已保存的规则计算。</Text>
+      <Button variant="subtle" color="gray" onClick={onSaveProject} leftSection={<IconDeviceFloppy size={15} />}>保存到本机项目库</Button>
       </Stack>
     </Paper>
   )
@@ -714,7 +716,7 @@ export function ScoreStage({ duet, duetReady, onPrepareScore, song, sourceUrl, s
               fullWidth
               color="felt"
               className="score-pdf-cta"
-              loading={preparingPdf}
+              disabled={chordsPending} loading={preparingPdf}
               leftSection={<IconFileTypePdf size={22} />}
               onClick={handleExportPdf}
             >
@@ -770,7 +772,7 @@ export function ScoreStage({ duet, duetReady, onPrepareScore, song, sourceUrl, s
               </div>
               <Switch size="xs" color="felt" label="播放时自动翻页" checked={autoPageTurn} onChange={(e) => setScore({ autoPageTurn: e.currentTarget.checked })} />
               <Switch size="xs" color="felt" label="显示小节号" checked={showMeasureNumbers} onChange={(e) => setScore({ showMeasureNumbers: e.currentTarget.checked })} />
-              <Switch size="xs" color="felt" label="在乐谱中显示和弦标记" checked={showChordSymbols} onChange={(e) => setScore({ showChordSymbols: e.currentTarget.checked })} />
+              <Switch size="xs" color="felt" label={chordsPending ? '正在分析和弦…' : '在乐谱中显示和弦标记'} description="和弦会同步写入 PDF 和 MusicXML，原始 MIDI 不变。"  checked={showChordSymbols} onChange={(e) => setScore({ showChordSymbols: e.currentTarget.checked })} />
             </Stack>
           </Paper>
 

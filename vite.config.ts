@@ -75,11 +75,19 @@ function localModelsPlugin(): Plugin {
   }
 }
 
-export default defineConfig({
+export default defineConfig(({ command }) => ({
   resolve: { tsconfigPaths: true },
   plugins: [
     localModelsPlugin(),
-    cloudflare({ viteEnvironment: { name: 'ssr' } }),
+    cloudflare({
+      viteEnvironment: { name: 'ssr' },
+      // Only production has prerendered HTML. In dev let the router handle
+      // requests for / and /studio before the public 404 page.
+      config: command === 'serve' ? config => ({
+        ...config,
+        worker: { ...config.worker, assets: { ...config.worker.assets, notFoundHandling: 'none' } },
+      }) : undefined,
+    }),
     tailwindcss(),
     tanstackStart({
       // Both routes use the same workbench. Keep the PDF and worker imports lazy.
@@ -109,5 +117,4 @@ export default defineConfig({
   },
   worker: { format: 'es' },
   optimizeDeps: { exclude: ['onnxruntime-web', 'pyodide'] },
-})
-
+}))

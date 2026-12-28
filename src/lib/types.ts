@@ -20,6 +20,7 @@ export interface TimeSignatureEvent { tick: number; numerator: number; denominat
 export interface KeySignatureEvent { tick: number; key: string; time: number }
 
 export interface ParsedMidi {
+  playbackShift?: number
   name: string
   format: number
   ppq: number
@@ -135,6 +136,7 @@ export interface BpmFixOptions {
   timeSignature: 'keep' | 'auto' | SupportedMeter
   firstBeatMode: 'off' | 'auto' | 'manual'
   firstBeatSeconds: number
+  exportOnly?: boolean
 }
 
 export interface KeySignatureOptions {
@@ -335,6 +337,8 @@ export interface SyncMap {
   engraved?: boolean
 }
 
+export type ProjectSummary = Pick<ProjectRecord, 'id' | 'name' | 'createdAt' | 'updatedAt' | 'sourceKind' | 'duration'> & { hasDuet: boolean }
+
 export interface ProjectRecord {
   id: string
   name: string
@@ -440,6 +444,7 @@ export const DEFAULT_BPM_FIX_OPTIONS: BpmFixOptions = {
   timeSignature: 'keep',
   firstBeatMode: 'off',
   firstBeatSeconds: 0,
+  exportOnly: true,
 }
 
 export const DEFAULT_KEY_SIGNATURE_OPTIONS: KeySignatureOptions = {
@@ -599,6 +604,7 @@ export function normalizeBpmFixOptions(
     manualBpm: clampConfig(numericConfigValue(source.manualBpm, fallback.manualBpm), 20, 300),
     timeSignature,
     firstBeatMode,
+    exportOnly: source.exportOnly ?? (source.firstBeatMode && source.firstBeatMode !== 'off' ? false : true),
     firstBeatSeconds: clampConfig(numericConfigValue(source.firstBeatSeconds, fallback.firstBeatSeconds), -60, 600),
   }
 }

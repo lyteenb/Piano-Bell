@@ -499,6 +499,8 @@ export function analyzeChords(
   }
 
   const segments: ChordSegment[] = []
+  let cursor = 0
+  let active: typeof notes = []
   for (const run of runs) {
     if (run.chordIdx === 0) continue // NO_CHORD
     const stTick = Math.round((run.first + startFrame) * frameTicks)
@@ -507,7 +509,9 @@ export function analyzeChords(
 
     const weights = new Map<number, number>()
     const pitchSpans = new Map<number, number>()
-    for (const n of notes) {
+    while (cursor < notes.length && notes[cursor].startTick < enTick) active.push(notes[cursor++])
+    active = active.filter(n => n.soundEndTick > stTick)
+    for (const n of active) {
       const overlap = Math.min(n.soundEndTick, enTick) - Math.max(n.startTick, stTick)
       if (overlap > 0) {
         const pc = ((n.pitch % 12) + 12) % 12

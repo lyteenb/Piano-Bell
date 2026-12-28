@@ -48,6 +48,7 @@ interface WaterfallStageProps {
   title: string
   clipStart?: number
   clipEnd?: number | null
+  chordsPending?: boolean
   musicxml?: string
   sync?: SyncMap
   settings: VisualSettings
@@ -147,7 +148,7 @@ function EncoderHint({ options, playing }: { options: VideoOptions; playing: boo
 export function WaterfallStage({
   song, sourceUrl, sourceKind, audioSource, onAudioSourceChange, pianoQuality, onPianoQualityChange, sourceFile, sourceName, title, clipStart = 0, clipEnd = null, musicxml, sync,
   settings, onSettingsChange, onSaveMidi, midiExportLabel = '导出当前 MIDI', uiHidden: uiHiddenProp, onUiHiddenChange,
-  overlayOpen = false, onExportingChange, onBack,
+  chordsPending, overlayOpen = false, onExportingChange, onBack,
 }: WaterfallStageProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const stageRef = useRef<HTMLDivElement>(null)
@@ -160,6 +161,8 @@ export function WaterfallStage({
   const webMidiRef = useRef(new WebMidiOut())
   const rafRef = useRef(0)
   const ctxRef = useRef<CanvasRenderingContext2D | null>(null)
+  const previewBudget = useRef(3_600_000)
+  const resizePreview = useRef<() => void>(() => {})
   const stageSizeRef = useRef({ width: 0, height: 0, dpr: 1 })
   const timeLabelRef = useRef<HTMLSpanElement>(null)
   const timeRangeRef = useRef<HTMLInputElement>(null)
@@ -207,7 +210,8 @@ export function WaterfallStage({
   const renderOnceRef = useRef<() => void>(() => undefined)
   const startLoopRef = useRef<() => void>(() => undefined)
   const stopLoopRef = useRef<() => void>(() => undefined)
-  const totalDuration = useMemo(() => Math.max(effectiveSongDuration(song), sync?.duration ?? 0, (clipEnd ?? 0) - clipStart), [song, sync?.duration, clipStart, clipEnd])
+  const shift = song.playbackShift ?? 0
+  const totalDuration = useMemo(() => Math.max(effectiveSongDuration(song), sync?.duration ?? 0, (clipEnd ?? 0) - clipStart + shift), [song, sync?.duration, clipStart, clipEnd])
   const bars = useMemo(() => (sync ? resolveScoreBars(sync, musicxml) : []), [sync, musicxml])
   const songDurationRef = useRef(totalDuration)
   songDurationRef.current = totalDuration
@@ -215,6 +219,10 @@ export function WaterfallStage({
   hiddenUiRef.current = hiddenUi
   const hudMetaRef = useRef({ title, sync, bars, hasScore: !!musicxml && !!sync })
   hudMetaRef.current = { title, sync, bars, hasScore: !!musicxml && !!sync }
+  const [directSave, setDirectSave] = useState(false)
+  const picker = typeof window !== 'undefined' && (window as Window & {
+    showSaveFilePicker?: (options: { suggestedName: string }) => Promise<FileSystemFileHandle>
+  }).showSaveFilePicker
   const [exporting, setExporting] = useState(false)
   useEffect(() => {
     onExportingChange?.(exporting)
@@ -275,7 +283,7 @@ export function WaterfallStage({
   const [midiEnabled, setMidiEnabled] = useState(false)
   const [midiName, setMidiName] = useState('')
   const { width, height, fps, preset } = exportSettings
-  const exportUnavailable = typeof window === 'undefined' ? undefined
+  const exportUnavailable = chordsPending && settings.score.enabled ? '正在分析和弦，请稍候' : typeof window === 'undefined' ? undefined
     : !window.isSecureContext ? '请通过 localhost 或 HTTPS 打开网页后导出。'
     : typeof VideoEncoder === 'undefined' ? '此浏览器没有可用的 WebCodecs 编码器。' : undefined
   const exportController = useRef<AbortController | null>(null)
@@ -320,7 +328,7 @@ export function WaterfallStage({
     engine.setSong(song)
     follower.current.release()
     jumpVideo.current = true
-    engine.setMedia(mediaRef.current, sourceUrl, settingsRef.current.audio.offsetSeconds, useOriginal, clipStart, clipEnd)
+    engine.setMedia(mediaRef.current, sourceUrl, settingsRef.current.audio.offsetSeconds + shift, useOriginal, clipStart, clipEnd)
     engine.setDuration(totalDuration)
     webMidiRef.current.setSong(song)
     appliedAudioSourceRef.current = audioSourceRef.current
@@ -340,8 +348,8 @@ export function WaterfallStage({
   }, [totalDuration])
 
   useEffect(() => {
-    engineRef.current?.setMediaOffset(settings.audio.offsetSeconds)
-  }, [settings.audio.offsetSeconds])
+    engineRef.current?.setMediaOffset(settings.audio.offsetSeconds + shift)
+  }, [settings.audio.offsetSeconds, shift])
 
   useEffect(() => {
     const engine = engineRef.current
@@ -352,7 +360,7 @@ export function WaterfallStage({
     const useOriginal = normalizeAudioSource(audioSource, sourceKind, sourceUrl) === 'original'
     follower.current.release()
     jumpVideo.current = true
-    engine.setMedia(mediaRef.current, sourceUrl, settingsRef.current.audio.offsetSeconds, useOriginal, clipStart, clipEnd)
+    engine.setMedia(mediaRef.current, sourceUrl, settingsRef.current.audio.offsetSeconds + shift, useOriginal, clipStart, clipEnd)
     engine.setDuration(totalDuration)
     engine.seek(position)
     if (wasPlaying) { engine.play(); startLoopRef.current() }
@@ -433,10 +441,10 @@ export function WaterfallStage({
     const resize = () => {
       const rect = host.getBoundingClientRect()
       if (rect.width <= 0 || rect.height <= 0) return
-      const maxPixels = 3_600_000
+      const maxPixels = previewBudget.current
       const rawDpr = Math.min(2, window.devicePixelRatio || 1)
       const area = Math.max(1, rect.width * rect.height)
-      const dpr = Math.max(1, Math.min(rawDpr, Math.sqrt(maxPixels / area)))
+      const dpr = Math.max(0.75, Math.min(rawDpr, Math.sqrt(maxPixels / area)))
       const pixelWidth = Math.max(320, Math.round(rect.width * dpr))
       const pixelHeight = Math.max(200, Math.round(rect.height * dpr))
       if (canvas.width !== pixelWidth || canvas.height !== pixelHeight) {
@@ -452,12 +460,14 @@ export function WaterfallStage({
       scoreRef.current?.resize()
     }
     resize()
+    resizePreview.current = resize
     const observer = new ResizeObserver(resize)
     observer.observe(host)
     return () => { observer.disconnect(); ctxRef.current = null }
   }, [])
 
   useEffect(() => {
+    let renderMs = 0, frames = 0
     const renderFrame = (now: number, forceCanvas = false) => {
       const engine = engineRef.current
       if (!engine) return false
@@ -477,7 +487,7 @@ export function WaterfallStage({
       if (video && !(input && audioSourceRef.current === 'original')) {
         follower.current.sync(video, t, playingNow, engine.getPlaybackRate(), s.background.video.offsetSeconds,
           s.background.video.loop, jumpVideo.current, () => videoError(input),
-          input ? { start: clipStart, end: clipEnd, offset: s.audio.offsetSeconds } : undefined)
+          input ? { start: clipStart, end: clipEnd, offset: s.audio.offsetSeconds + shift } : undefined)
         jumpVideo.current = !video.readyState
       }
       if (ctx && w > 0 && h > 0 && (forceCanvas || playingNow || dirtyCanvasRef.current)) {
@@ -495,6 +505,7 @@ export function WaterfallStage({
           currentBar = hm.bars[idx]?.number ?? (idx + 1)
           totalBars = hm.bars.length
         }
+        const started = performance.now()
         rendererRef.current.drawWaterfall(ctx, w, h, song, t, s, assets, {
           live: true,
           hud: {
@@ -506,6 +517,17 @@ export function WaterfallStage({
           },
         })
         dirtyCanvasRef.current = false
+        if (!forceCanvas && playingNow) {
+          renderMs += performance.now() - started
+          if (++frames >= 90) {
+            const avg = renderMs / frames
+            const budget = previewBudget.current
+            previewBudget.current = avg > 15 ? Math.max(900_000, budget * 0.75)
+              : avg < 6 ? Math.min(3_600_000, budget * 1.15) : budget
+            renderMs = frames = 0
+            if (previewBudget.current !== budget) queueMicrotask(() => resizePreview.current())
+          }
+        }
       }
       if (forceCanvas || playingNow || now - lastScoreSyncRef.current >= 16) {
         scoreRef.current?.setTime(t)
@@ -547,7 +569,16 @@ export function WaterfallStage({
     renderFrame(performance.now(), true)
     if (engineRef.current?.isPlaying()) startLoop()
 
-    return () => { stopLoop() }
+    const visibility = () => {
+      if (document.hidden) stopLoop()
+      else {
+        jumpVideo.current = true
+        renderFrame(performance.now(), true)
+        if (engineRef.current?.isPlaying()) startLoop()
+      }
+    }
+    document.addEventListener('visibilitychange', visibility)
+    return () => { document.removeEventListener('visibilitychange', visibility); stopLoop() }
   }, [song, sourceKind, clipStart, clipEnd])
 
   const togglePlay = () => {
@@ -699,6 +730,10 @@ export function WaterfallStage({
     setExportProgress(0)
     setExportMessage('准备导出')
     try {
+      const fileHandle = directSave && picker ? await picker.call(window, {
+        suggestedName: (title || 'piano-bell').replace(/[\\/:*?"<>|]/g, '_') + '.mkv',
+      }) : undefined
+      controller.signal.throwIfAborted()
       const original = effectiveAudioSource === 'original'
       let file = sourceFile
       if (original && !file && sourceUrl) {
@@ -714,27 +749,29 @@ export function WaterfallStage({
       const score = settings.score.enabled && musicxml && sync ? scoreRef.current?.getExportSource() : null
       if (settings.score.enabled && musicxml && sync && !score) throw new Error('曲谱仍在排版，请稍后再导出。')
       const blob = await exportWaterfallVideo({
-        song, settings, assets, exportSettings, title, totalDuration, sync, bars,
+        fileHandle, song, settings, assets, exportSettings, title, totalDuration, sync, bars,
         scoreOverlay: score && sync ? { ...score, sync } : null,
-        sourceClip: useSourceVideo ? { start: clipStart, end: clipEnd, offset: settings.audio.offsetSeconds } : undefined,
+        sourceClip: useSourceVideo ? { start: clipStart, end: clipEnd, offset: settings.audio.offsetSeconds + shift } : undefined,
         audio: original && file
-          ? { kind: 'original', file, clipStart, clipEnd, offset: settings.audio.offsetSeconds }
+          ? { kind: 'original', file, clipStart, clipEnd, offset: settings.audio.offsetSeconds + shift }
           : { kind: 'synth', quality: pianoQuality },
         signal: controller.signal,
         onProgress: (p) => { setExportProgress(p.frame / p.totalFrames); setExportMessage(p.message) },
       })
       controller.signal.throwIfAborted()
-      const url = URL.createObjectURL(blob)
-      const a = document.createElement('a')
-      a.href = url
-      a.download = `${title || 'piano-bell'}.mkv`
-      document.body.appendChild(a)
-      a.click()
-      a.remove()
-      setTimeout(() => URL.revokeObjectURL(url), 30000)
+      if (!fileHandle) {
+        const url = URL.createObjectURL(blob)
+        const a = document.createElement('a')
+        a.href = url
+        a.download = `${title || 'piano-bell'}.mkv`
+        document.body.appendChild(a)
+        a.click()
+        a.remove()
+        setTimeout(() => URL.revokeObjectURL(url), 30000)
+      }
       notifications.show({ color: 'teal', title: '视频已导出', message: `MKV · ${width}×${height} · ${fps} FPS` })
     } catch (error) {
-      if (!controller.signal.aborted) notifications.show({ color: 'red', title: '视频导出失败', message: error instanceof Error ? error.message : String(error) })
+      if (!controller.signal.aborted && !(error instanceof DOMException && error.name === 'AbortError')) notifications.show({ color: 'red', title: '视频导出失败', message: error instanceof Error ? error.message : String(error) })
     } finally {
       exportController.current = null
       setExporting(false)
@@ -1101,7 +1138,12 @@ export function WaterfallStage({
                         <Text size="xs" className="mono">{formatTime(exportSettings.endSeconds)}</Text>
                       </Group>
                     </div>
-                    {exporting && <div><Progress value={exportProgress * 100} color="felt" size="sm" /><Text size="xs" mt={4}>{exportMessage}</Text></div>}
+                    {picker && <Switch size="xs" label="直接写入文件" description="先选择保存位置，边编码边写入，适合长视频。关闭时在内存中完成封装后下载。" checked={directSave} disabled={exporting} onChange={e => setDirectSave(e.currentTarget.checked)} />}
+            <Text size="xs" c="dimmed">预计约 {Math.ceil((exportSettings.endSeconds - exportSettings.startSeconds) *
+              (width * height * fps * ({ low: 0.045, medium: 0.08, high: 0.14, highest: 0.24 }[exportSettings.preset]) +
+              (effectiveAudioSource === 'original' ? 256000 : exportSettings.audioQuality === 'lossless' ? 3072000 : 320000)) / 8e6)} MB，实际大小取决于画面和音轨。
+              {!directSave && (exportSettings.endSeconds - exportSettings.startSeconds > 180 || width >= 3840) && ' 长视频或高分辨率可能耗尽内存，建议分段导出。'}</Text>
+            {exporting && <div><Progress value={exportProgress * 100} color="felt" size="sm" /><Text size="xs" mt={4}>{exportMessage}</Text></div>}
                     <Button color="felt" size="sm" leftSection={<IconDownload size={15} />} loading={exporting} disabled={!!candidate || !!exportUnavailable || !exportFrameCount(exportSettings)} onClick={runExport}>导出 MKV · {exportFrameCount(exportSettings)} 帧</Button>
                     {exporting && <Button size="xs" variant="subtle" color="gray" onClick={() => exportController.current?.abort()}>取消导出</Button>}
                   </Stack>

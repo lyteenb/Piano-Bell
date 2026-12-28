@@ -59,7 +59,7 @@ try {
   // 1) Inspect IndexedDB duet artifacts for pedal fix & engraved sync
   const dbCheck = await page.evaluate(async () => {
     const db = await new Promise((resolve, reject) => {
-      const req = indexedDB.open('piano-bell-local', 1)
+      const req = indexedDB.open('piano-bell-local')
       req.onsuccess = () => resolve(req.result)
       req.onerror = () => reject(req.error)
     })

@@ -180,7 +180,7 @@ export function parseMidiFile(buffer: ArrayBuffer, name = 'performance.mid'): Pa
   if (!timeSignatures.length) {
     timeSignatures.push({ tick: 0, time: 0, numerator: 4, denominator: 4 })
   }
-  const endTime = Math.max(seconds, ...retained.map((n) => n.end), ...pedal.map((p) => p.time), 0)
+  const endTime = pedal.reduce((t, p) => Math.max(t, p.time), retained.reduce((t, n) => Math.max(t, n.end), Math.max(seconds, 0)))
   channelEvents.sort((a, b) => a.time - b.time)
 
   return {
@@ -246,7 +246,7 @@ function midiChannel(value: unknown): number {
   return Number.isFinite(channel) ? Math.max(0, Math.min(15, Math.round(channel))) : 0
 }
 
-/** Write a format-0, single-track MIDI with real performance seconds re-expressed at a fixed display tempo. */
+/** Write a format-0, single-track MIDI using the supplied tempo map, or the initial tempo when no changes are present. */
 export function writeMidi(notes: MidiNoteEvent[], options: MidiWriteOptions = {}): Uint8Array {
   const ppq = options.ppq ?? 480
   const initialTempo = Math.max(1, Math.round(options.tempoMicroseconds ?? 500000))
@@ -268,8 +268,12 @@ export function writeMidi(notes: MidiNoteEvent[], options: MidiWriteOptions = {}
     if (tempoSegs.length === 1) {
       return Math.max(0, Math.round(s * (ppq / (tempo / 1_000_000))))
     }
-    let idx = 0
-    while (idx + 1 < tempoSegs.length && tempoSegs[idx + 1].time <= s) idx++
+    let idx = 0, hi = tempoSegs.length
+    while (idx + 1 < hi) {
+      const mid = (idx + hi) >>> 1
+      if (tempoSegs[mid].time <= s) idx = mid
+      else hi = mid
+    }
     const seg = tempoSegs[idx]
     return Math.max(0, Math.round(seg.tick + (s - seg.time) * (ppq / (seg.us / 1_000_000))))
   }
@@ -295,13 +299,13 @@ export function writeMidi(notes: MidiNoteEvent[], options: MidiWriteOptions = {}
       events.push({ tick: 0, priority: 0, order: order++, bytes: [0xc0 | channel, program & 0x7f] })
     }
   }
-  const firstTimeSig = options.timeSignatures?.[0]
-  if (firstTimeSig && firstTimeSig.numerator > 0 && firstTimeSig.denominator > 0) {
-    const denPow = Math.max(0, Math.min(7, Math.round(Math.log2(firstTimeSig.denominator))))
-    const clocks = firstTimeSig.denominator === 4 ? 24 : 36
+  for (const signature of options.timeSignatures ?? []) {
+    if (!(signature.numerator > 0 && signature.denominator > 0)) continue
+    const power = Math.max(0, Math.min(7, Math.round(Math.log2(signature.denominator))))
     events.push({
-      tick: 0, priority: 0, order: order++,
-      bytes: [0xff, 0x58, 0x04, Math.max(1, Math.min(255, Math.round(firstTimeSig.numerator))), denPow, clocks, 8],
+      tick: Number.isFinite(signature.time) ? toTick(signature.time) : signature.tick,
+      priority: 0, order: order++,
+      bytes: [0xff, 0x58, 4, Math.min(255, Math.round(signature.numerator)), power, signature.denominator === 4 ? 24 : 36, 8],
     })
   }
   for (const ks of options.keySignatures ?? []) {
@@ -569,7 +573,7 @@ function makeSecondsToTick(parsed: ParsedMidi): (seconds: number) => number {
  * Re-serialize a cleaned DuET Beat-Mapped score MIDI (Format 1, 3 tracks, PPQ=960)
  * preserving its exact Beat-Mapped tempo track, time/key signatures, staff_0/staff_1 split, and CC64 pedal.
  */
-export function writeCleanedDuetScoreMidi(duetPlayback: ParsedMidi, cleanedNotes: MidiNoteEvent[]): Uint8Array {
+export function writeCleanedDuetScoreMidi(duetPlayback: ParsedMidi, cleanedNotes: MidiNoteEvent[], keys = duetPlayback.keySignatures): Uint8Array {
   const ppq = duetPlayback.ppq || 960
   const toTick = makeSecondsToTick(duetPlayback)
   interface MetaEv { tick: number; priority: number; order: number; bytes: number[] }
@@ -583,7 +587,7 @@ export function writeCleanedDuetScoreMidi(duetPlayback: ParsedMidi, cleanedNotes
       bytes: [0xff, 0x58, 0x04, Math.max(1, Math.min(255, Math.round(ts.numerator))), denPow, 24, 8],
     })
   }
-  for (const ks of duetPlayback.keySignatures ?? []) {
+  for (const ks of keys ?? []) {
     const { sf, mi } = parseKeySignatureBytes(ks.key)
     meta.push({
       tick: Math.max(0, Math.round(Number.isFinite(ks.tick) ? ks.tick : toTick(ks.time))),
@@ -668,4 +672,13 @@ export function notesFromTranskun(
     start: Number.isFinite(n.startSeconds) ? n.startSeconds! : n.onsetSample / sampleRate,
     end: Number.isFinite(n.endSeconds) ? n.endSeconds! : (n.onsetSample + n.durationSample) / sampleRate,
   }))
+}
+
+export function encodePerformance(song: ParsedMidi): Uint8Array {
+  return writeMidi(song.notes, {
+    pedal: song.pedal, ppq: song.ppq || 960,
+    tempoMicroseconds: song.tempos[0]?.microsecondsPerBeat ?? 500000,
+    tempos: song.tempos, timeSignatures: song.timeSignatures, keySignatures: song.keySignatures,
+    pedalChannels: [...new Set(song.notes.map(n => n.channel))],
+  })
 }

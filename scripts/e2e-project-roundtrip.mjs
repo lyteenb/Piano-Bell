@@ -72,6 +72,28 @@ try {
   await page.reload()
   await tabs.first().click()
   await expect(recent).toHaveCount(2)
+  // Old project without key signatures and a long synthetic score of repeated notes.
+  manifest.project.performanceMidi.notes[0].pitch = 60
+  delete manifest.project.performanceMidi.keySignatures
+  manifest.project.skipDuet = false
+  manifest.project.duet = {
+    review: [], records: [], frames: [], report: {},
+    sync: { points: [], duration: 2400, scoreDurationQuarters: 4800, bpm: 120 },
+  }
+  const measures = Array.from({ length: 1200 }, (_, i) =>
+    '<measure number="' + (i + 1) + '">' +
+    (i ? '' : '<attributes><divisions>1</divisions><time><beats>4</beats><beat-type>4</beat-type></time><clef><sign>G</sign><line>2</line></clef></attributes>') +
+    '<note><pitch><step>C</step><octave>4</octave></pitch><duration>4</duration><type>whole</type></note></measure>').join('')
+  const xml = '<score-partwise version="3.1"><part-list><score-part id="P1"><part-name>Piano</part-name></score-part></part-list><part id="P1">' + measures + '</part></score-partwise>'
+  await upload(zipSync({ ...files, 'manifest.json': strToU8(JSON.stringify(manifest)), 'score.musicxml': strToU8(xml) }))
+  await expect(page.locator('.score-view-page .vf-measure').first()).toBeVisible({ timeout: 20000 })
+  const groups = page.locator('.score-view-page .vf-measure')
+  await expect(page.locator('.score-page-indicator')).toContainText('第 1 /')
+  console.log('Grouped measures', await groups.count(), await page.locator('.score-page-indicator').innerText())
+  await expect(groups.last()).toBeHidden()
+  await page.locator('.score-pager-row button.score-page-pill').last().click()
+  await expect(groups.last()).toBeVisible()
+  await expect(groups.first()).toBeHidden()
   expect(errors).toEqual([])
   console.log('Invalid MIDI, damaged project, ZIP round trip, reopen and aborted save passed')
 } finally {

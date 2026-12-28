@@ -1,8 +1,8 @@
 import { videoPosition, type SourceClip } from './videoTimeline'
 import {
-  BufferTarget, MkvOutputFormat, Output, Quality, VideoSample, VideoSampleSource, canEncodeVideo,
+  BufferTarget, StreamTarget, MkvOutputFormat, Output, Quality, VideoSample, VideoSampleSource, canEncodeVideo,
 } from 'mediabunny'
-import { prepareBuffer, prepareOriginal, renderMidiAudio, type ExportAudio, type PreparedAudio } from './exportAudio'
+import { prepareBuffer, prepareOriginal, midiRenderer, type ExportAudio, type PreparedAudio } from './exportAudio'
 import type { EngravedBar, ParsedMidi, SyncMap } from '../types'
 import { ScoreStripRasterizer, type ScoreTimelineIndex } from '../scoreTimeline'
 import { measureIndexAtBeat, performanceTimeToScoreBeat } from '../scoreSync'
@@ -29,6 +29,7 @@ export interface ExportVideoOptions {
   assets?: StageAssets
   scoreOverlay?: ExportScoreOverlay | null
   exportSettings: ExportSettings
+  fileHandle?: FileSystemFileHandle
   audio?: ExportAudio
   sourceClip?: SourceClip
   audioBuffer?: AudioBuffer | null
@@ -59,7 +60,7 @@ function videoConfig(settings: VideoOptions) {
   return { codec: VIDEO_ENCODERS[settings.encoder], quality }
 }
 
-function createVideo(settings: VideoOptions) {
+function createVideo(settings: VideoOptions, stream?: StreamTarget) {
   const canvas = document.createElement('canvas')
   canvas.width = settings.width
   canvas.height = settings.height
@@ -68,7 +69,7 @@ function createVideo(settings: VideoOptions) {
   const ctx = canvas.getContext('2d', { alpha: false, willReadFrequently: true })
   if (!ctx) throw new Error('无法创建视频画布。')
   const target = new BufferTarget()
-  const output = new Output({ format: new MkvOutputFormat(), target })
+  const output = new Output({ format: new MkvOutputFormat(), target: stream ?? target })
   const video = new VideoSampleSource(videoConfig(settings))
   output.addVideoTrack(video, { frameRate: settings.fps })
   const addFrame = async (timestamp: number, duration: number) => {
@@ -164,7 +165,11 @@ export async function exportWaterfallVideo(options: ExportVideoOptions): Promise
   notify('检查视频编码器')
   if (!await encoderSupport(s)) throw new Error(`${VIDEO_LABELS[s.encoder]} 无法编码 ${s.width}×${s.height} @ ${s.fps} FPS，请更换编码或降低分辨率。`)
   signal?.throwIfAborted()
-  const { ctx, canvas, target, output, video, addFrame } = createVideo(s)
+  let writable: FileSystemWritableFileStream | undefined
+  const stream = options.fileHandle ? new StreamTarget(new WritableStream({
+    write: chunk => writable!.write(chunk as FileSystemWriteChunkType),
+  }), { chunked: true }) : undefined
+  const { ctx, canvas, target, output, video, addFrame } = createVideo(s, stream)
   const renderer = new TrifleRenderer({ softwareCanvas: true })
   const assets = { ...options.assets }
   let background: HTMLVideoElement | undefined
@@ -198,7 +203,7 @@ export async function exportWaterfallVideo(options: ExportVideoOptions): Promise
       notify('读取原音轨')
       track = await prepareOriginal(audio, s, signal)
     } else if (audioBuffer || audio?.kind === 'synth') {
-      const buffer = audioBuffer ?? await renderMidiAudio(song, audio?.quality ?? 'fast', s, signal, notify)
+      const buffer = audioBuffer ?? await midiRenderer(song, audio?.quality ?? 'fast', s, signal, notify)
       track = await prepareBuffer(buffer, s, signal)
     }
     signal?.throwIfAborted()
@@ -206,14 +211,21 @@ export async function exportWaterfallVideo(options: ExportVideoOptions): Promise
       if (!output.format.getSupportedAudioCodecs().includes(track.codec)) throw new Error('MKV 无法直接封装该原音轨，请切换到 MIDI 合成。')
       output.addAudioTrack(track.source)
     }
+    writable = await options.fileHandle?.createWritable()
+    signal?.throwIfAborted()
     await output.start()
-    if (track) {
-      notify(audio?.kind === 'original' ? '复制原音轨' : '写入钢琴音轨')
-      await track.write()
-    }
+    const chunks = track?.chunks()
+    let audioUntil = 0
+    if (track) notify(audio?.kind === 'original' ? '复制原音轨' : '写入钢琴音轨')
     for (let frame = 0; frame < totalFrames; frame++) {
       signal?.throwIfAborted()
       const elapsed = frame / s.fps
+      while (chunks && (audioUntil <= elapsed || frame === totalFrames - 1)) {
+        signal?.throwIfAborted()
+        const next = await chunks.next()
+        if (next.done) { audioUntil = Infinity; break }
+        audioUntil = next.value
+      }
       const t = s.startSeconds + elapsed
       if (background) {
         const { position: pos } = videoPosition(t, background.duration, settings.background.video.offsetSeconds,
@@ -253,11 +265,17 @@ export async function exportWaterfallVideo(options: ExportVideoOptions): Promise
     onProgress?.({ stage: 'encoding', frame: totalFrames, totalFrames, message: '封装 MKV' })
     await output.finalize()
     signal?.throwIfAborted()
+    if (writable && options.fileHandle) {
+      await writable.close()
+      writable = undefined
+      return options.fileHandle.getFile()
+    }
     if (!target.buffer?.byteLength) throw new Error('未生成有效的 MKV 文件。')
     onProgress?.({ stage: 'completed', frame: totalFrames, totalFrames, message: '导出完成' })
     return new Blob([target.buffer], { type: 'video/x-matroska' })
   } catch (error) {
     await output.cancel().catch(() => undefined)
+    await writable?.abort().catch(() => undefined)
     throw error
   } finally {
     track?.dispose?.()

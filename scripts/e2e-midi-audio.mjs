@@ -386,7 +386,7 @@ const afterModal = await audioStats(page)
 if (afterModal.closedContexts < 1) throw new Error('MIDI preview AudioContext was not closed after leaving the modal')
 // Pure-MIDI skip-DuET path must also produce split playback MIDI while keeping the raw input single-channel.
 const midiHands = await page.evaluate(async () => {
-  const db = await new Promise((resolve, reject) => { const r = indexedDB.open('piano-bell-local', 1); r.onsuccess = () => resolve(r.result); r.onerror = () => reject(r.error) })
+  const db = await new Promise((resolve, reject) => { const r = indexedDB.open('piano-bell-local'); r.onsuccess = () => resolve(r.result); r.onerror = () => reject(r.error) })
   const all = await new Promise((resolve, reject) => { const r = db.transaction('projects', 'readonly').objectStore('projects').getAll(); r.onsuccess = () => resolve(r.result); r.onerror = () => reject(r.error) })
   db.close()
   const latest = all.sort((a, b) => b.updatedAt - a.updatedAt)[0]

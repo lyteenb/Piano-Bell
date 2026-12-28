@@ -165,7 +165,8 @@ export class TrifleRenderer {
   private songSource: ParsedMidi | null = null
   private sortedNotes: MidiNoteEvent[] = []
   private noteSeedMap = new WeakMap<MidiNoteEvent, number>()
-  private maxNoteDuration = 0
+  private prefixEnds = new Float64Array(0)
+  private blockEnds = new Float64Array(0)
   private particleSeedCache = new Map<number, Float32Array>()
   private particleSeedCount = -1
   private frameActive: MidiNoteEvent[] = []
@@ -247,16 +248,16 @@ export class TrifleRenderer {
       if (notes[index].start < notes[index - 1].start) { sorted = false; break }
     }
     this.sortedNotes = sorted ? notes : [...notes].sort((a, b) => a.start - b.start || a.pitch - b.pitch)
-    let maxDuration = 0
-    for (const note of this.sortedNotes) {
-      const duration = note.end - note.start
-      if (duration > maxDuration) maxDuration = duration
-    }
+    this.blockEnds = new Float64Array(Math.ceil(this.sortedNotes.length / 64))
     for (let i = 0; i < this.sortedNotes.length; i++) {
       const n = this.sortedNotes[i]
+      this.blockEnds[i >> 6] = Math.max(this.blockEnds[i >> 6], n.end)
       this.noteSeedMap.set(n, n.sourceId ?? (parseInt(n.id.replace(/\D/g, ''), 10) || i))
     }
-    this.maxNoteDuration = Math.max(0, maxDuration)
+    this.prefixEnds = this.blockEnds.slice()
+    for (let i = 1; i < this.prefixEnds.length; i++) {
+      this.prefixEnds[i] = Math.max(this.prefixEnds[i], this.prefixEnds[i - 1])
+    }
     this.particleSeedCache.clear()
     return this.sortedNotes
   }
@@ -417,7 +418,7 @@ export class TrifleRenderer {
     const particleLife = Math.max(0, settings.particles.lifetime)
 
     const notes = this.ensureSongIndex(song)
-    const lookback = Math.max(this.maxNoteDuration + RETURN_SECONDS, particleLife, RIPPLE_SECONDS)
+    const lookback = Math.max(RETURN_SECONDS, particleLife, RIPPLE_SECONDS)
     const horizon = time + look
     const active = this.frameActive
     const recent = this.frameRecent
@@ -428,7 +429,17 @@ export class TrifleRenderer {
     moving.length = 0
     visible.length = 0
     const first = lowerBoundStart(notes, time - lookback - 1e-6)
-    for (let index = first; index < notes.length; index += 1) {
+    let block = 0, hi = first >> 6
+    while (block < hi) {
+      const mid = (block + hi) >>> 1
+      if (this.prefixEnds[mid] + RETURN_SECONDS <= time) block = mid + 1
+      else hi = mid
+    }
+    for (let index = block * 64; index < notes.length; index += 1) {
+      if ((index & 63) === 0 && index + 64 <= first && this.blockEnds[index >> 6] + RETURN_SECONDS <= time) {
+        index += 63
+        continue
+      }
       const note = notes[index]
       if (note.start > horizon) break
       if (note.start <= time) {

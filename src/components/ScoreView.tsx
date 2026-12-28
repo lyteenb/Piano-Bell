@@ -54,6 +54,34 @@ interface ScoreViewProps {
   onActiveMeasureChange?: (measureNumber: number) => void
 }
 
+// OSMD needs one full layout for ties and cursor geometry. Only paint measures
+// on the current or adjacent pages. Keep unmeasurable groups visible.
+function pageMeasures(svg: SVGSVGElement, slices: PlannedSlice[]) {
+  if (slices.length < 5) return []
+  const matrix = svg.getScreenCTM()
+  if (!matrix || matrix.d <= 0 || matrix.b || matrix.c) return []
+  const groups: { element: SVGGElement; top: number; bottom: number }[] = []
+  for (const element of svg.querySelectorAll<SVGGElement>('g.vf-measure')) {
+    const rect = element.getBoundingClientRect()
+    if (!rect.height || element.style.display) continue
+    groups.push({ element, top: (rect.top - matrix.f) / matrix.d,
+      bottom: (rect.bottom - matrix.f) / matrix.d })
+  }
+  return groups
+}
+
+function liftWordExpressions(svg: SVGSVGElement | null, zoom: number): void {
+  if (!svg) return
+  const lift = Math.max(4, Math.round(15 * (Number.isFinite(zoom) && zoom > 0 ? zoom : 1)))
+  const nodes = svg.querySelectorAll<SVGTextElement>('text.osmd-words, .osmd-words text')
+  for (const node of nodes) {
+    const rawY = node.getAttribute('y')
+    if (rawY === null) continue
+    const y = Number.parseFloat(rawY)
+    if (Number.isFinite(y)) node.setAttribute('y', (y - lift).toFixed(2))
+  }
+}
+
 function applySafeSvgColors(host: HTMLElement, mainHex: string): void {
   const svg = host.querySelector('svg')
   if (!svg) return
@@ -143,13 +171,19 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
   ref,
 ) {
   const effectiveMode: 'page' | 'strip' = mode ?? (compact ? 'strip' : 'page')
+  const [layoutZoom, setLayoutZoom] = useState(zoom)
+  useEffect(() => {
+    if (effectiveMode !== 'page' || zoom === layoutZoom) return
+    const timer = setTimeout(() => setLayoutZoom(zoom), 180)
+    return () => clearTimeout(timer)
+  }, [zoom, layoutZoom, effectiveMode])
   const viewportRef = useRef<HTMLDivElement>(null)
   const trackRef = useRef<HTMLDivElement>(null)
   const hostRef = useRef<HTMLDivElement>(null)
   const cursorRef = useRef<HTMLDivElement>(null)
   const osmdRef = useRef<OpenSheetMusicDisplay | null>(null)
   const timelineRef = useRef<ScoreTimelineIndex | null>(null)
-  const pageLayoutRef = useRef<{ vbX: number; svgW: number; svgH: number; slices: PlannedSlice[] } | null>(null)
+  const pageLayoutRef = useRef<{ vbX: number; svgW: number; svgH: number; slices: PlannedSlice[]; groups: ReturnType<typeof pageMeasures> } | null>(null)
   const activeSliceRef = useRef<{ y0: number; y1: number }>({ y0: 0, y1: 0 })
   const lastTimeRef = useRef(0)
   const lastReportedMeasureRef = useRef(-1)
@@ -309,6 +343,12 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
     if (!layout || !host || !svg || !layout.slices.length) return
     const clampedPage = Math.max(1, Math.min(layout.slices.length, Math.round(requestedPage || 1)))
     const slice = layout.slices[clampedPage - 1]
+    const top = layout.slices[Math.max(0, clampedPage - 2)].y0
+    const bottom = layout.slices[Math.min(layout.slices.length - 1, clampedPage)].y1
+    for (const group of layout.groups) {
+      const display = group.bottom < top || group.top > bottom ? 'none' : ''
+      if (group.element.style.display !== display) group.element.style.display = display
+    }
     const sliceH = Math.max(1, slice.y1 - slice.y0)
     activeSliceRef.current = { y0: slice.y0, y1: slice.y1 }
 
@@ -400,15 +440,19 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
       osmd.EngravingRules.RenderSingleHorizontalStaffline = isStrip
       osmd.EngravingRules.RenderChordSymbols = true
       osmd.EngravingRules.DefaultColorChordSymbol = mainHex
+      osmd.EngravingRules.TempoYSpacing = 1.2
       if (hasHarmony) {
+        // Keep alignment enabled with identical chord typography/baseline on both score page and strip;
+        // strip uses per-measure alignment so distant high climaxes never lift the whole song's baseline.
         osmd.EngravingRules.ChordSymbolYAlignment = true
+        osmd.EngravingRules.ChordSymbolYAlignmentScope = isStrip ? 'measure' : 'staffline'
         osmd.EngravingRules.ChordOverlapAllowedIntoNextMeasure = 0
-        osmd.EngravingRules.ChordSymbolTextHeight = isStrip ? 1.95 : 1.75
-        osmd.EngravingRules.ChordSymbolYOffset = isStrip ? 0.45 : 0.35
-        osmd.EngravingRules.ChordSymbolMinimumBaselineAboveStaff = isStrip ? 2.2 : 2.5
+        osmd.EngravingRules.ChordSymbolTextHeight = 1.75
+        osmd.EngravingRules.ChordSymbolYOffset = 0.35
+        osmd.EngravingRules.ChordSymbolMinimumBaselineAboveStaff = 2.5
         try { osmd.EngravingRules.addChordName('7sus4', '7sus4', ['4'], [], ['3']) } catch { /* ignore */ }
       }
-      osmd.EngravingRules.PageTopMargin = isStrip ? (hasHarmony ? 1.8 : 0.2) : PDF_PAGE_MARGINS.top
+      osmd.EngravingRules.PageTopMargin = isStrip ? (hasHarmony ? 0.6 : 0.2) : PDF_PAGE_MARGINS.top
       osmd.EngravingRules.PageBottomMargin = isStrip ? 0.2 : PDF_PAGE_MARGINS.bottom
       osmd.EngravingRules.PageLeftMargin = isStrip ? 0.8 : PDF_PAGE_MARGINS.left
       osmd.EngravingRules.PageRightMargin = isStrip ? 0.8 : PDF_PAGE_MARGINS.right
@@ -417,7 +461,7 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
         if ('BetweenStaffDistance' in osmd.EngravingRules) osmd.EngravingRules.BetweenStaffDistance = 5.5
         osmd.Zoom = 0.58
       } else {
-        osmd.Zoom = resolveScorePageZoom(zoom)
+        osmd.Zoom = resolveScorePageZoom(layoutZoom)
       }
       osmdRef.current = osmd
 
@@ -432,6 +476,7 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
           }
           const svgEl = host.querySelector('svg') as SVGSVGElement | null
           if (svgEl) {
+            liftWordExpressions(svgEl, osmd.Zoom)
             const vb = svgEl.viewBox?.baseVal
             const vbX = vb && Number.isFinite(vb.x) ? vb.x : 0
             const svgW = (vb && vb.width > 0)
@@ -444,12 +489,13 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
             timelineRef.current = buildScoreTimeline(osmd, svgEl, refs.current.bars)
             const systems = extractSystemBounds(osmd, svgEl, svgW, svgH)
             const slices = planVerticalSlices(svgW, svgH, systems)
-            pageLayoutRef.current = { vbX, svgW, svgH, slices }
+            pageLayoutRef.current = { vbX, svgW, svgH, slices, groups: pageMeasures(svgEl, slices) }
             applyPageSlice(refs.current.safePage)
           }
           setReady(true)
         } else {
           osmd.render()
+          liftWordExpressions(host.querySelector('svg') as SVGSVGElement | null, osmd.Zoom)
           applySafeSvgColors(host, scoreSettings?.mainColor ?? 'ffffffff')
           cropAndFitStripSvg(host)
           timelineRef.current = buildScoreTimeline(osmd, host.querySelector('svg') as SVGSVGElement | null, refs.current.bars)
@@ -475,7 +521,7 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
       pageLayoutRef.current = null
       host.innerHTML = ''
     }
-  }, [musicxml, effectiveMode, showMeasureNumbers, zoom])
+  }, [musicxml, effectiveMode, showMeasureNumbers, layoutZoom])
 
   // Switch page slice instantaneously without reloading MusicXML or re-rendering OSMD
   useEffect(() => {

@@ -40,7 +40,7 @@ export interface StudioState {
   cleanupOptions: CleanupOptions
   engravingConfig: EngravingConfig
   visualSettings: VisualSettings
-  recentProjects: ProjectRecord[]
+  recentProjects: import('./types').ProjectSummary[]
   settingsOpen: boolean
   helpOpen: boolean
 }

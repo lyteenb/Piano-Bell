@@ -175,6 +175,9 @@ export interface PlaybackMidiResult {
  *
  * DuET always receives the raw `performance` itself; only the returned playback copy is transformed.
  */
+const duetCache = new WeakMap<Uint8Array, ParsedMidi>()
+const keyCache = new WeakMap<ParsedMidi, { key: string; result: ReturnType<typeof detectKeySignatures> }>()
+
 export function buildPlaybackMidi(performance: ParsedMidi | null, options: CleanupOptions): PlaybackMidiResult {
   if (!performance) return { playback: null, cleaned: null }
   const splitEnabled = options.splitHands === true
@@ -196,7 +199,7 @@ export function buildPlaybackMidi(performance: ParsedMidi | null, options: Clean
   let workingPedal = performance.pedal.map((p) => ({ ...p }))
   let workingTempos = performance.tempos.map((t) => ({ ...t }))
   let workingTimeSigs = performance.timeSignatures.map((ts) => ({ ...ts }))
-  let workingKeySigs = performance.keySignatures.map((ks) => ({ ...ks }))
+  let workingKeySigs = (performance.keySignatures ?? []).map((ks) => ({ ...ks }))
 
   const report = emptyCleanupReport(performance.notes.length, performance.notes.length)
 
@@ -220,7 +223,10 @@ export function buildPlaybackMidi(performance: ParsedMidi | null, options: Clean
 
   // Step 2: Key signature detection
   if (runKeys) {
-    const keyRes = detectKeySignatures(midiMeta, workingNotes, keyOpts.changeCost)
+    const key = JSON.stringify([keyOpts.changeCost, runBpm && bpmOpts])
+    const saved = keyCache.get(performance)
+    const keyRes = saved?.key === key ? saved.result : detectKeySignatures(midiMeta, workingNotes, keyOpts.changeCost)
+    keyCache.set(performance, { key, result: keyRes })
     if (keyRes.events.length) {
       workingKeySigs = keyRes.events
       report.keySegments = keyRes.segments
@@ -336,18 +342,20 @@ export function buildPlaybackMidi(performance: ParsedMidi | null, options: Clean
       report.trimmedOverlaps >
       0
 
-  let duration = performance.duration
+  const playbackShift = report.bpmFix?.shiftSeconds ?? 0
+  let duration = Math.max(0, performance.duration + playbackShift)
   for (const note of workingNotes) if (note.end > duration) duration = note.end
 
   const playback: ParsedMidi = {
     ...performance,
+    playbackShift,
     notes: workingNotes,
     pedal: workingPedal,
     tempos: workingTempos,
     timeSignatures: workingTimeSigs,
     keySignatures: workingKeySigs,
     duration,
-    endTime: Math.max(duration, ...workingPedal.map((p) => p.time), 0),
+    endTime: workingPedal.reduce((t, p) => Math.max(t, p.time), duration),
   }
 
   return {
@@ -402,7 +410,8 @@ export function resolvePlaybackMidi(
   skipDuet = false,
 ): ActivePlaybackResolution {
   if (!skipDuet && options.useDuetMidi && duet?.scoreMidi?.byteLength) {
-    const duetMidi = parseDuetScoreMidiForPlayback(duet.scoreMidi, `${(performance?.name ?? 'score').replace(/\.[^.]+$/, '')}_score.midi`)
+    const duetMidi = duetCache.get(duet.scoreMidi) ?? parseDuetScoreMidiForPlayback(duet.scoreMidi, `${(performance?.name ?? 'score').replace(/\.[^.]+$/, '')}_score.midi`)
+    duetCache.set(duet.scoreMidi, duetMidi)
     if (!options.cleanDuetMidi) {
       return {
         source: 'duet',
@@ -452,4 +461,17 @@ export function resolvePlaybackMidi(
       ? 'performance-hands'
       : 'performance'
   return { source, duetMidi: null, ...built }
+}
+
+export interface PreviewInput {
+  performance: ParsedMidi | null
+  duet: Pick<DuetArtifacts, 'scoreMidi'> | null
+  skipDuet: boolean
+}
+
+export function resolvePreview(options: CleanupOptions, performance: ParsedMidi | null,
+  duet: PreviewInput['duet'] = null, skipDuet = false) {
+  return resolvePlaybackMidi(performance, duet, options.bpmFix.exportOnly
+    ? { ...options, bpmFix: { ...options.bpmFix, firstBeatMode: 'off' } }
+    : options, skipDuet)
 }

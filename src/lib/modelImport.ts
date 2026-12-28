@@ -2,12 +2,7 @@ import { cacheName, chunkSize, inspectPack, parseManifest, parts, prefix, publis
 import { withLock } from './modelTransfer'
 import { archiveSize, hashes } from './offlineHashes'
 
-export const pianoZip = 'Salamander-Piano-v3.zip'
-export const manualFiles: Record<Pack, string[]> = {
-  transkunBase: parseManifest('transkunBase').map(item => item.file),
-  duetBase: ['manifest.json', ...publishedDuet.map(item => item.file)],
-  pianoBase: [pianoZip],
-}
+import { manualFiles, pianoZip } from './manualFiles'
 
 // The published ZIP stores already-compressed Ogg files verbatim. After checking
 // the pinned digest, index Blob slices without expanding the whole bank in RAM.
@@ -75,5 +70,5 @@ export async function importPack(pack: Pack, base: string, selected: File[], sig
     }
     const status = await inspectPack(pack, base)
     if (pack === 'pianoBase' ? !status.ready : !names.every(name => status.complete.includes(name))) throw new Error('缓存不完整，请检查浏览器剩余空间')
-  })
+  }, signal)
 }

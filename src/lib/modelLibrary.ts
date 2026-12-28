@@ -31,7 +31,9 @@ function update(patch: Partial<Library>) {
   for (const listener of listeners) listener()
 }
 function report(error: unknown) {
-  update({ error: error instanceof Error ? error.message : String(error) })
+  const message = error instanceof Error ? error.message : String(error)
+  update({ error: /quota|exceeded.*storage/i.test(message) || (error instanceof DOMException && error.name === 'QuotaExceededError')
+    ? '浏览器存储空间不足，已保存的分片会保留。请清理空间后继续下载。' : message })
 }
 
 export async function refreshLibrary() {
@@ -74,6 +76,8 @@ export function useModelLibrary() {
     }
     const channel = typeof BroadcastChannel === 'function' ? new BroadcastChannel('piano-bell-models') : null
     channel?.addEventListener('message', onChange)
+    const onVisible = () => { if (!document.hidden) void refreshLibrary() }
+    document.addEventListener('visibilitychange', onVisible)
     window.addEventListener('focus', refreshLibrary)
     window.addEventListener('storage', refreshLibrary)
     const unsubscribe = pianoSampleBank.subscribe(() => {
@@ -82,6 +86,7 @@ export function useModelLibrary() {
     return () => {
       unsubscribe()
       channel?.close()
+      document.removeEventListener('visibilitychange', onVisible)
       window.removeEventListener('focus', refreshLibrary)
       window.removeEventListener('storage', refreshLibrary)
     }

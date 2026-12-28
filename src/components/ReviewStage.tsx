@@ -51,7 +51,7 @@ import type {
   SupportedMeter,
   TrimOverlapsOptions,
 } from '../lib/types'
-import { analyzeChords } from '../lib/pmc/chordAnalysis'
+import { useChords } from '../lib/useChords'
 import { analyzeMeasureQuality } from '../lib/pmc/measureQuality'
 import { routeQualityRepairs } from '../lib/pmc/repairStrategy'
 import { InfoTip } from './InfoTip'
@@ -63,7 +63,33 @@ function formatDuration(seconds: number): string {
   return `${m}:${String(s).padStart(2, '0')}`
 }
 
-function numericInputValue(value: string | number, fallback: number): number {
+function RuleNumber({ value, onChange, ...props }: React.ComponentProps<typeof NumberInput>) {
+  const [draft, setDraft] = useState(value)
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const pending = useRef(value)
+  const commit = () => {
+    if (!timer.current) return
+    clearTimeout(timer.current)
+    timer.current = null
+    if (pending.current !== undefined && pending.current !== '') onChange?.(pending.current)
+    else setDraft(value)
+  }
+  useEffect(() => {
+    setDraft(value)
+    return () => {
+      if (timer.current) clearTimeout(timer.current)
+      timer.current = null
+    }
+  }, [value])
+  return <NumberInput {...props} value={draft} onChange={next => {
+    pending.current = next
+    setDraft(next)
+    if (timer.current) clearTimeout(timer.current)
+    timer.current = setTimeout(commit, 200)
+  }} onBlur={commit} onKeyDown={event => { if (event.key === 'Enter') commit() }} />
+}
+
+function numericInputValue(value: string | number | bigint, fallback: number): number {
   const num = typeof value === 'number' ? value : Number(value)
   return Number.isFinite(num) ? num : fallback
 }
@@ -407,16 +433,13 @@ export function ReviewStage({
     return { report, flagged, routedByMeasure }
   }, [sideTab, activeMidi, cleanup.handSplit, duet?.musicxml])
 
-  const chordSegments = useMemo(() => {
-    if (sideTab !== 'chords' || !activeMidi || !activeMidi.notes.length) return []
-    return analyzeChords(activeMidi, activeMidi.notes, activeMidi.pedal)
-  }, [sideTab, activeMidi])
+  const { segments: chordSegments, pending, failed } = useChords(sideTab === 'chords' ? activeMidi : null)
 
   const renderHandSplitField = (field: HandSplitField) => {
     const min = typeof field.min === 'function' ? field.min(cleanup.handSplit) : field.min
     const max = typeof field.max === 'function' ? field.max(cleanup.handSplit) : field.max
     return (
-      <NumberInput
+      <RuleNumber
         key={field.key}
         size="xs"
         label={field.label}
@@ -608,7 +631,7 @@ export function ReviewStage({
                         ]}
                       />
                       <div className="pmc-mini-grid cols-3">
-                        <NumberInput
+                        <RuleNumber
                           size="xs"
                           label="最多手指"
                           disabled={playableOverridesSplit}
@@ -618,7 +641,7 @@ export function ReviewStage({
                           value={playableOverridesSplit ? cleanup.playable.maxNotesPerHand : cleanup.handSplit.maxFingers}
                           onChange={(v) => updateHandSplit('maxFingers', numericInputValue(v, cleanup.handSplit.maxFingers))}
                         />
-                        <NumberInput
+                        <RuleNumber
                           size="xs"
                           label="舒适跨度"
                           min={0}
@@ -627,7 +650,7 @@ export function ReviewStage({
                           value={cleanup.handSplit.comfortSpan}
                           onChange={(v) => updateHandSplit('comfortSpan', numericInputValue(v, cleanup.handSplit.comfortSpan))}
                         />
-                        <NumberInput
+                        <RuleNumber
                           size="xs"
                           label="硬跨度"
                           disabled={playableOverridesSplit}
@@ -712,7 +735,7 @@ export function ReviewStage({
                       <Badge size="xs" variant="light" color="gray">始终生效</Badge>
                     </div>
                     <div className="pmc-mini-grid">
-                      <NumberInput
+                      <RuleNumber
                         size="xs"
                         label="极短音 (ms)"
                         min={0}
@@ -721,7 +744,7 @@ export function ReviewStage({
                         value={cleanup.minDurationMs}
                         onChange={(v) => setCleanup({ minDurationMs: numericInputValue(v, cleanup.minDurationMs) })}
                       />
-                      <NumberInput
+                      <RuleNumber
                         size="xs"
                         label="最低力度"
                         min={0}
@@ -730,7 +753,7 @@ export function ReviewStage({
                         value={cleanup.minVelocity}
                         onChange={(v) => setCleanup({ minVelocity: numericInputValue(v, cleanup.minVelocity) })}
                       />
-                      <NumberInput
+                      <RuleNumber
                         size="xs"
                         label="轻音力度上限"
                         min={0}
@@ -739,7 +762,7 @@ export function ReviewStage({
                         value={cleanup.softVelocity}
                         onChange={(v) => setCleanup({ softVelocity: numericInputValue(v, cleanup.softVelocity) })}
                       />
-                      <NumberInput
+                      <RuleNumber
                         size="xs"
                         label="轻而短 (拍)"
                         min={0}
@@ -759,7 +782,7 @@ export function ReviewStage({
                         onChange={(e) => setCleanup({ removeSemitonePairs: e.currentTarget.checked })}
                       />
                       {cleanup.removeSemitonePairs && (
-                        <NumberInput
+                        <RuleNumber
                           size="xs"
                           className="pmc-compact-input"
                           aria-label="半音窗口 (ms)"
@@ -796,7 +819,7 @@ export function ReviewStage({
                     ) : (
                       <>
                         <div className="pmc-mini-grid cols-3">
-                          <NumberInput
+                          <RuleNumber
                             size="xs"
                             label="精简上限 (音/手)"
                             min={1}
@@ -805,7 +828,7 @@ export function ReviewStage({
                             value={cleanup.playable.maxNotesPerHand}
                             onChange={(v) => updatePlayable({ maxNotesPerHand: numericInputValue(v, cleanup.playable.maxNotesPerHand) })}
                           />
-                          <NumberInput
+                          <RuleNumber
                             size="xs"
                             label="精简跨度 (半音)"
                             min={5}
@@ -814,7 +837,7 @@ export function ReviewStage({
                             value={cleanup.playable.maxSpan}
                             onChange={(v) => updatePlayable({ maxSpan: numericInputValue(v, cleanup.playable.maxSpan) })}
                           />
-                          <NumberInput
+                          <RuleNumber
                             size="xs"
                             label="单组最多删音"
                             min={1}
@@ -966,11 +989,12 @@ export function ReviewStage({
                             size="xs"
                             color="felt"
                             label="调号识别（写入 0xFF 0x59）"
+                      description="开启后，单独导出和项目包内的处理版 MIDI 使用识别调号。关闭或未识别时保留原调号。DuET 的速度、拍号与分手保持不变。"
                             checked={cleanup.keySignature.enabled}
                             onChange={(e) => updateKeySig({ enabled: e.currentTarget.checked })}
                           />
                           {cleanup.keySignature.enabled && (
-                            <NumberInput
+                            <RuleNumber
                               size="xs"
                               className="pmc-compact-input"
                               aria-label="转调惩罚门槛"
@@ -1055,7 +1079,7 @@ export function ReviewStage({
                             {(cleanup.bpmFix.bpmMode === 'manual' || cleanup.bpmFix.firstBeatMode === 'manual') && (
                               <div className="pmc-mini-grid" style={{ marginTop: 8 }}>
                                 {cleanup.bpmFix.bpmMode === 'manual' && (
-                                  <NumberInput
+                                  <RuleNumber
                                     size="xs"
                                     label="手动 BPM"
                                     min={20}
@@ -1067,7 +1091,7 @@ export function ReviewStage({
                                   />
                                 )}
                                 {cleanup.bpmFix.firstBeatMode === 'manual' && (
-                                  <NumberInput
+                                  <RuleNumber
                                     size="xs"
                                     label="第一拍时刻 (s)"
                                     min={0}
@@ -1083,7 +1107,9 @@ export function ReviewStage({
                             {cleanup.bpmFix.firstBeatMode !== 'off' && (
                               <div className="pmc-notice-line">
                                 <IconAlertCircle size={14} />
-                                <span>第一拍对齐会平移 MIDI 起始时间以对齐小节线，导出至 DAW/打谱软件更整洁；若与原视频/原音频同步播放建议关闭。</span>
+                                <Switch size="xs" color="felt" label="仅在导出 MIDI 时对齐第一拍"
+                        description="开启后试听和视频保持原时间轴。关闭后播放、原音频、源视频和乐谱游标一起平移，手动偏移会在此基础上叠加。"
+                        checked={!!cleanup.bpmFix.exportOnly} onChange={e => updateBpmFix({ exportOnly: e.currentTarget.checked })} />
                               </div>
                             )}
                           </>
@@ -1142,7 +1168,7 @@ export function ReviewStage({
                         <div className="algorithm-group">
                           <span className="algorithm-group-title">乐理级延音裁剪阈值</span>
                           <div className="algorithm-grid">
-                            <NumberInput
+                            <RuleNumber
                               size="xs"
                               label="快音间隔上限 (拍)"
                               min={0.05}
@@ -1152,7 +1178,7 @@ export function ReviewStage({
                               value={cleanup.trim.fastFigureBeats}
                               onChange={(v) => updateTrim({ fastFigureBeats: numericInputValue(v, cleanup.trim.fastFigureBeats) })}
                             />
-                            <NumberInput
+                            <RuleNumber
                               size="xs"
                               label="快音最少起音数"
                               min={2}
@@ -1161,7 +1187,7 @@ export function ReviewStage({
                               value={cleanup.trim.fastFigureMinOnsets}
                               onChange={(v) => updateTrim({ fastFigureMinOnsets: numericInputValue(v, cleanup.trim.fastFigureMinOnsets) })}
                             />
-                            <NumberInput
+                            <RuleNumber
                               size="xs"
                               label="和声最少音类数"
                               min={2}
@@ -1170,7 +1196,7 @@ export function ReviewStage({
                               value={cleanup.trim.harmonyMinPitchClasses}
                               onChange={(v) => updateTrim({ harmonyMinPitchClasses: numericInputValue(v, cleanup.trim.harmonyMinPitchClasses) })}
                             />
-                            <NumberInput
+                            <RuleNumber
                               size="xs"
                               label="外声部级进 (半音)"
                               min={1}
@@ -1184,7 +1210,7 @@ export function ReviewStage({
                         <div className="algorithm-group">
                           <span className="algorithm-group-title">滑音识别与节奏归一化阈值</span>
                           <div className="algorithm-grid">
-                            <NumberInput
+                            <RuleNumber
                               size="xs"
                               label="最少音级数"
                               min={3}
@@ -1193,7 +1219,7 @@ export function ReviewStage({
                               value={cleanup.gliss.minDegrees}
                               onChange={(v) => updateGliss({ minDegrees: numericInputValue(v, cleanup.gliss.minDegrees) })}
                             />
-                            <NumberInput
+                            <RuleNumber
                               size="xs"
                               label="最少音符数"
                               min={3}
@@ -1202,7 +1228,7 @@ export function ReviewStage({
                               value={cleanup.gliss.minNotes}
                               onChange={(v) => updateGliss({ minNotes: numericInputValue(v, cleanup.gliss.minNotes) })}
                             />
-                            <NumberInput
+                            <RuleNumber
                               size="xs"
                               label="每音级最大间隔 (s)"
                               min={0.01}
@@ -1212,7 +1238,7 @@ export function ReviewStage({
                               value={cleanup.gliss.maxSecondsPerDegree}
                               onChange={(v) => updateGliss({ maxSecondsPerDegree: numericInputValue(v, cleanup.gliss.maxSecondsPerDegree) })}
                             />
-                            <NumberInput
+                            <RuleNumber
                               size="xs"
                               label="快音阶阈值 (s/级)"
                               min={0.01}
@@ -1222,7 +1248,7 @@ export function ReviewStage({
                               value={cleanup.gliss.fastScaleSecondsPerDegree}
                               onChange={(v) => updateGliss({ fastScaleSecondsPerDegree: numericInputValue(v, cleanup.gliss.fastScaleSecondsPerDegree) })}
                             />
-                            <NumberInput
+                            <RuleNumber
                               size="xs"
                               label="最小音阶覆盖率"
                               min={0.3}
@@ -1232,7 +1258,7 @@ export function ReviewStage({
                               value={cleanup.gliss.minCoverage}
                               onChange={(v) => updateGliss({ minCoverage: numericInputValue(v, cleanup.gliss.minCoverage) })}
                             />
-                            <NumberInput
+                            <RuleNumber
                               size="xs"
                               label="最大重复音占比"
                               min={0}
@@ -1242,7 +1268,7 @@ export function ReviewStage({
                               value={cleanup.gliss.maxRepeatedShare}
                               onChange={(v) => updateGliss({ maxRepeatedShare: numericInputValue(v, cleanup.gliss.maxRepeatedShare) })}
                             />
-                            <NumberInput
+                            <RuleNumber
                               size="xs"
                               label="长度间隔比"
                               min={0.3}
@@ -1466,7 +1492,7 @@ export function ReviewStage({
                   {chordSegments.length === 0 ? (
                     <div className="empty-note">
                       <IconMusic size={22} />
-                      <span>暂无可识别的和弦进行</span>
+                      <span>{pending ? '正在分析和弦…' : failed ? '和弦分析失败，请重新载入项目' : '暂无可识别的和弦进行'}</span>
                     </div>
                   ) : (
                     <div className="pmc-side-panel">

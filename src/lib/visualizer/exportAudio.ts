@@ -15,7 +15,7 @@ export type ExportAudio =
 export interface PreparedAudio {
   codec: AudioCodec
   source: AudioSource
-  write: () => Promise<void>
+  chunks: () => AsyncGenerator<number>
   dispose?: () => void
 }
 
@@ -39,18 +39,49 @@ async function cancellable<T>(work: Promise<T>, signal?: AbortSignal): Promise<T
   }
 }
 
-export async function renderMidiAudio(
+// Prepare once per export. Keep the same instrument across chunk boundaries.
+export async function midiRenderer(
   song: ParsedMidi, quality: PianoQuality, settings: ExportSettings, signal?: AbortSignal,
   notify?: (message: string) => void,
-): Promise<AudioBuffer> {
-  const { startSeconds, endSeconds } = settings
+) {
+  signal?.throwIfAborted()
   if (!pianoSampleBank.isReadyFor(song, quality)) {
     notify?.('准备钢琴采样')
     await cancellable(pianoSampleBank.prepareSong(song, quality), signal)
   }
-  signal?.throwIfAborted()
   const sampled = pianoSampleBank.isReadyFor(song, quality)
   notify?.(sampled ? '离线合成钢琴音轨' : '采样不可用，使用内置合成器')
+  let tails: Float32Array[] = []
+  return async (startSeconds: number, endSeconds: number) => {
+    signal?.throwIfAborted()
+    const frames = Math.max(1, Math.round((endSeconds - startSeconds) * SYNTH_RATE))
+    const overlap = Math.min(960, Math.round((settings.endSeconds - endSeconds) * SYNTH_RATE))
+    const rendered = await renderMidiAudio(song, quality,
+      { ...settings, startSeconds, endSeconds: endSeconds + overlap / SYNTH_RATE }, signal, sampled)
+    const result = overlap ? new AudioBuffer({ numberOfChannels: 2, sampleRate: SYNTH_RATE, length: frames }) : rendered
+    for (let c = 0; c < 2; c++) {
+      const previous = tails[c]
+      const channel = rendered.getChannelData(c)
+      if (previous) {
+        const length = Math.min(previous.length, frames)
+        for (let i = 0; i < length; i++) {
+          const mix = i / length
+          channel[i] = previous[i] * (1 - mix) + channel[i] * mix
+        }
+      }
+      if (overlap) {
+        result.getChannelData(c).set(channel.subarray(0, frames))
+        tails[c] = channel.slice(frames)
+      }
+    }
+    return result
+  }
+}
+
+async function renderMidiAudio(
+  song: ParsedMidi, quality: PianoQuality, settings: ExportSettings, signal: AbortSignal | undefined, sampled: boolean,
+): Promise<AudioBuffer> {
+  const { startSeconds, endSeconds } = settings
   // Render a lead-in so pedal tails and already-held notes survive a trim.
   const lead = Math.min(Math.round(startSeconds * SYNTH_RATE), SYNTH_RATE * 4)
   const origin = startSeconds - lead / SYNTH_RATE
@@ -72,11 +103,12 @@ export async function renderMidiAudio(
 }
 
 export async function prepareBuffer(
-  buffer: AudioBuffer, settings: ExportSettings, signal?: AbortSignal,
+  input: AudioBuffer | ((start: number, end: number) => Promise<AudioBuffer>), settings: ExportSettings, signal?: AbortSignal,
 ): Promise<PreparedAudio> {
+  const format = typeof input === 'function' ? { numberOfChannels: 2, sampleRate: SYNTH_RATE } : input
   const lossless = settings.audioQuality === 'lossless'
   const bitrate = 320_000
-  const config = { numberOfChannels: buffer.numberOfChannels, sampleRate: buffer.sampleRate, bitrate }
+  const config = { numberOfChannels: format.numberOfChannels, sampleRate: format.sampleRate, bitrate }
   const codec = lossless ? 'pcm-f32' : 'opus'
   if (!lossless && !await canEncodeAudio(codec, config)) {
     throw new Error('当前设备无法编码 320 kbps 音频，请选择无损音频。')
@@ -84,23 +116,32 @@ export async function prepareBuffer(
   const source = new AudioBufferSource(lossless ? { codec } : { codec, bitrate })
   return {
     codec, source,
-    async write() {
+    async *chunks() {
       signal?.throwIfAborted()
       // Feed the encoder in bounded chunks so cancellation remains responsive
       // even for uncompressed tracks, which can otherwise block the UI.
-      const chunk = buffer.sampleRate * 2
-      if (buffer.length <= chunk) await source.add(buffer)
-      else {
-        for (let start = 0; start < buffer.length; start += chunk) {
-          signal?.throwIfAborted()
-          const length = Math.min(chunk, buffer.length - start)
-          const part = new AudioBuffer({ numberOfChannels: buffer.numberOfChannels, length, sampleRate: buffer.sampleRate })
-          for (let c = 0; c < buffer.numberOfChannels; c++) {
-            part.getChannelData(c).set(buffer.getChannelData(c).subarray(start, start + length))
+      const duration = settings.endSeconds - settings.startSeconds
+      for (let offset = 0; offset < duration; offset += 20) {
+        signal?.throwIfAborted()
+        const buffer = typeof input === 'function'
+          ? await input(settings.startSeconds + offset, Math.min(settings.endSeconds, settings.startSeconds + offset + 20))
+          : input
+        const chunk = buffer.sampleRate * 2
+        if (buffer.length <= chunk) await source.add(buffer)
+        else {
+          for (let start = 0; start < buffer.length; start += chunk) {
+            signal?.throwIfAborted()
+            const length = Math.min(chunk, buffer.length - start)
+            const part = new AudioBuffer({ numberOfChannels: buffer.numberOfChannels, length, sampleRate: buffer.sampleRate })
+            for (let c = 0; c < buffer.numberOfChannels; c++) {
+              part.getChannelData(c).set(buffer.getChannelData(c).subarray(start, start + length))
+            }
+            await source.add(part)
+            yield offset + (start + length) / buffer.sampleRate
+            await new Promise<void>(resolve => setTimeout(resolve, 0))
           }
-          await source.add(part)
-          await new Promise<void>(resolve => setTimeout(resolve, 0))
         }
+        if (typeof input !== 'function') break
       }
       await source.close()
     },
@@ -132,7 +173,7 @@ export async function prepareOriginal(
     if (!first || first.timestamp >= to) throw new Error('所选区间没有原音频。')
     return {
       codec, source, dispose: () => input.dispose(),
-      async write() {
+      async *chunks() {
         let wrote = false
         let nextPcmTime: number | undefined
         let packets = 0
@@ -163,6 +204,7 @@ export async function prepareOriginal(
           const shifted = packet.clone({ data, timestamp: Math.max(0, timestamp - start), duration: end - timestamp })
           await source.add(shifted, wrote ? undefined : { decoderConfig })
           wrote = true
+        yield shifted.timestamp + shifted.duration
           if (++packets % 128 === 0) await new Promise<void>(resolve => setTimeout(resolve, 0))
         }
         if (!wrote) throw new Error('所选区间没有完整音频帧，请扩大导出范围。')

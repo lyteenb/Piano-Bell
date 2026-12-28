@@ -11,10 +11,19 @@ export async function installPack(pack: Pack, base: string, signal: AbortSignal,
     if (signal.aborted) throw new DOMException('已取消', 'AbortError')
     const files = await cachedAssets(cache, pack, base)
     const total = files.reduce((n, f) => n + f.bytes, 0)
+    const budget = await navigator.storage?.estimate?.().catch(() => undefined)
+    if (budget?.quota) {
+      const inventory = await inspectPack(pack, base)
+      const needed = Math.max(0, total - inventory.loaded)
+      const available = Math.max(0, budget.quota - (budget.usage ?? 0))
+      if (needed > available) throw new Error('存储空间不足，还需下载约 ' + Math.ceil(needed / 1048576) +
+        ' MiB，可用约 ' + Math.floor(available / 1048576) + ' MiB。已保存的分片会保留，清理空间后可继续下载。')
+    }
     let loaded = 0
     progress(0, total)
     const queues: Part[][][] = Array.from({ length: Math.min(4, files.length) }, () => [])
     files.forEach((file, i) => queues[i % queues.length].push(parts(pack, base, file)))
+    signal.throwIfAborted()
     const workers: Worker[] = []
     try {
       await Promise.all(queues.map(jobs => new Promise<void>((resolve, reject) => {
@@ -36,5 +45,5 @@ export async function installPack(pack: Pack, base: string, signal: AbortSignal,
     } finally {
       workers.forEach(worker => worker.terminate())
     }
-  })
+  }, signal)
 }

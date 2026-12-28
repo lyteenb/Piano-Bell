@@ -116,6 +116,37 @@ async function checkExport() {
     trimmed.dispose()
     input.dispose()
   }
+  const { midiRenderer } = await import('/src/lib/visualizer/exportAudio.ts')
+  const { pianoSampleBank } = await import('/src/lib/visualizer/pianoSamples.ts')
+  const prepare = pianoSampleBank.prepareSong
+  const long = { ...song, duration: 22, notes: [{ ...song.notes[0], start: 19.7, end: 21.6 }] }
+  try {
+    pianoSampleBank.prepareSong = async () => {}
+    const render = await midiRenderer(long, 'fast', { ...cfg, startSeconds: 0, endSeconds: 22 })
+    const left = await render(0, 20)
+    const right = await render(20, 22)
+    check(left.length + right.length === 22 * 48000, 'segment drift')
+    const boundary = right.getChannelData(0)
+    check(boundary.subarray(0, 4800).some(v => Math.abs(v) > 0.001), 'lost held note')
+    check(Math.abs(left.getChannelData(0).at(-1) - boundary[0]) < 0.02, 'synthesis discontinuity')
+  } finally { pianoSampleBank.prepareSong = prepare }
+  const root = await navigator.storage.getDirectory()
+  const name = 'export-' + crypto.randomUUID() + '.mkv'
+  const fileHandle = await root.getFileHandle(name, { create: true })
+  try {
+    const streamed = await exportWaterfallVideo({ ...base, fileHandle })
+    const input = read(streamed)
+    check(streamed.size > 1000 && await input.getPrimaryAudioTrack() && await input.getPrimaryVideoTrack(), 'streamed MKV')
+    input.dispose()
+    const abort = new AbortController()
+    try {
+      await exportWaterfallVideo({ ...base, fileHandle, signal: abort.signal, onProgress(p) {
+        if (p.stage === 'rendering') abort.abort()
+      } })
+      throw new Error('cancelled file was committed')
+    } catch (error) { check(error.name === 'AbortError', error.message) }
+    check((await fileHandle.getFile()).size === streamed.size, 'cancel must preserve previous file')
+  } finally { await root.removeEntry(name) }
   return supported
 }
 

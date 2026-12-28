@@ -1,7 +1,8 @@
 import { cacheName, chunkSize, parseManifest, prefix, roots, type Pack, type Part } from './modelAssets'
 
-export async function withLock<T>(key: string, action: () => Promise<T>) {
-  return navigator.locks ? navigator.locks.request('piano-bell:' + key, action) : action()
+export async function withLock<T>(key: string, action: () => Promise<T>, signal?: AbortSignal) {
+  signal?.throwIfAborted()
+  return navigator.locks ? navigator.locks.request('piano-bell:' + key, { signal }, action) : action()
 }
 
 // A CDN may serve manifests but reject Range redirects. Remember the working
@@ -62,6 +63,7 @@ export function validate(pack: Pack, file: string, bytes: ArrayBuffer, expected:
 // The player and the download pool use the same locks, keys and validation.
 export async function getSmallFile(pack: Pack, base: string, file: string, expected = 0, required = true, key = prefix(pack, base) + file, signal?: AbortSignal) {
   return withLock(key, async () => {
+    signal?.throwIfAborted()
     const cache = typeof caches === 'undefined' ? undefined : await caches.open(cacheName(pack)).catch(() => undefined)
     if (!cache && required) throw new Error('浏览器存储不可用，请使用 HTTPS 或 localhost')
     const hit = await cache?.match(key)
@@ -79,7 +81,7 @@ export async function getSmallFile(pack: Pack, base: string, file: string, expec
     }, undefined, signal)
     try { await cache?.put(key, new Response(bytes)) } catch (error) { if (required) throw error }
     return { bytes, fromCache: false }
-  })
+  }, signal)
 }
 
 export async function downloadFile(pack: Pack, base: string, group: Part[], report: (bytes: number) => void) {
