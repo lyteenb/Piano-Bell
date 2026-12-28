@@ -151,6 +151,16 @@ export async function exportScoreToPdf(opts: ExportScorePdfOptions): Promise<Exp
       defaultColorStem: '#111820',
     } as any)
     osmd.EngravingRules.RenderSingleHorizontalStaffline = false
+    osmd.EngravingRules.RenderChordSymbols = true
+    osmd.EngravingRules.DefaultColorChordSymbol = '#111820'
+    if (musicxml.includes('<harmony')) {
+      osmd.EngravingRules.ChordSymbolYAlignment = true
+      osmd.EngravingRules.ChordOverlapAllowedIntoNextMeasure = 0
+      osmd.EngravingRules.ChordSymbolTextHeight = 1.75
+      osmd.EngravingRules.ChordSymbolYOffset = 0.35
+      osmd.EngravingRules.ChordSymbolMinimumBaselineAboveStaff = 2.5
+      try { osmd.EngravingRules.addChordName('7sus4', '7sus4', ['4'], [], ['3']) } catch { /* ignore */ }
+    }
     osmd.EngravingRules.PageTopMargin = PDF_PAGE_MARGINS.top
     osmd.EngravingRules.PageBottomMargin = PDF_PAGE_MARGINS.bottom
     osmd.EngravingRules.PageLeftMargin = PDF_PAGE_MARGINS.left

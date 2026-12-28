@@ -1,0 +1,441 @@
+import { measureIndexAtBeat, performanceTimeToScoreBeat, resolveScoreBars } from '../scoreSync.ts'
+import type { EngravedBar, ParsedMidi, SyncMap } from '../types.ts'
+import { analyzeChords, NO_CHORD, type ChordSegment } from './chordAnalysis.ts'
+
+export interface HarmonyDegree {
+  value: number
+  alter: number
+  type: 'add' | 'alter' | 'subtract'
+}
+
+export interface ParsedHarmony {
+  symbol: string
+  rootStep: string
+  rootAlter: number
+  kindValue: string
+  kindText: string
+  degrees: HarmonyDegree[]
+  bassStep?: string
+  bassAlter?: number
+}
+
+interface QualitySpec {
+  kindValue: string
+  kindText: string
+  degrees?: HarmonyDegree[]
+}
+
+const QUALITY_MAP: Record<string, QualitySpec> = {
+  '': { kindValue: 'major', kindText: '' },
+  m: { kindValue: 'minor', kindText: 'm' },
+  min: { kindValue: 'minor', kindText: 'm' },
+  '7': { kindValue: 'dominant', kindText: '7' },
+  maj7: { kindValue: 'major-seventh', kindText: 'maj7' },
+  M7: { kindValue: 'major-seventh', kindText: 'maj7' },
+  m7: { kindValue: 'minor-seventh', kindText: 'm7' },
+  sus4: { kindValue: 'suspended-fourth', kindText: 'sus4' },
+  sus2: { kindValue: 'suspended-second', kindText: 'sus2' },
+  '6': { kindValue: 'major-sixth', kindText: '6' },
+  m6: { kindValue: 'minor-sixth', kindText: 'm6' },
+  add9: {
+    kindValue: 'major',
+    kindText: 'add9',
+    degrees: [{ value: 9, alter: 0, type: 'add' }],
+  },
+  madd9: {
+    kindValue: 'minor',
+    kindText: 'madd9',
+    degrees: [{ value: 9, alter: 0, type: 'add' }],
+  },
+  '9': { kindValue: 'dominant-ninth', kindText: '9' },
+  maj9: { kindValue: 'major-ninth', kindText: 'maj9' },
+  m9: { kindValue: 'minor-ninth', kindText: 'm9' },
+  '11': { kindValue: 'dominant-11th', kindText: '11' },
+  maj11: { kindValue: 'major-11th', kindText: 'maj11' },
+  m11: { kindValue: 'minor-11th', kindText: 'm11' },
+  '13': { kindValue: 'dominant-13th', kindText: '13' },
+  maj13: { kindValue: 'major-13th', kindText: 'maj13' },
+  m13: { kindValue: 'minor-13th', kindText: 'm13' },
+  '7sus4': {
+    kindValue: 'dominant',
+    kindText: '7sus4',
+    degrees: [
+      { value: 4, alter: 0, type: 'add' },
+      { value: 3, alter: 0, type: 'subtract' },
+    ],
+  },
+  dim: { kindValue: 'diminished', kindText: 'dim' },
+  m7b5: { kindValue: 'half-diminished', kindText: 'm7b5' },
+  dim7: { kindValue: 'diminished-seventh', kindText: 'dim7' },
+  aug: { kindValue: 'augmented', kindText: 'aug' },
+  '+': { kindValue: 'augmented', kindText: 'aug' },
+  '5': { kindValue: 'power', kindText: '5' },
+}
+
+const MIN_CHORD_DURATION_BEATS = 0.85
+
+function parseAlter(acc: string | undefined): number {
+  if (!acc) return 0
+  if (acc === '#' || acc === '♯') return 1
+  if (acc === 'b' || acc === '♭') return -1
+  if (acc === '##' || acc === 'x') return 2
+  if (acc === 'bb') return -2
+  return 0
+}
+
+function escapeXmlAttr(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/"/g, '&quot;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+}
+
+/** Parse a chord symbol such as `C`, `Am/E`, `E7/G#`, `Dm11`, `F#m7b5` into MusicXML harmony fields. */
+export function parseChordSymbol(symbol: string): ParsedHarmony | null {
+  const trimmed = symbol.trim()
+  if (!trimmed || trimmed === NO_CHORD) return null
+  const match = /^([A-G])([#b♯♭]{0,2})([^/]*)(?:\/([A-G])([#b♯♭]{0,2}))?$/.exec(trimmed)
+  if (!match) return null
+  const rootStep = match[1]
+  const rootAlter = parseAlter(match[2])
+  const rawQuality = (match[3] ?? '').trim()
+  const bassStep = match[4]
+  const bassAlter = bassStep ? parseAlter(match[5]) : undefined
+
+  const spec = QUALITY_MAP[rawQuality] ?? { kindValue: 'major', kindText: rawQuality }
+  const sameBass = bassStep === rootStep && (bassAlter ?? 0) === rootAlter
+  return {
+    symbol: trimmed,
+    rootStep,
+    rootAlter,
+    kindValue: spec.kindValue,
+    kindText: spec.kindText,
+    degrees: spec.degrees ?? [],
+    ...(bassStep && !sameBass ? { bassStep, bassAlter } : {}),
+  }
+}
+
+/** Serialize a parsed chord into a MusicXML 3.1/4.0 `<harmony>` element for Staff 1. */
+export function formatHarmonyXml(harmony: ParsedHarmony): string {
+  const parts: string[] = ['<harmony placement="above">']
+  parts.push('<root>')
+  parts.push(`<root-step>${harmony.rootStep}</root-step>`)
+  if (harmony.rootAlter !== 0) parts.push(`<root-alter>${harmony.rootAlter}</root-alter>`)
+  parts.push('</root>')
+  parts.push(`<kind text="${escapeXmlAttr(harmony.kindText)}">${harmony.kindValue}</kind>`)
+  if (harmony.bassStep) {
+    parts.push('<bass>')
+    parts.push(`<bass-step>${harmony.bassStep}</bass-step>`)
+    if (harmony.bassAlter && harmony.bassAlter !== 0) {
+      parts.push(`<bass-alter>${harmony.bassAlter}</bass-alter>`)
+    }
+    parts.push('</bass>')
+  }
+  for (const deg of harmony.degrees) {
+    parts.push(
+      `<degree><degree-value>${deg.value}</degree-value><degree-alter>${deg.alter}</degree-alter><degree-type>${deg.type}</degree-type></degree>`,
+    )
+  }
+  parts.push('<staff>1</staff>')
+  parts.push('</harmony>')
+  return parts.join('')
+}
+
+export interface MeasureChordPlacement {
+  barIndex: number
+  localBeat: number
+  durationBeats: number
+  symbol: string
+  parsed: ParsedHarmony
+}
+
+function snapGridBeats(bar: EngravedBar): number {
+  // Compound 6/8 / 12/8: snap to dotted-quarter beats (1.5 quarter beats)
+  if (bar.denominator === 8 && bar.numerator % 3 === 0) return 1.5
+  // Simple meters (4/4, 3/4, 2/4): snap to whole quarter-note beats (never 0.5-beat passing notes)
+  return 1.0
+}
+
+/**
+ * Align HMM chord segments onto engraved MusicXML bars:
+ * - Filters out fleeting < 0.85-beat passing-note chords
+ * - Snaps to primary beat grid (whole beats in 4/4 & 3/4; dotted-quarter in 6/8)
+ * - Suppresses redundant repeats and overcrowded pre-barline pickups that cause vertical stacking
+ */
+export function mapChordsToScoreMeasures(
+  segments: ChordSegment[],
+  bars: EngravedBar[],
+  sync?: SyncMap | null,
+): Map<number, MeasureChordPlacement[]> {
+  const rawPlaced: MeasureChordPlacement[] = []
+  if (!segments.length || !bars.length) return new Map()
+
+  const toScoreBeat = (seconds: number, segBar: number, segBeat: number): number => {
+    if (sync && sync.points.length > 0) {
+      return performanceTimeToScoreBeat(sync, seconds, 0, bars)
+    }
+    const targetIdx = Math.max(0, Math.min(bars.length - 1, segBar - 1))
+    return bars[targetIdx].startBeat + Math.max(0, segBeat - 1)
+  }
+
+  for (const seg of segments) {
+    const parsed = parseChordSymbol(seg.name)
+    if (!parsed) continue
+
+    const startBeat = toScoreBeat(seg.start, seg.bar, seg.beat)
+    const endBeat =
+      sync && sync.points.length > 0
+        ? performanceTimeToScoreBeat(sync, seg.end, 0, bars)
+        : startBeat + Math.max(0, (seg.endTick - seg.startTick) / Math.max(1, (seg.endTick - seg.startTick) / Math.max(0.5, (seg.end - seg.start) * 2)))
+    // Accurate duration in score beats (fallback to segment beats when sync is absent)
+    const fallbackBeats = Math.max(0, (seg.end - seg.start) * ((sync?.bpm ?? 120) / 60))
+    const durationBeats = sync && sync.points.length > 0 ? Math.max(0, endBeat - startBeat) : fallbackBeats
+
+    // Skip fleeting passing-tone chords shorter than ~1 beat (unless it's the only segment)
+    if (segments.length > 1 && durationBeats < MIN_CHORD_DURATION_BEATS) continue
+
+    let barIndex = measureIndexAtBeat(bars, startBeat)
+    let bar = bars[barIndex]
+    const grid = snapGridBeats(bar)
+    let localBeat = Math.max(0, startBeat - bar.startBeat)
+    localBeat = Math.round(localBeat / grid) * grid
+    if (localBeat < 0.25) localBeat = 0
+
+    // Roll chords snapping onto the barline forward to beat 0 of the next measure
+    if (localBeat >= bar.lengthBeats - 1e-4) {
+      if (barIndex + 1 < bars.length) {
+        barIndex += 1
+        bar = bars[barIndex]
+        localBeat = 0
+      } else {
+        localBeat = Math.max(0, Math.floor((bar.lengthBeats - grid) / grid) * grid)
+      }
+    }
+
+    // Merge collisions on the exact same (barIndex, localBeat), preferring the longer/stronger chord
+    const prev = rawPlaced[rawPlaced.length - 1]
+    if (prev && prev.barIndex === barIndex && Math.abs(prev.localBeat - localBeat) < 1e-4) {
+      if (durationBeats >= prev.durationBeats) {
+        rawPlaced[rawPlaced.length - 1] = { barIndex, localBeat, durationBeats, symbol: parsed.symbol, parsed }
+      }
+    } else {
+      rawPlaced.push({ barIndex, localBeat, durationBeats, symbol: parsed.symbol, parsed })
+    }
+  }
+
+  // Deduplicate consecutive identical chords & enforce readable horizontal spacing (prevent OSMD 2-row stacking)
+  const filtered: MeasureChordPlacement[] = []
+  for (let i = 0; i < rawPlaced.length; i++) {
+    const item = rawPlaced[i]
+    const prev = filtered[filtered.length - 1]
+    if (prev && prev.symbol === item.symbol) continue
+
+    const bar = bars[item.barIndex]
+    const globalBeat = bar.startBeat + item.localBeat
+
+    if (prev) {
+      const prevBar = bars[prev.barIndex]
+      const prevGlobalBeat = prevBar.startBeat + prev.localBeat
+      const gap = globalBeat - prevGlobalBeat
+      // Wide symbols (e.g. Ebmaj7/D, F7sus4) need at least 2 beats clearance to avoid stacking
+      const minGap = prev.symbol.length >= 6 ? 1.9 : 1.0
+      if (gap < minGap - 1e-4) continue
+    }
+
+    // Avoid a short late-bar chord on the final beat right before a new chord on next bar's downbeat
+    const next = rawPlaced[i + 1]
+    if (next && item.localBeat > 0) {
+      const remainingInBar = bar.lengthBeats - item.localBeat
+      const nextBar = bars[next.barIndex]
+      const nextGap = nextBar.startBeat + next.localBeat - globalBeat
+      if (remainingInBar <= 1.0 + 1e-4 && next.localBeat < 1e-4 && nextGap <= 1.0 + 1e-4 && item.durationBeats < 1.5) {
+        continue
+      }
+    }
+
+    filtered.push(item)
+  }
+
+  const byBar = new Map<number, MeasureChordPlacement[]>()
+  for (const item of filtered) {
+    const list = byBar.get(item.barIndex) ?? []
+    list.push(item)
+    byBar.set(item.barIndex, list)
+  }
+  return byBar
+}
+
+interface MeasureOnsetMap {
+  allOnsets: number[]
+  staff1Onsets: number[]
+}
+
+/** Collect real non-rest note onset ticks in a measure so chord symbols never float over empty space. */
+function extractMeasureNoteOnsets(body: string): MeasureOnsetMap {
+  const all = new Set<number>()
+  const staff1 = new Set<number>()
+  let pos = 0
+  const tokenRe = /<(backup|forward|note)\b[^>]*>([\s\S]*?)<\/\1>/g
+  let tok: RegExpExecArray | null
+  while ((tok = tokenRe.exec(body)) !== null) {
+    const tag = tok[1]
+    const inner = tok[2] ?? ''
+    if (tag === 'note') {
+      if (/<grace\b/.test(inner)) continue
+      const isChord = /<chord\b/.test(inner)
+      const isRest = /<rest\b/.test(inner)
+      const durMatch = /<duration>\s*(\d+)\s*<\/duration>/.exec(inner)
+      const dur = durMatch ? Number.parseInt(durMatch[1], 10) : 0
+      if (!isRest) {
+        all.add(pos)
+        const staffMatch = /<staff>\s*(\d+)\s*<\/staff>/.exec(inner)
+        if (!staffMatch || staffMatch[1] === '1') staff1.add(pos)
+      }
+      if (!isChord && Number.isFinite(dur) && dur > 0) pos += dur
+    } else {
+      const durMatch = /<duration>\s*(\d+)\s*<\/duration>/.exec(inner)
+      const dur = durMatch ? Number.parseInt(durMatch[1], 10) : 0
+      if (!Number.isFinite(dur) || dur <= 0) continue
+      if (tag === 'backup') pos = Math.max(0, pos - dur)
+      else pos += dur
+    }
+  }
+  return {
+    allOnsets: [...all].sort((a, b) => a - b),
+    staff1Onsets: [...staff1].sort((a, b) => a - b),
+  }
+}
+
+function snapTickToRealOnset(
+  targetTick: number,
+  durationBeats: number,
+  onsets: MeasureOnsetMap,
+  divisions: number,
+): number | null {
+  if (!onsets.allOnsets.length) return null
+  const tight = Math.round(divisions * 0.25)
+  const tolerance = Math.round(divisions * 0.5)
+  const pickNearest = (list: number[], maxDist: number): number | null => {
+    let best: number | null = null
+    let bestDist = Infinity
+    for (const t of list) {
+      const d = Math.abs(t - targetTick)
+      if (d <= maxDist && d < bestDist) {
+        best = t
+        bestDist = d
+      }
+    }
+    return best
+  }
+  // Prefer Staff 1 (treble) note onsets so chord sits directly over a treble attack
+  const exactStaff1 = pickNearest(onsets.staff1Onsets, tight)
+  if (exactStaff1 !== null) return exactStaff1
+  const nearStaff1 = pickNearest(onsets.staff1Onsets, tolerance)
+  if (nearStaff1 !== null) return nearStaff1
+  // For mid-measure chords with no treble attack nearby, only place over bass if it's a substantial harmonic change (>= 1.5 beats)
+  if (targetTick > 0 && durationBeats < 1.5) return null
+  const exactAny = pickNearest(onsets.allOnsets, tight)
+  if (exactAny !== null) return exactAny
+  return pickNearest(onsets.allOnsets, tolerance)
+}
+
+function buildHarmonyBlockForMeasure(
+  placements: MeasureChordPlacement[],
+  onsets: MeasureOnsetMap,
+  divisions: number,
+  maxMeasureTicks: number,
+): string {
+  if (!placements.length || divisions <= 0 || !onsets.allOnsets.length) return ''
+
+  // Anchor every chord to an actual note onset tick in this measure (no empty-space phantom <forward>)
+  const anchored: Array<{ tick: number; item: MeasureChordPlacement }> = []
+  for (const item of [...placements].sort((a, b) => a.localBeat - b.localBeat)) {
+    const rawTick = Math.round(item.localBeat * divisions)
+    const clampedTick = maxMeasureTicks > 0 ? Math.max(0, Math.min(maxMeasureTicks - 1, rawTick)) : Math.max(0, rawTick)
+    const snapped = snapTickToRealOnset(clampedTick, item.durationBeats, onsets, divisions)
+    if (snapped === null) continue
+    const prev = anchored[anchored.length - 1]
+    if (prev && snapped - prev.tick < Math.round(divisions * 0.9)) continue
+    anchored.push({ tick: snapped, item })
+  }
+  if (!anchored.length) return ''
+
+  const chunks: string[] = []
+  let cursor = 0
+  for (const { tick, item } of anchored) {
+    if (tick > cursor) {
+      chunks.push(`<forward><duration>${tick - cursor}</duration><staff>1</staff></forward>`)
+      cursor = tick
+    }
+    chunks.push(formatHarmonyXml(item.parsed))
+  }
+  if (cursor > 0) {
+    chunks.push(`<backup><duration>${cursor}</duration></backup>`)
+  }
+  return chunks.join('\n        ')
+}
+
+function findMeasureBodyInsertionIndex(body: string): number {
+  // Insert right before the first <note>, <backup>, or <forward> (after leading <attributes>, <print>, <direction>, <sound>)
+  const firstTiming = /<(note|backup|forward)\b/.exec(body)
+  if (firstTiming && firstTiming.index !== undefined) return firstTiming.index
+  const attrEnd = /<\/attributes>/i.exec(body)
+  if (attrEnd && attrEnd.index !== undefined) return attrEnd.index + attrEnd[0].length
+  return 0
+}
+
+/**
+ * Inject inferred Magenta-HMM chord symbols as MusicXML `<harmony>` tags into DuET MusicXML.
+ * Anchors chords to real note onsets on clean beat boundaries, never floats symbols in empty space,
+ * and does NOT emit key-signature boxes, rehearsal marks, or modulation double barlines.
+ */
+export function injectChordSymbolsIntoMusicXml(
+  musicxml: string,
+  midi: Pick<ParsedMidi, 'ppq' | 'tempos' | 'timeSignatures' | 'notes' | 'pedal'> | null | undefined,
+  sync?: SyncMap | null,
+): string {
+  if (!musicxml || !midi || !midi.notes.length) return musicxml
+  const segments = analyzeChords(midi, midi.notes, midi.pedal ?? [])
+  if (!segments.length) return musicxml
+
+  const bars = resolveScoreBars(sync ?? undefined, musicxml)
+  if (!bars.length) return musicxml
+
+  const chordsByBar = mapChordsToScoreMeasures(segments, bars, sync)
+  if (chordsByBar.size === 0) return musicxml
+
+  // Only inject into the first <part> (piano grand staff)
+  const partMatch = /<part\b[^>]*>[\s\S]*?<\/part>/.exec(musicxml)
+  if (!partMatch || partMatch.index === undefined) return musicxml
+
+  const partXml = partMatch[0]
+  let divisions = 24
+  let measureIdx = 0
+
+  const updatedPart = partXml.replace(/<measure\b([^>]*)>([\s\S]*?)<\/measure>/g, (full, attrs: string, body: string) => {
+    const divMatch = /<divisions>\s*(\d+)\s*<\/divisions>/.exec(body)
+    if (divMatch) {
+      const parsedDiv = Number.parseInt(divMatch[1], 10)
+      if (Number.isFinite(parsedDiv) && parsedDiv > 0) divisions = parsedDiv
+    }
+
+    const idx = measureIdx
+    measureIdx += 1
+
+    const placements = chordsByBar.get(idx)
+    if (!placements || !placements.length) return full
+
+    const onsets = extractMeasureNoteOnsets(body)
+    const bar = bars[idx]
+    const maxMeasureTicks = bar ? Math.max(1, Math.round(bar.lengthBeats * divisions)) : divisions * 4
+    const block = buildHarmonyBlockForMeasure(placements, onsets, divisions, maxMeasureTicks)
+    if (!block) return full
+
+    const insertAt = findMeasureBodyInsertionIndex(body)
+    const nextBody = `${body.slice(0, insertAt)}${block}\n        ${body.slice(insertAt)}`
+    return `<measure${attrs}>${nextBody}</measure>`
+  })
+
+  return `${musicxml.slice(0, partMatch.index)}${updatedPart}${musicxml.slice(partMatch.index + partXml.length)}`
+}

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useNavigate } from '@tanstack/react-router'
 import { useStore } from '@tanstack/react-store'
@@ -21,6 +21,7 @@ import {
 } from '../lib/audioPrep'
 import { parseDuetScoreMidiForPlayback, parseMidiFile, writeCleanedDuetScoreMidi, writeMidi } from '../lib/midi'
 import { resolvePlaybackMidi } from '../lib/cleanup'
+import { injectChordSymbolsIntoMusicXml } from '../lib/pmc/musicXmlChords'
 import { performanceFromTranskun, reengraveWithConfig, runDuetPipeline } from '../lib/pipeline'
 import type { PipelineStepId } from '../lib/pipelineSteps'
 import {
@@ -587,9 +588,29 @@ export function PianoBellApp({ routeMode }: { routeMode?: AppMode }) {
     })
   }
 
+  const displayMusicXml = useMemo(() => {
+    const rawXml = state.duetArtifacts?.musicxml
+    if (!rawXml) return ''
+    if (!state.visualSettings.score.showChordSymbols) return rawXml
+    const chordSource = state.playbackMidi ?? state.performanceMidi
+    return injectChordSymbolsIntoMusicXml(rawXml, chordSource, state.duetArtifacts?.sync)
+  }, [
+    state.duetArtifacts?.musicxml,
+    state.duetArtifacts?.sync,
+    state.visualSettings.score.showChordSymbols,
+    state.playbackMidi,
+    state.performanceMidi,
+  ])
+
+  const effectiveDuet = useMemo(
+    () => (state.duetArtifacts ? { ...state.duetArtifacts, musicxml: displayMusicXml || state.duetArtifacts.musicxml } : null),
+    [state.duetArtifacts, displayMusicXml],
+  )
+
   const exportMusicXML = () => {
     if (!state.duetArtifacts) return
-    downloadText(state.duetArtifacts.musicxml, `${safeDownloadBase(state.projectName)}.musicxml`, 'application/vnd.recordare.musicxml+xml')
+    const xml = displayMusicXml || state.duetArtifacts.musicxml
+    downloadText(xml, `${safeDownloadBase(state.projectName)}.musicxml`, 'application/vnd.recordare.musicxml+xml')
   }
   const activeMidiExportLabel = (() => {
     const canUseDuet = !state.skipDuet && state.cleanupOptions.useDuetMidi && !!state.duetArtifacts?.scoreMidi?.byteLength
@@ -650,6 +671,7 @@ export function PianoBellApp({ routeMode }: { routeMode?: AppMode }) {
         tempoMicroseconds: perf.tempos[0]?.microsecondsPerBeat ?? 500000,
         tempos: perf.tempos,
         timeSignatures: perf.timeSignatures,
+        keySignatures: perf.keySignatures,
         pedalChannels: [0],
       })
       downloadBlob(new Blob([bytes as BlobPart], { type: 'audio/midi' }), `${base}_performance.mid`)
@@ -657,20 +679,23 @@ export function PianoBellApp({ routeMode }: { routeMode?: AppMode }) {
       return
     }
     const noteChannels = song.notes.map((n) => n.channel)
-    const pedalChannels = [...new Set([...(splitHands ? [0, 2] : []), ...noteChannels])]
+    const handCount = current.cleanupOptions.handSplit.hands ?? 2
+    const defaultHandChannels = splitHands ? (handCount === 4 ? [0, 1, 2, 3] : handCount === 3 ? [0, 1, 2] : [0, 2]) : []
+    const pedalChannels = [...new Set([...defaultHandChannels, ...noteChannels])]
     const bytes = writeMidi(song.notes, {
       pedal: song.pedal,
       ppq: song.ppq || 960,
       tempoMicroseconds: song.tempos[0]?.microsecondsPerBeat ?? 500000,
       tempos: song.tempos,
       timeSignatures: song.timeSignatures,
+      keySignatures: song.keySignatures,
       pedalChannels: pedalChannels.length ? pedalChannels : [0],
     })
     const suffix = cleanedOn ? (splitHands ? '_cleaned_hands' : '_cleaned') : '_hands'
     downloadBlob(new Blob([bytes as BlobPart], { type: 'audio/midi' }), `${base}${suffix}.mid`)
     const message = cleanedOn
-      ? `已按整理页设置导出清理后版本${splitHands ? '，并写入左右手 MIDI 通道' : ''}。`
-      : '已按整理页设置导出左右手分手演奏 MIDI（左手通道 3 / 右手通道 1）。'
+      ? `已按整理页设置导出清理后版本${splitHands ? `（${handCount} 手 MIDI 通道）` : ''}。`
+      : `已按整理页设置导出 ${handCount} 手分手演奏 MIDI。`
     notifications.show({ color: 'teal', title: 'MIDI 已导出', message })
   }
 
@@ -728,8 +753,8 @@ export function PianoBellApp({ routeMode }: { routeMode?: AppMode }) {
           {mode === 'input' && <InputStage canInfer={canInfer} transkunReady={transkunReady} duetReady={duetReady} onModels={() => setSettingsOpen(true)} dragging={dragging} onDragState={setDragging} onFile={handleFile} recent={state.recentProjects} onOpenProject={openProject} onDeleteProject={removeProject} onImportProject={importProjectBundle} />}
           {mode === 'transcribe' && <TranscribeStage duetReady={duetReady} busy={state.busy} progress={state.progress} waveform={state.waveform} performance={state.performanceMidi} hasTranskun={!!state.transkunResult || !!state.performanceMidi} hasDuet={!!state.duetArtifacts} skipDuet={state.skipDuet} onRetryDuet={() => runDuet(undefined, state.sourceKind === 'midi' ? 0.4 : 0.5)} onContinueReview={() => navigateMode('review')} onContinuePerform={() => navigateMode('perform')} onCancel={handleCancelTask} onBackToInput={() => navigateMode('input')} error={state.error} />}
           {mode === 'review' && <ReviewStage duetReady={duetReady} raw={state.performanceMidi} playback={state.playbackMidi} cleaned={state.cleanedResult} cleanup={state.cleanupOptions} engraving={state.engravingConfig} duet={state.duetArtifacts} skipDuet={state.skipDuet} busy={state.busy} onCleanupChange={handleCleanupChange} onEngravingChange={handleEngravingChange} onRunDuet={() => runDuet(undefined, 0.1)} onReengrave={handleReengrave} onOpenScore={() => navigateMode('score')} />}
-          {mode === 'score' && <ScoreStage duet={state.duetArtifacts} song={state.playbackMidi ?? state.performanceMidi} duetReady={duetReady} onPrepareScore={() => duetReady ? navigateMode('review') : setSettingsOpen(true)} sourceUrl={state.sourceUrl} sourceKind={state.sourceKind} audioSource={state.audioSource} onAudioSourceChange={handleAudioSourceChange} pianoQuality={state.pianoQuality} onPianoQualityChange={handlePianoQualityChange} clipStart={state.clipStart} clipEnd={state.clipEnd} scoreSettings={state.visualSettings.score} onScoreSettingsChange={handleScoreSettingsChange} onExportMusicXML={exportMusicXML} onExportScoreMidi={exportActiveMidi} midiExportLabel={activeMidiExportLabel} onExportReview={exportReview} onExportProject={exportProject} includesSource={!!state.sourceBlob && state.sourceBlob.size <= MAX_BUNDLE_SOURCE_BYTES} onOpenPerform={() => navigateMode('perform')} onSaveProject={() => saveNow(false)} overlayOpen={overlayOpen} />}
-          {mode === 'perform' && state.playbackMidi && <WaterfallStage song={state.playbackMidi} sourceUrl={state.sourceUrl} sourceKind={state.sourceKind} audioSource={state.audioSource} onAudioSourceChange={handleAudioSourceChange} pianoQuality={state.pianoQuality} onPianoQualityChange={handlePianoQualityChange} sourceFile={state.sourceBlob} sourceName={state.sourceName} title={state.projectName} clipStart={state.clipStart} clipEnd={state.clipEnd} musicxml={state.duetArtifacts?.musicxml} sync={state.duetArtifacts?.sync} settings={state.visualSettings} onSettingsChange={handleVisualSettings} onSaveMidi={exportActiveMidi} midiExportLabel={activeMidiExportLabel} uiHidden={stageUiHidden} onUiHiddenChange={setStageUiHidden} overlayOpen={overlayOpen} onExportingChange={setStageExporting} onBack={() => navigateMode(state.duetArtifacts ? 'score' : 'review')} />}
+          {mode === 'score' && <ScoreStage duet={effectiveDuet} song={state.playbackMidi ?? state.performanceMidi} duetReady={duetReady} onPrepareScore={() => duetReady ? navigateMode('review') : setSettingsOpen(true)} sourceUrl={state.sourceUrl} sourceKind={state.sourceKind} audioSource={state.audioSource} onAudioSourceChange={handleAudioSourceChange} pianoQuality={state.pianoQuality} onPianoQualityChange={handlePianoQualityChange} clipStart={state.clipStart} clipEnd={state.clipEnd} scoreSettings={state.visualSettings.score} onScoreSettingsChange={handleScoreSettingsChange} onExportMusicXML={exportMusicXML} onExportScoreMidi={exportActiveMidi} midiExportLabel={activeMidiExportLabel} onExportReview={exportReview} onExportProject={exportProject} includesSource={!!state.sourceBlob && state.sourceBlob.size <= MAX_BUNDLE_SOURCE_BYTES} onOpenPerform={() => navigateMode('perform')} onSaveProject={() => saveNow(false)} overlayOpen={overlayOpen} />}
+          {mode === 'perform' && state.playbackMidi && <WaterfallStage song={state.playbackMidi} sourceUrl={state.sourceUrl} sourceKind={state.sourceKind} audioSource={state.audioSource} onAudioSourceChange={handleAudioSourceChange} pianoQuality={state.pianoQuality} onPianoQualityChange={handlePianoQualityChange} sourceFile={state.sourceBlob} sourceName={state.sourceName} title={state.projectName} clipStart={state.clipStart} clipEnd={state.clipEnd} musicxml={displayMusicXml || undefined} sync={state.duetArtifacts?.sync} settings={state.visualSettings} onSettingsChange={handleVisualSettings} onSaveMidi={exportActiveMidi} midiExportLabel={activeMidiExportLabel} uiHidden={stageUiHidden} onUiHiddenChange={setStageUiHidden} overlayOpen={overlayOpen} onExportingChange={setStageExporting} onBack={() => navigateMode(state.duetArtifacts ? 'score' : 'review')} />}
           {mode !== 'transcribe' && <GlobalBusyBanner onCancel={handleCancelTask} />}
         </main>
       </div>

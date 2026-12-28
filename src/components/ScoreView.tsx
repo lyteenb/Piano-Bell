@@ -58,11 +58,15 @@ function applySafeSvgColors(host: HTMLElement, mainHex: string): void {
   const svg = host.querySelector('svg')
   if (!svg) return
   const color = `#${mainHex.replace('#', '').slice(0, 6)}`
-  const els = svg.querySelectorAll('path, line, rect, polygon, polyline, circle, ellipse, text')
+  const els = svg.querySelectorAll('path, line, rect, polygon, polyline, circle, ellipse, text, tspan')
   for (const el of els) {
     const tag = el.tagName.toLowerCase()
-    if (tag === 'text') {
+    if (tag === 'text' || tag === 'tspan') {
       el.setAttribute('fill', color)
+      const stAttr = el.getAttribute('style')
+      if (stAttr && /fill\s*:/i.test(stAttr)) {
+        el.setAttribute('style', stAttr.replace(/fill\s*:[^;]+;?/gi, ''))
+      }
       continue
     }
     const fill = (el.getAttribute('fill') || '').trim().toLowerCase()
@@ -95,9 +99,10 @@ function cropAndFitStripSvg(host: HTMLElement): void {
   try {
     const bbox = svg.getBBox()
     if (bbox && bbox.height > 20 && Number.isFinite(bbox.y) && Number.isFinite(bbox.height)) {
-      const padY = 10
-      const cropY = Math.max(0, Math.floor(bbox.y - padY))
-      const cropBottom = Math.ceil(bbox.y + bbox.height + padY)
+      const padTop = 14
+      const padBottom = 10
+      const cropY = Math.floor(bbox.y - padTop)
+      const cropBottom = Math.ceil(bbox.y + bbox.height + padBottom)
       const cropH = Math.max(40, cropBottom - cropY)
       svg.setAttribute('viewBox', `0 ${cropY} ${vbW} ${cropH}`)
     } else if (!svg.getAttribute('viewBox')) {
@@ -391,8 +396,19 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
         defaultColorNotehead: mainHex,
         defaultColorStem: mainHex,
       } as any)
+      const hasHarmony = musicxml.includes('<harmony')
       osmd.EngravingRules.RenderSingleHorizontalStaffline = isStrip
-      osmd.EngravingRules.PageTopMargin = isStrip ? 0.2 : PDF_PAGE_MARGINS.top
+      osmd.EngravingRules.RenderChordSymbols = true
+      osmd.EngravingRules.DefaultColorChordSymbol = mainHex
+      if (hasHarmony) {
+        osmd.EngravingRules.ChordSymbolYAlignment = true
+        osmd.EngravingRules.ChordOverlapAllowedIntoNextMeasure = 0
+        osmd.EngravingRules.ChordSymbolTextHeight = isStrip ? 1.95 : 1.75
+        osmd.EngravingRules.ChordSymbolYOffset = isStrip ? 0.45 : 0.35
+        osmd.EngravingRules.ChordSymbolMinimumBaselineAboveStaff = isStrip ? 2.2 : 2.5
+        try { osmd.EngravingRules.addChordName('7sus4', '7sus4', ['4'], [], ['3']) } catch { /* ignore */ }
+      }
+      osmd.EngravingRules.PageTopMargin = isStrip ? (hasHarmony ? 1.8 : 0.2) : PDF_PAGE_MARGINS.top
       osmd.EngravingRules.PageBottomMargin = isStrip ? 0.2 : PDF_PAGE_MARGINS.bottom
       osmd.EngravingRules.PageLeftMargin = isStrip ? 0.8 : PDF_PAGE_MARGINS.left
       osmd.EngravingRules.PageRightMargin = isStrip ? 0.8 : PDF_PAGE_MARGINS.right

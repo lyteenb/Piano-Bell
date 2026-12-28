@@ -232,6 +232,7 @@ export interface MidiWriteOptions {
   tempoMicroseconds?: number
   tempos?: TempoEvent[]
   timeSignatures?: TimeSignatureEvent[]
+  keySignatures?: KeySignatureEvent[]
   pedal?: Array<{ time: number; value: number }>
   /** CC64 destination channels. Defaults to [0]; callers exporting multi-channel MIDI pass all active note channels. */
   pedalChannels?: number[]
@@ -297,9 +298,19 @@ export function writeMidi(notes: MidiNoteEvent[], options: MidiWriteOptions = {}
   const firstTimeSig = options.timeSignatures?.[0]
   if (firstTimeSig && firstTimeSig.numerator > 0 && firstTimeSig.denominator > 0) {
     const denPow = Math.max(0, Math.min(7, Math.round(Math.log2(firstTimeSig.denominator))))
+    const clocks = firstTimeSig.denominator === 4 ? 24 : 36
     events.push({
       tick: 0, priority: 0, order: order++,
-      bytes: [0xff, 0x58, 0x04, Math.max(1, Math.min(255, Math.round(firstTimeSig.numerator))), denPow, 24, 8],
+      bytes: [0xff, 0x58, 0x04, Math.max(1, Math.min(255, Math.round(firstTimeSig.numerator))), denPow, clocks, 8],
+    })
+  }
+  for (const ks of options.keySignatures ?? []) {
+    if (!ks?.key) continue
+    const { sf, mi } = parseKeySignatureBytes(ks.key)
+    const tick = Number.isFinite(ks.tick) && ks.tick >= 0 ? Math.round(ks.tick) : toTick(ks.time ?? 0)
+    events.push({
+      tick, priority: 0, order: order++,
+      bytes: [0xff, 0x59, 0x02, sf & 0xff, mi ? 1 : 0],
     })
   }
   for (const p of options.pedal ?? []) {

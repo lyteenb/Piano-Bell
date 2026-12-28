@@ -393,13 +393,17 @@ export function buildColoredSvgMarkup(svg: SVGSVGElement, mainColorHex: string):
   const color = cssColor(mainColorHex, 1)
   const color6 = mainColorHex.replace('#', '').slice(0, 6)
   const hex = `#${color6}`
-  const elements = clone.querySelectorAll('path, line, rect, polygon, polyline, circle, ellipse, text')
+  const elements = clone.querySelectorAll('path, line, rect, polygon, polyline, circle, ellipse, text, tspan')
   for (const el of elements) {
     const fill = (el.getAttribute('fill') || '').trim().toLowerCase()
     const stroke = (el.getAttribute('stroke') || '').trim().toLowerCase()
     const tag = el.tagName.toLowerCase()
-    if (tag === 'text') {
+    if (tag === 'text' || tag === 'tspan') {
       el.setAttribute('fill', hex)
+      const stAttr = el.getAttribute('style')
+      if (stAttr && /fill\s*:/i.test(stAttr)) {
+        el.setAttribute('style', stAttr.replace(/fill\s*:[^;]+;?/gi, ''))
+      }
       continue
     }
     if (fill && fill !== 'none' && fill !== 'transparent') {

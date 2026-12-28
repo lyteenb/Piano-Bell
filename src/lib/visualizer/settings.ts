@@ -119,6 +119,7 @@ export interface ScoreSettings {
   measuresPerPage?: number
   zoom?: number
   showMeasureNumbers?: boolean
+  showChordSymbols?: boolean
   autoPageTurn?: boolean
 }
 
@@ -223,7 +224,7 @@ export const DEFAULT_VISUAL_SETTINGS: VisualSettings = {
   score: {
     enabled: true, displayEffect: 'cursorLine', width: 1, scale: 1, y: 0.07, removeBackground: true,
     mainColor: 'ffffffff', brightness: 1, cursorColor: '00a8cfff', cursorBrightness: 1,
-    zoom: 0.9, showMeasureNumbers: true, autoPageTurn: true,
+    zoom: 0.9, showMeasureNumbers: true, showChordSymbols: false, autoPageTurn: true,
   },
   audio: { enabled: false, offsetSeconds: 0 },
   scoreMeasureOffset: 0,
