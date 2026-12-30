@@ -1222,6 +1222,16 @@ body:has(.mode-perform) .mantine-Notifications-root[data-position="bottom-left"]
   transform: translateY(-1px);
 }
 
+/* Opacity leaves the score and canvas measurements unchanged. */
+.score-strip-track[data-ready="false"] { opacity: 0; }
+@media (prefers-reduced-motion: no-preference) {
+  @keyframes content-reveal { from { opacity: 0; } to { opacity: 1; } }
+  .lazy-reveal, .score-strip-track[data-ready="true"] {
+    animation: content-reveal 220ms ease-out;
+  }
+  .pmc-side-panel, .pmc-repair-box { animation: content-reveal 160ms ease-out; }
+  .stage-loading, .score-loading-overlay { animation: content-reveal 150ms ease-out 80ms backwards; }
+}
 .stage-loading {
   display: flex;
   align-items: center;
@@ -1311,9 +1321,34 @@ body:has(.mode-perform) .mantine-Notifications-root[data-position="bottom-left"]
   flex-direction: column;
   gap: 6px;
 }
+.wav-export-row { display: grid; grid-template-columns: minmax(0, 1fr); align-items: center; }
+.wav-export-row .wav-export-button { grid-area: 1 / 1; width: 100%; min-width: 0; padding-inline: 6px; height: auto; min-height: 36px; }
+.wav-export-row .wav-export-button[data-picker] { padding-inline: min(14%, 36px) 36px; }
+.wav-export-row .wav-export-button:has(.mantine-Badge-root) { padding-inline-start: 6px; }
+.wav-export-row .info-tip-trigger { grid-area: 1 / 1; justify-self: end; margin-inline-end: 2px; z-index: 1; }
+.wav-export-button .mantine-Button-label { white-space: normal; line-height: 1.35; padding-block: 5px; }
+.wav-export-button .mantine-Button-section { margin-inline: 2px; }
+.wav-export-row .info-tip-trigger[data-streaming] { color: var(--mantine-color-felt-7); opacity: 1; }
 .wav-export-progress {
   padding: 8px 10px;
   border-radius: 8px;
   background: rgba(20, 35, 45, 0.04);
   border: 1px solid rgba(20, 35, 45, 0.09);
+}
+
+.roll-playhead {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  transform: translateX(-1px);
+  background: #f87171;
+  pointer-events: none;
+}
+.roll-playhead::before {
+  content: "";
+  position: absolute;
+  left: -4px;
+  border: 5px solid transparent;
+  border-top: 7px solid #f87171;
 }

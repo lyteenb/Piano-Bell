@@ -68,7 +68,7 @@ export function useModelLibrary() {
   useEffect(() => {
     void refreshLibrary()
     const onChange = ({ data }: MessageEvent) => {
-      if (data?.deleting) {
+      if (data?.deleting || data?.importing) {
         if (data.pack === 'pianoBase') void pianoSampleBank.clear()
         else clearWorkerCaches()
       }
@@ -143,7 +143,7 @@ export async function changePack(pack: Pack, deleting = false, files?: File[]) {
     update({ job: undefined })
     if (typeof BroadcastChannel === 'function') {
       const channel = new BroadcastChannel('piano-bell-models')
-      channel.postMessage({ pack, deleting })
+      channel.postMessage({ pack, deleting, importing: !!files })
       channel.close()
     }
   }

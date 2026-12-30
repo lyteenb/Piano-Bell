@@ -30,11 +30,18 @@ try {
   await expect(page.locator('.pmc-hand-controls input[value="4"]')).toBeChecked()
   await page.getByText('和弦进行', { exact: true }).click()
   await expect(page.getByText(/共识别 .*段和弦/)).toBeVisible({ timeout: 15000 })
-  const count = workers.length
+  const count = workers.filter(url => url.includes('chords.worker')).length
   await page.getByText('质量诊断', { exact: true }).click()
+  await expect(page.locator('.pmc-risk-total')).toBeVisible()
+  const issue = page.locator('.pmc-quality-trigger').first()
+  if (await issue.count()) {
+    await issue.click()
+    await expect(page.locator('.pmc-repair-box').first()).toBeVisible()
+  }
+  expect(workers.some(url => url.includes('quality.worker'))).toBeTruthy()
   await page.getByText('和弦进行', { exact: true }).click()
   await expect(page.getByText(/共识别 .*段和弦/)).toBeVisible()
-  expect(workers.length).toBe(count)
+  expect(workers.filter(url => url.includes('chords.worker')).length).toBe(count)
   expect(workers.some(url => url.includes('cleanup.worker'))).toBeTruthy()
   expect(workers.some(url => url.includes('chords.worker'))).toBeTruthy()
   expect(errors).toEqual([])

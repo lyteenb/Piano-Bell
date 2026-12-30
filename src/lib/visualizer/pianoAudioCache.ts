@@ -16,6 +16,15 @@ export interface CachedSynthesizedPiano {
 }
 
 const MAX_CACHED_SONGS = 4
+const memory = typeof navigator === 'undefined' ? undefined : (navigator as Navigator & { deviceMemory?: number }).deviceMemory
+export const AUDIO_BUDGET = (memory && memory >= 8 ? 192 : 64) * 1024 * 1024
+export const SAMPLE_BUDGET = AUDIO_BUDGET * 2
+let used = 0
+let generation = 0
+export function pianoCacheGeneration() { return generation }
+function bytes(entry: CachedSynthesizedPiano) {
+  return entry.chunks.reduce((sum, c) => sum + c.left.byteLength + c.right.byteLength, entry.wavBlob.size)
+}
 const cache = new Map<string, CachedSynthesizedPiano>()
 const listeners = new Set<() => void>()
 let cacheVersion = 0
@@ -40,33 +49,29 @@ export function songAudioFingerprint(song: ParsedMidi): string {
   const pedals = song.pedal ?? []
   let h1 = 2166136261 >>> 0
   let h2 = 16777619 >>> 0
+  const number = new Float64Array(1)
+  const bits = new Uint32Array(number.buffer)
   const mix = (v: number) => {
-    const x = Math.round(v * 1000) | 0
-    h1 = Math.imul(h1 ^ x, 16777619) >>> 0
-    h2 = Math.imul(h2 ^ (x >>> 16) ^ (x & 0xffff), 2246822519) >>> 0
+    number[0] = v
+    for (let i = 0; i < 2; i++) {
+      const x = bits[i]
+      h1 = Math.imul(h1 ^ x, 16777619) >>> 0
+      h2 = Math.imul(h2 ^ (x >>> 16) ^ (x & 0xffff), 2246822519) >>> 0
+    }
   }
-  mix(song.duration || 0)
+  mix(song.duration)
+  mix(song.endTime ?? song.duration)
   mix(notes.length)
   mix(pedals.length)
-  const stride = notes.length > 400 ? Math.floor(notes.length / 200) : 1
-  for (let i = 0; i < notes.length; i += stride) {
-    const n = notes[i]
-    mix(n.pitch)
-    mix(n.start)
-    mix(n.end)
-    mix(n.velocity)
+  for (const note of notes) {
+    mix(note.pitch)
+    mix(note.start)
+    mix(note.end)
+    mix(note.velocity)
   }
-  if (notes.length > 0) {
-    const last = notes[notes.length - 1]
-    mix(last.pitch)
-    mix(last.start)
-    mix(last.end)
-  }
-  const pStride = pedals.length > 100 ? Math.floor(pedals.length / 50) : 1
-  for (let i = 0; i < pedals.length; i += pStride) {
-    const p = pedals[i]
-    mix(p.time)
-    mix(p.value)
+  for (const pedal of pedals) {
+    mix(pedal.time)
+    mix(pedal.value)
   }
   return `${notes.length}_${pedals.length}_${h1.toString(36)}_${h2.toString(36)}`
 }
@@ -98,11 +103,21 @@ export function setCachedPianoAudio(song: ParsedMidi, quality: PianoQuality, ent
     quality,
     createdAt: Date.now(),
   }
-  if (cache.has(key)) cache.delete(key)
+  const size = bytes(full)
+  if (size > AUDIO_BUDGET) return full
+  const old = cache.get(key)
+  if (old) {
+    used -= bytes(old)
+    cache.delete(key)
+  }
+  used += size
   cache.set(key, full)
-  while (cache.size > MAX_CACHED_SONGS) {
+  while (cache.size > MAX_CACHED_SONGS || used > AUDIO_BUDGET) {
     const oldest = cache.keys().next().value
-    if (oldest !== undefined) cache.delete(oldest)
+    if (oldest !== undefined) {
+      used -= bytes(cache.get(oldest)!)
+      cache.delete(oldest)
+    }
     else break
   }
   notify()
@@ -110,6 +125,8 @@ export function setCachedPianoAudio(song: ParsedMidi, quality: PianoQuality, ent
 }
 
 export function clearCachedPianoAudio(): void {
+  generation++
+  used = 0
   if (cache.size === 0) return
   cache.clear()
   notify()

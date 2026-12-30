@@ -121,4 +121,24 @@ const sliced = sliceCachedPcm(hitHigh, 0, 4 / 48000)
 assert.ok(sliced && Math.abs(sliced.left[1] - 0.6) < 1e-6 && Math.abs(sliced.right[3] + 0.8) < 1e-6)
 clearCachedPianoAudio()
 
+// Long scores must not alias when an interior event missed by the old stride changes.
+const longSong = { ...mockSong,
+  notes: Array.from({ length: 3000 }, (_, i) => ({ ...mockSong.notes[0], start: i / 4, end: i / 4 + 0.2 })),
+  pedal: Array.from({ length: 300 }, (_, i) => ({ time: i, value: i % 2 ? 0 : 127 })),
+}
+const key = songAudioFingerprint(longSong)
+for (const [event, field] of [[longSong.notes[1], 'pitch'], [longSong.notes[1024], 'velocity'],
+  [longSong.notes.at(-1), 'velocity'], [longSong.pedal[119], 'value'], [longSong.notes[5], 'end']]) {
+  const before = event[field]
+  event[field] += field === 'end' ? 0.00001 : 1
+  assert.notEqual(songAudioFingerprint(longSong), key)
+  event[field] = before
+}
+const { AUDIO_BUDGET } = await import('../src/lib/visualizer/pianoAudioCache.ts')
+const fake = { totalFrames: 4, sampleRate: 48000, chunks: [], wavBlob: { size: AUDIO_BUDGET / 2 + 1 } }
+setCachedPianoAudio(mockSong, 'fast', fake)
+setCachedPianoAudio(mockSong, 'high', fake)
+assert.equal(hasCachedPianoAudio(mockSong, 'fast'), false)
+assert.equal(hasCachedPianoAudio(mockSong, 'high'), true)
+clearCachedPianoAudio()
 console.log('ALL OPTIMIZATION UNIT TESTS PASSED')

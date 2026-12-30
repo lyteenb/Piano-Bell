@@ -220,122 +220,127 @@ function computeMetrics(
 }
 
 /** Deterministic read-only repair routing synced with upstream repair_strategy.py. */
-export function routeQualityRepairs(
+export function createRepairRouter(
   midi: Pick<ParsedMidi, 'ppq' | 'tempos' | 'timeSignatures'>,
   inputNotes: MidiNoteEvent[],
   handSplit: HandSplitOptions,
   report: MeasureQualityReport,
-): RoutedQualityIssue[] {
+) {
   const timeline = buildMidiTimeline(midi)
   const groups = groupNotes(collectSplitNotes(inputNotes, timeline), handSplit)
   const barTicks = Math.max(1, Math.round(timeline.ppq * report.beatsPerBar))
-  const out: RoutedQualityIssue[] = []
-
+  const byTick = new Map<number, number>()
+  groups.forEach((group, i) => {
+    for (const sn of group) if (!byTick.has(sn.startTicks)) byTick.set(sn.startTicks, i)
+  })
   const locateGroup = (issue: QualityIssue): number | null => {
-    if (!issue.notes.length) return null
-    const ticks = new Set(issue.notes.map((n) => n.startTick))
-    for (let i = 0; i < groups.length; i++) {
-      if (groups[i].some((sn) => ticks.has(sn.startTicks))) return i
-    }
-    return null
+    let first = Infinity
+    for (const note of issue.notes) first = Math.min(first, byTick.get(note.startTick) ?? Infinity)
+    return Number.isFinite(first) ? first : null
   }
-
-  for (const m of report.measures) {
-    for (const issue of m.issues) {
-      const strategy = REPAIR_STRATEGIES[issue.code] ?? {
-        meaning: issue.reason,
-        actions: ['keep'] as RepairActionKind[],
-        whenKeep: '结合原音频核对无误则保留',
-      }
-      const gIdx = locateGroup(issue)
-      const candidates: RepairCandidate[] = []
-      if (gIdx !== null) {
-        const group = groups[gIdx]
-        const prev = groups.slice(Math.max(0, gIdx - CONTEXT_GROUPS), gIdx)
-        const next = groups.slice(gIdx + 1, gIdx + 1 + CONTEXT_GROUPS)
-        const start = group[0].startTicks
-        const support = new Set<number>()
-        for (let i = 0; i < groups.length; i++) {
-          if (i !== gIdx && Math.abs(groups[i][0].startTicks - start) <= barTicks) {
-            for (const sn of groups[i]) support.add(((sn.pitch % 12) + 12) % 12)
+  return (measures = report.measures) => {
+    const out: RoutedQualityIssue[] = []
+    for (const m of measures) {
+      for (const issue of m.issues) {
+        const strategy = REPAIR_STRATEGIES[issue.code] ?? {
+          meaning: issue.reason,
+          actions: ['keep'] as RepairActionKind[],
+          whenKeep: '结合原音频核对无误则保留',
+        }
+        const gIdx = locateGroup(issue)
+        const candidates: RepairCandidate[] = []
+        if (gIdx !== null) {
+          const group = groups[gIdx]
+          const prev = groups.slice(Math.max(0, gIdx - CONTEXT_GROUPS), gIdx)
+          const next = groups.slice(gIdx + 1, gIdx + 1 + CONTEXT_GROUPS)
+          const start = group[0].startTicks
+          const support = new Set<number>()
+          let lo = gIdx
+          while (lo > 0 && groups[lo - 1][0].startTicks >= start - barTicks) lo--
+          for (let i = lo; i < groups.length && groups[i][0].startTicks <= start + barTicks; i++) {
+            if (i !== gIdx) for (const sn of groups[i]) support.add(((sn.pitch % 12) + 12) % 12)
           }
-        }
-        const base = group.map((n) => n.pitch)
-        if (strategy.actions.includes('keep')) {
-          candidates.push({
-            action: 'keep',
-            label: ACTION_LABELS.keep,
-            metrics: computeMetrics(base, prev, next, support),
-          })
-        }
-        const sorted = [...group].sort((a, b) => a.pitch - b.pitch)
-        for (const sn of sorted) {
-          const rest = base.filter((_, idx) => idx !== base.indexOf(sn.pitch))
-          if (strategy.actions.includes('delete')) {
+          const base = group.map((n) => n.pitch)
+          if (strategy.actions.includes('keep')) {
             candidates.push({
-              action: 'delete',
-              label: `移除 ${pitchToName(sn.pitch)}`,
-              targetPitch: pitchToName(sn.pitch),
-              metrics: computeMetrics(rest, prev, next, support),
+              action: 'keep',
+              label: ACTION_LABELS.keep,
+              metrics: computeMetrics(base, prev, next, support),
             })
           }
-          if (strategy.actions.includes('octave')) {
-            for (const shift of [-12, 12]) {
-              const np = sn.pitch + shift
-              if (np >= 21 && np <= 108 && !base.includes(np)) {
-                candidates.push({
-                  action: 'octave',
-                  label: `${pitchToName(sn.pitch)} → ${pitchToName(np)}`,
-                  targetPitch: pitchToName(sn.pitch),
-                  newPitch: pitchToName(np),
-                  metrics: computeMetrics([...rest, np], prev, next, support),
-                })
-              }
-            }
-          }
-          if (strategy.actions.includes('semitone')) {
-            for (const shift of [-1, 1]) {
-              const np = sn.pitch + shift
-              if (np >= 21 && np <= 108 && !base.includes(np)) {
-                candidates.push({
-                  action: 'semitone',
-                  label: `${pitchToName(sn.pitch)} → ${pitchToName(np)}`,
-                  targetPitch: pitchToName(sn.pitch),
-                  newPitch: pitchToName(np),
-                  metrics: computeMetrics([...rest, np], prev, next, support),
-                })
-              }
-            }
-          }
-        }
-        if (strategy.actions.includes('add_octave')) {
+          const sorted = [...group].sort((a, b) => a.pitch - b.pitch)
           for (const sn of sorted) {
-            for (const shift of [-12, 12]) {
-              const partner = sn.pitch + shift
-              if (partner >= 21 && partner <= 108 && !base.includes(partner)) {
-                candidates.push({
-                  action: 'add_octave',
-                  label: `补音 ${pitchToName(partner)}`,
-                  targetPitch: pitchToName(sn.pitch),
-                  newPitch: pitchToName(partner),
-                  metrics: computeMetrics([...base, partner], prev, next, support),
-                })
+            const rest = base.filter((_, idx) => idx !== base.indexOf(sn.pitch))
+            if (strategy.actions.includes('delete')) {
+              candidates.push({
+                action: 'delete',
+                label: `移除 ${pitchToName(sn.pitch)}`,
+                targetPitch: pitchToName(sn.pitch),
+                metrics: computeMetrics(rest, prev, next, support),
+              })
+            }
+            if (strategy.actions.includes('octave')) {
+              for (const shift of [-12, 12]) {
+                const np = sn.pitch + shift
+                if (np >= 21 && np <= 108 && !base.includes(np)) {
+                  candidates.push({
+                    action: 'octave',
+                    label: `${pitchToName(sn.pitch)} → ${pitchToName(np)}`,
+                    targetPitch: pitchToName(sn.pitch),
+                    newPitch: pitchToName(np),
+                    metrics: computeMetrics([...rest, np], prev, next, support),
+                  })
+                }
+              }
+            }
+            if (strategy.actions.includes('semitone')) {
+              for (const shift of [-1, 1]) {
+                const np = sn.pitch + shift
+                if (np >= 21 && np <= 108 && !base.includes(np)) {
+                  candidates.push({
+                    action: 'semitone',
+                    label: `${pitchToName(sn.pitch)} → ${pitchToName(np)}`,
+                    targetPitch: pitchToName(sn.pitch),
+                    newPitch: pitchToName(np),
+                    metrics: computeMetrics([...rest, np], prev, next, support),
+                  })
+                }
               }
             }
           }
-        }
-        for (const kind of ['move_hand', 'notation', 'simplify'] as const) {
-          if (strategy.actions.includes(kind)) {
+          if (strategy.actions.includes('add_octave')) {
+            for (const sn of sorted) {
+              for (const shift of [-12, 12]) {
+                const partner = sn.pitch + shift
+                if (partner >= 21 && partner <= 108 && !base.includes(partner)) {
+                  candidates.push({
+                    action: 'add_octave',
+                    label: `补音 ${pitchToName(partner)}`,
+                    targetPitch: pitchToName(sn.pitch),
+                    newPitch: pitchToName(partner),
+                    metrics: computeMetrics([...base, partner], prev, next, support),
+                  })
+                }
+              }
+            }
+          }
+          for (const kind of ['move_hand', 'notation', 'simplify'] as const) {
+            if (strategy.actions.includes(kind)) {
+              candidates.push({ action: kind, label: ACTION_LABELS[kind], metrics: null })
+            }
+          }
+        } else {
+          for (const kind of strategy.actions) {
             candidates.push({ action: kind, label: ACTION_LABELS[kind], metrics: null })
           }
         }
-      } else {
-        for (const kind of strategy.actions) {
-          candidates.push({ action: kind, label: ACTION_LABELS[kind], metrics: null })
-        }
+        out.push({ measure: m.measure, issue, strategy, candidates })
       }
-      out.push({ measure: m.measure, issue, strategy, candidates })
     }
+    return out
   }
-  return out
+}
+
+export function routeQualityRepairs(...args: Parameters<typeof createRepairRouter>): RoutedQualityIssue[] {
+  return createRepairRouter(...args)()
 }

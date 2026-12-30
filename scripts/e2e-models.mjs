@@ -23,9 +23,28 @@ try {
   await expect(card('piano')).toContainText('按需加载')
   await card('transkun').getByText('下载模型', { exact: true }).click()
   await expect(ready('transkun')).toBeVisible({ timeout: 90000 })
+  // Keep the last requests pending even when the development disk is very fast.
+  let release
+  const gate = new Promise(resolve => { release = resolve })
+  const sent = []
+  const pattern = /\/local-models\/.*duet-.*\.onnx$/
+  await page.route(pattern, async route => {
+    const req = route.request()
+    sent.push([req.url(), req.headers().range])
+    if (sent.length > 2) await gate
+    await route.continue().catch(() => {})
+  })
   await card('duet').getByText('下载模型', { exact: true }).click()
   await expect.poll(async () => requests.filter(x => x.includes('duet-') && x.endsWith('.onnx')).length, { timeout: 30000 }).toBeGreaterThan(2)
+  // A request starting does not imply that a resumable chunk has been persisted.
+  await page.waitForFunction(async () => {
+    const { cacheName } = await import('/src/lib/modelAssets.ts')
+    const cache = await caches.open(cacheName('duetBase'))
+    return (await cache.keys()).some(k => k.url.includes('duet-') && k.url.includes('.onnx'))
+  })
   await button('暂停').click()
+  release()
+  await page.unroute(pattern)
   await card('duet').getByText('继续下载', { exact: true }).click()
   await expect(ready('duet')).toBeVisible({ timeout: 180000 })
   await button('完整下载').click()

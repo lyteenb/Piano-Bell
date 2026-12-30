@@ -1,3 +1,5 @@
+import { alignForExport } from './midiOperations'
+import { resolvePlaybackMidi } from './cleanup'
 import { buildProjectBundleWithSource, parseProjectBundle, type BundleInput } from './projectStore'
 
 self.onmessage = async ({ data }: MessageEvent<File | BundleInput>) => {
@@ -10,6 +12,12 @@ self.onmessage = async ({ data }: MessageEvent<File | BundleInput>) => {
       self.postMessage({ result }, { transfer })
     } else {
       self.postMessage({ progress: 0.4, message: '生成 MIDI 并压缩项目' })
+      const options = data.project.cleanupOptions
+      if (data.performance && alignForExport(options) && !(options.useDuetMidi && data.duet?.scoreMidi.byteLength)) {
+        const resolved = resolvePlaybackMidi(data.performance, null, options, true)
+        data.processed = resolved.playback ?? undefined
+        data.cleaned = resolved.cleaned ?? undefined
+      }
       const result = await buildProjectBundleWithSource(data)
       self.postMessage({ result }, { transfer: [result.buffer as ArrayBuffer] })
     }

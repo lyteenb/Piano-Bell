@@ -255,7 +255,7 @@ export function WaterfallStage({
   hudMetaRef.current = { title, sync, bars, hasScore: !!musicxml && !!sync }
   const metronomeBeats = useMemo(() => buildMetronomeBeats(song, sync, bars), [song, sync, bars])
   const effectiveHandMode: HandPlayMode = canSplitHandSolo ? handMode : 'both'
-  const waitGroups = useMemo(() => buildWaitGroups(song, effectiveHandMode, 0.045), [song, effectiveHandMode])
+  const waitGroups = useMemo(() => waitMode ? buildWaitGroups(song, effectiveHandMode, 0.045) : [], [waitMode, song, effectiveHandMode])
   const waitGroupsRef = useRef<WaitModeGroup[]>(waitGroups)
   waitGroupsRef.current = waitGroups
   const syncWaitIndex = (time: number) => {
@@ -982,7 +982,7 @@ export function WaterfallStage({
   const focusTransportControls = () => transportDockRef.current?.querySelector<HTMLButtonElement>('.waterfall-transport button')?.focus()
 
   return (
-    <div className={`waterfall-layout ${hiddenUi ? 'ui-hidden' : ''}`}>
+    <div className={`waterfall-layout lazy-reveal ${hiddenUi ? 'ui-hidden' : ''}`}>
       {portrait && <div className="waterfall-rotate" role="status">
         <div>
           <IconDeviceMobileRotated size={48} stroke={1.5} aria-hidden />

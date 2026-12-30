@@ -1,5 +1,5 @@
-import { encodeStereoWav16 } from './wavEncoder'
-import { getCachedPianoAudio, setCachedPianoAudio, sliceCachedPcm } from './pianoAudioCache'
+import { encodeStereoWav16, wavHeader, encodeWavChunk } from './wavEncoder'
+import { getCachedPianoAudio, setCachedPianoAudio, AUDIO_BUDGET, pianoCacheGeneration } from './pianoAudioCache'
 export { encodeStereoWav16 }
 import {
   ALL_FORMATS, AudioBufferSource, BlobSource, EncodedAudioPacketSource, EncodedPacketSink,
@@ -49,19 +49,28 @@ export async function midiRenderer(
 ) {
   signal?.throwIfAborted()
   const cachedFull = getCachedPianoAudio(song, quality)
-  if (cachedFull && cachedFull.totalFrames >= Math.round(settings.endSeconds * cachedFull.sampleRate) - cachedFull.sampleRate) {
+  if (cachedFull && cachedFull.totalFrames >= Math.round(settings.endSeconds * cachedFull.sampleRate)) {
     notify?.(`已复用 ${quality === 'high' ? '16' : '8'} 层钢琴合成缓存…`)
-    return async (start: number, end: number) => {
-      const sliced = sliceCachedPcm(cachedFull, start, end)
-      const frames = Math.max(1, Math.round((end - start) * cachedFull.sampleRate))
-      const ctx = new OfflineAudioContext(2, frames, cachedFull.sampleRate)
-      const buf = ctx.createBuffer(2, frames, cachedFull.sampleRate)
-      if (sliced) {
-        buf.getChannelData(0).set(sliced.left.subarray(0, frames))
-        buf.getChannelData(1).set(sliced.right.subarray(0, frames))
+    return Object.assign(async (start: number, end: number) => {
+      signal?.throwIfAborted()
+      const rate = cachedFull.sampleRate
+      const first = Math.round(start * rate)
+      const frames = Math.max(1, Math.round((end - start) * rate))
+      const buffer = new AudioBuffer({ numberOfChannels: 2, length: frames, sampleRate: rate })
+      let pos = 0
+      for (const chunk of cachedFull.chunks) {
+        const lo = Math.max(0, first - pos)
+        const hi = Math.min(chunk.left.length, first + frames - pos)
+        if (hi > lo) {
+          const offset = pos + lo - first
+          buffer.getChannelData(0).set(chunk.left.subarray(lo, hi), offset)
+          buffer.getChannelData(1).set(chunk.right.subarray(lo, hi), offset)
+        }
+        pos += chunk.left.length
+        if (pos >= first + frames) break
       }
-      return buf
-    }
+      return buffer
+    }, { cached: true, sampled: true })
   }
   if (!pianoSampleBank.isReadyFor(song, quality)) {
     notify?.('准备钢琴采样')
@@ -69,10 +78,14 @@ export async function midiRenderer(
   }
   const sampled = pianoSampleBank.isReadyFor(song, quality)
   notify?.(sampled ? '离线合成钢琴音轨' : '采样不可用，使用内置合成器')
+  const bankRevision = pianoCacheGeneration()
   let tails: Float32Array[] = []
-  return async (startSeconds: number, endSeconds: number) => {
+  return Object.assign(async (startSeconds: number, endSeconds: number) => {
     signal?.throwIfAborted()
     const frames = Math.max(1, Math.round((endSeconds - startSeconds) * SYNTH_RATE))
+    if (sampled && (bankRevision !== pianoCacheGeneration() || !pianoSampleBank.isReadyFor(song, quality))) {
+      throw new Error('钢琴采样已变更，请重新导出。')
+    }
     const overlap = Math.min(960, Math.round((settings.endSeconds - endSeconds) * SYNTH_RATE))
     const rendered = await renderMidiAudio(song, quality,
       { ...settings, startSeconds, endSeconds: endSeconds + overlap / SYNTH_RATE }, signal, sampled)
@@ -93,7 +106,7 @@ export async function midiRenderer(
       }
     }
     return result
-  }
+  }, { cached: false, sampled })
 }
 
 async function renderMidiAudio(
@@ -139,13 +152,17 @@ export async function prepareBuffer(
       // Feed the encoder in bounded chunks so cancellation remains responsive
       // even for uncompressed tracks, which can otherwise block the UI.
       const duration = settings.endSeconds - settings.startSeconds
-      for (let offset = 0; offset < duration; offset += 20) {
+      const span = typeof input === 'function' && 'cached' in input && input.cached ? 2 : 20
+      for (let offset = 0; offset < duration; offset += span) {
         signal?.throwIfAborted()
         const buffer = typeof input === 'function'
-          ? await input(settings.startSeconds + offset, Math.min(settings.endSeconds, settings.startSeconds + offset + 20))
+          ? await input(settings.startSeconds + offset, Math.min(settings.endSeconds, settings.startSeconds + offset + span))
           : input
         const chunk = buffer.sampleRate * 2
-        if (buffer.length <= chunk) await source.add(buffer)
+        if (buffer.length <= chunk) {
+          await source.add(buffer)
+          yield offset + buffer.duration
+        }
         else {
           for (let start = 0; start < buffer.length; start += chunk) {
             signal?.throwIfAborted()
@@ -240,12 +257,13 @@ export async function exportPianoWav(
   song: ParsedMidi,
   quality: PianoQuality,
   options?: {
+    fileHandle?: FileSystemFileHandle
     startSeconds?: number
     endSeconds?: number
     signal?: AbortSignal
     onProgress?: (progress: number, message: string) => void
   },
-): Promise<{ blob: Blob; fromCache: boolean }> {
+): Promise<{ blob: Blob; fromCache: boolean; retained: boolean; sampled: boolean }> {
   const signal = options?.signal
   const isFullTrack = options?.startSeconds === undefined && options?.endSeconds === undefined
   const layerLabel = quality === 'high' ? '16 层' : '8 层'
@@ -253,7 +271,19 @@ export async function exportPianoWav(
     const cached = getCachedPianoAudio(song, quality)
     if (cached) {
       options?.onProgress?.(1, `已命中 ${layerLabel} 合成缓存，直接导出 WAV`)
-      return { blob: cached.wavBlob, fromCache: true }
+      if (options?.fileHandle) {
+        const writer = await options.fileHandle.createWritable()
+        try {
+          signal?.throwIfAborted()
+          await writer.write(cached.wavBlob)
+          signal?.throwIfAborted()
+          await writer.close()
+        } catch (error) {
+          await writer.abort().catch(() => undefined)
+          throw error
+        }
+      }
+      return { blob: cached.wavBlob, fromCache: true, retained: true, sampled: true }
     }
   }
   const startSeconds = Math.max(0, options?.startSeconds ?? 0)
@@ -265,32 +295,44 @@ export async function exportPianoWav(
     endSeconds,
   }
   options?.onProgress?.(0.04, `正在准备 ${layerLabel} 钢琴采样…`)
+  const expected = Math.round((endSeconds - startSeconds) * SYNTH_RATE)
+  const header = wavHeader(expected, SYNTH_RATE)
+  const generation = pianoCacheGeneration()
   const renderChunk = await midiRenderer(song, quality, settings, signal, (msg) => options?.onProgress?.(0.08, msg))
-  const chunkSpan = 10
-  const total = Math.max(0.1, endSeconds - startSeconds)
-  const pcmChunks: Array<{ left: Float32Array; right: Float32Array }> = []
-  let totalFrames = 0
-  for (let t = startSeconds; t < endSeconds - 1e-4; t += chunkSpan) {
+  const retain = isFullTrack && renderChunk.sampled && expected * 12 + 44 <= AUDIO_BUDGET
+  const chunks: Array<{ left: Float32Array; right: Float32Array }> = []
+  const parts: BlobPart[] = [header]
+  const writer = await options?.fileHandle?.createWritable()
+  try {
     signal?.throwIfAborted()
-    const next = Math.min(endSeconds, t + chunkSpan)
-    const buf = await renderChunk(t, next)
-    const left = new Float32Array(buf.getChannelData(0))
-    const right = new Float32Array(buf.getChannelData(1))
-    pcmChunks.push({ left, right })
-    totalFrames += Math.min(left.length, right.length)
-    const frac = Math.min(0.95, 0.1 + ((next - startSeconds) / total) * 0.85)
-    options?.onProgress?.(frac, `正在合成 ${layerLabel} 钢琴音频… ${Math.round(frac * 100)}%`)
+    if (writer) await writer.write(header)
+    for (let first = 0; first < expected; first += SYNTH_RATE * 10) {
+      signal?.throwIfAborted()
+      const last = Math.min(expected, first + SYNTH_RATE * 10)
+      const buf = await renderChunk(startSeconds + first / SYNTH_RATE, startSeconds + last / SYNTH_RATE)
+      if (buf.length !== last - first) throw new Error('合成音频长度异常，请重试。')
+      const chunk = { left: buf.getChannelData(0), right: buf.getChannelData(1) }
+      const pcm = encodeWavChunk(chunk)
+      if (writer) await writer.write(pcm)
+      if (!writer || retain) parts.push(pcm)
+      if (retain) chunks.push(chunk)
+      const progress = last / expected
+      options?.onProgress?.(0.1 + progress * 0.88, '正在合成钢琴音频… ' + Math.round(progress * 100) + '%')
+      await new Promise<void>(resolve => setTimeout(resolve, 0))
+    }
+    signal?.throwIfAborted()
+    if (writer) await writer.close()
+    const blob = options?.fileHandle ? await options.fileHandle.getFile() : new Blob(parts, { type: 'audio/wav' })
+    const retained = retain && generation === pianoCacheGeneration()
+    if (retained) {
+      // Keep an immutable Blob, never a File backed by a user-editable path.
+      const wavBlob = writer ? new Blob(parts, { type: 'audio/wav' }) : blob
+      setCachedPianoAudio(song, quality, { sampleRate: SYNTH_RATE, totalFrames: expected, chunks, wavBlob })
+    }
+    options?.onProgress?.(1, retained ? '钢琴音频已导出并缓存' : '钢琴音频已导出')
+    return { blob, fromCache: false, retained, sampled: renderChunk.sampled }
+  } catch (error) {
+    await writer?.abort().catch(() => undefined)
+    throw error
   }
-  options?.onProgress?.(0.98, '正在封装 16-bit WAV 音频…')
-  const blob = encodeStereoWav16(pcmChunks, SYNTH_RATE)
-  if (isFullTrack) {
-    setCachedPianoAudio(song, quality, {
-      sampleRate: SYNTH_RATE,
-      totalFrames,
-      chunks: pcmChunks,
-      wavBlob: blob,
-    })
-  }
-  options?.onProgress?.(1, `${layerLabel} WAV 音频已导出并缓存`)
-  return { blob, fromCache: false }
 }

@@ -29,6 +29,7 @@ export function PianoRollPreview({
   zoom = 1,
   highlightRange = null,
   playheadSeconds = null,
+  playheadRef,
   onSeekAudition,
 }: {
   raw: ParsedMidi | null
@@ -38,6 +39,7 @@ export function PianoRollPreview({
   zoom?: number
   highlightRange?: PianoRollHighlight | null
   playheadSeconds?: number | null
+  playheadRef?: React.RefObject<HTMLDivElement | null>
   onSeekAudition?: (seconds: number) => void
 }) {
   const scrollRef = useRef<HTMLDivElement>(null)
@@ -53,22 +55,29 @@ export function PianoRollPreview({
     const scrollEl = scrollRef.current
     const canvas = canvasRef.current
     if (!scrollEl || !canvas) return
+    const host = canvas.parentElement!
+    let frame = 0
     const draw = () => {
+      frame = 0
       const rect = scrollEl.getBoundingClientRect()
       const viewportW = Math.max(240, rect.width)
       const w = Math.round(viewportW * safeZoom)
       const dpr = Math.min(2, window.devicePixelRatio || 1)
       const previewHeight = Math.min(height, Math.max(168, Math.round(viewportW * 0.56)))
-      canvas.width = Math.max(1, Math.round(w * dpr))
-      canvas.height = Math.round(previewHeight * dpr)
-      canvas.style.width = `${w}px`
+      host.style.width = w + 'px'
+      const left = scrollEl.scrollLeft
+      const width = Math.max(1, Math.round(viewportW * dpr))
+      const pixelsHigh = Math.round(previewHeight * dpr)
+      if (canvas.width !== width) canvas.width = width
+      if (canvas.height !== pixelsHigh) canvas.height = pixelsHigh
+      canvas.style.width = viewportW + "px"
       canvas.style.height = `${previewHeight}px`
       const ctx = canvas.getContext('2d')
       if (!ctx) return
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
+      ctx.setTransform(dpr, 0, 0, dpr, -left * dpr, 0)
       const h = previewHeight
       ctx.fillStyle = '#0e1920'
-      ctx.fillRect(0, 0, w, h)
+      ctx.fillRect(left, 0, viewportW, h)
       const song = preview ?? raw
       const dur = Math.max(1, song?.duration ?? 1)
       metricsRef.current = { width: w, duration: dur }
@@ -112,27 +121,16 @@ export function PianoRollPreview({
         for (const n of notes) {
           const x = (n.start / dur) * w
           const nw = Math.max(2, ((n.end - n.start) / dur) * w)
+          if (x > left + viewportW || x + nw < left) continue
           const y = h - ((n.pitch - minP) / (maxP - minP)) * (h - 20) - 10
           ctx.globalAlpha = ghost ? 0.22 : 0.92
           ctx.fillStyle = ghost ? '#9fb4bf' : noteHandColor(n)
           ctx.fillRect(x, y - 2.6, nw, 5.2)
         }
       }
-      if (raw) drawNotes(raw.notes, showGhost && !!preview && preview.notes !== raw.notes)
-      if (preview && (!showGhost || preview.notes !== raw?.notes)) drawNotes(preview.notes, false)
+      if (showGhost && raw && preview && preview.notes !== raw.notes) drawNotes(raw.notes, true)
+      if (song) drawNotes(song.notes, false)
       ctx.globalAlpha = 1
-
-      if (typeof playheadSeconds === 'number' && Number.isFinite(playheadSeconds) && playheadSeconds >= 0) {
-        const px = Math.max(0, Math.min(w, (playheadSeconds / dur) * w))
-        ctx.fillStyle = 'rgba(248, 113, 113, 0.95)'
-        ctx.fillRect(px - 1, 0, 2, h)
-        ctx.beginPath()
-        ctx.moveTo(px - 5, 0)
-        ctx.lineTo(px + 5, 0)
-        ctx.lineTo(px, 7)
-        ctx.closePath()
-        ctx.fill()
-      }
 
       ctx.fillStyle = 'rgba(255,255,255,0.44)'
       ctx.font = '11px "IBM Plex Mono", monospace'
@@ -143,10 +141,16 @@ export function PianoRollPreview({
       }
     }
     draw()
-    const ro = new ResizeObserver(draw)
+    const schedule = () => { if (!frame) frame = requestAnimationFrame(draw) }
+    scrollEl.addEventListener('scroll', schedule, { passive: true })
+    const ro = new ResizeObserver(schedule)
     ro.observe(scrollEl)
-    return () => ro.disconnect()
-  }, [raw, preview, showGhost, height, safeZoom, highlightRange, playheadSeconds])
+    return () => {
+      ro.disconnect()
+      scrollEl.removeEventListener('scroll', schedule)
+      cancelAnimationFrame(frame)
+    }
+  }, [raw, preview, showGhost, height, safeZoom, highlightRange])
 
   useEffect(() => {
     const scrollEl = scrollRef.current
@@ -219,7 +223,8 @@ export function PianoRollPreview({
     if (allowClickSeek && !wasDrag && onSeekAudition) {
       const rect = event.currentTarget.getBoundingClientRect()
       if (rect.width > 0) {
-        const ratio = Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width))
+        const x = event.clientX - rect.left + (scrollRef.current?.scrollLeft ?? 0)
+        const ratio = Math.max(0, Math.min(1, x / metricsRef.current.width))
         onSeekAudition(ratio * metricsRef.current.duration)
       }
     }
@@ -237,8 +242,12 @@ export function PianoRollPreview({
           onPointerMove={handlePointerMove}
           onPointerUp={(e) => finishPointer(e, true)}
           onPointerCancel={(e) => finishPointer(e, false)}
-          style={{ cursor: cursorStyle, touchAction: safeZoom > 1 ? 'pan-x pan-y' : undefined }}
+          style={{ position: 'sticky', left: 0, cursor: cursorStyle, touchAction: safeZoom > 1 ? 'pan-x pan-y' : undefined }}
         />
+        <div ref={playheadRef} aria-hidden="true" className="roll-playhead" style={{
+          display: playheadSeconds == null ? 'none' : 'block',
+          left: Math.min(100, (playheadSeconds ?? 0) * 100 / Math.max(1, (preview ?? raw)?.duration ?? 1)) + '%',
+        }} />
       </div>
     </div>
   )

@@ -116,7 +116,7 @@ async function checkExport() {
     trimmed.dispose()
     input.dispose()
   }
-  const { midiRenderer } = await import('/src/lib/visualizer/exportAudio.ts')
+  const { midiRenderer, exportPianoWav } = await import('/src/lib/visualizer/exportAudio.ts')
   const { pianoSampleBank } = await import('/src/lib/visualizer/pianoSamples.ts')
   const prepare = pianoSampleBank.prepareSong
   const long = { ...song, duration: 22, notes: [{ ...song.notes[0], start: 19.7, end: 21.6 }] }
@@ -134,6 +134,27 @@ async function checkExport() {
   const name = 'export-' + crypto.randomUUID() + '.mkv'
   const fileHandle = await root.getFileHandle(name, { create: true })
   try {
+    const cache = await import('/src/lib/visualizer/pianoAudioCache.ts')
+    try {
+      pianoSampleBank.prepareSong = async () => {}
+      const wav = await exportPianoWav(song, 'fast')
+      check(!wav.sampled && !wav.retained && !cache.hasCachedPianoAudio(song, 'fast'), 'fallback polluted cache')
+      const written = await exportPianoWav(song, 'fast', { fileHandle })
+      const wavBytes = new Uint8Array(await written.blob.arrayBuffer())
+      const original = new Uint8Array(await wav.blob.arrayBuffer())
+      check(original.length === wavBytes.length && original.every((v,i) => wavBytes[i] === v), 'streamed WAV differs')
+      const channel = new Float32Array(48000).fill(0.5)
+      cache.setCachedPianoAudio(song, 'fast', { sampleRate: 48000, totalFrames: 96000,
+        chunks: [{ left: channel, right: channel }, { left: channel, right: channel }], wavBlob: wav.blob })
+      const cached = await midiRenderer(song, 'fast', { ...cfg, endSeconds: 2 })
+      const slice = await cached(0.75, 1.25)
+      check(slice.length === 24000 && slice.getChannelData(1).every(v => v === 0.5), 'cached segment gap')
+      const cachedVideo = await exportWaterfallVideo({ ...base, audioBuffer: null, audio: { kind: 'synth', quality: 'fast' } })
+      check(cachedVideo.size > 1000, 'cached audio mux')
+    } finally {
+      pianoSampleBank.prepareSong = prepare
+      cache.clearCachedPianoAudio()
+    }
     const streamed = await exportWaterfallVideo({ ...base, fileHandle })
     const input = read(streamed)
     check(streamed.size > 1000 && await input.getPrimaryAudioTrack() && await input.getPrimaryVideoTrack(), 'streamed MKV')

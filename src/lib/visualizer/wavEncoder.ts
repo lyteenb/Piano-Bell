@@ -5,6 +5,11 @@ export function encodeStereoWav16(
 ): Blob {
   let totalFrames = 0
   for (const chunk of chunks) totalFrames += Math.min(chunk.left.length, chunk.right.length)
+  return new Blob([wavHeader(totalFrames, sampleRate), ...chunks.map(encodeWavChunk)], { type: 'audio/wav' })
+}
+
+export function wavHeader(totalFrames: number, sampleRate: number) {
+  if (totalFrames > (0xffffffff - 36) / 4) throw new Error('音频超过标准 WAV 的 4 GB 上限，请缩短区间。')
   const numChannels = 2
   const bitsPerSample = 16
   const blockAlign = (numChannels * bitsPerSample) >> 3
@@ -29,17 +34,17 @@ export function encodeStereoWav16(
   writeStr(36, 'data')
   view.setUint32(40, dataSize, true)
 
-  const parts: BlobPart[] = [header]
-  for (const chunk of chunks) {
-    const frames = Math.min(chunk.left.length, chunk.right.length)
-    const pcm = new Int16Array(frames * 2)
-    for (let i = 0; i < frames; i++) {
-      const l = Math.max(-1, Math.min(1, chunk.left[i]))
-      const r = Math.max(-1, Math.min(1, chunk.right[i]))
-      pcm[i * 2] = l < 0 ? Math.round(l * 32768) : Math.round(l * 32767)
-      pcm[i * 2 + 1] = r < 0 ? Math.round(r * 32768) : Math.round(r * 32767)
-    }
-    parts.push(pcm.buffer)
+  return header
+}
+
+export function encodeWavChunk(chunk: { left: Float32Array; right: Float32Array }) {
+  const frames = Math.min(chunk.left.length, chunk.right.length)
+  const pcm = new Int16Array(frames * 2)
+  for (let i = 0; i < frames; i++) {
+    const l = Math.max(-1, Math.min(1, chunk.left[i]))
+    const r = Math.max(-1, Math.min(1, chunk.right[i]))
+    pcm[i * 2] = l < 0 ? Math.round(l * 32768) : Math.round(l * 32767)
+    pcm[i * 2 + 1] = r < 0 ? Math.round(r * 32768) : Math.round(r * 32767)
   }
-  return new Blob(parts, { type: 'audio/wav' })
+  return new Blob([pcm.buffer])
 }

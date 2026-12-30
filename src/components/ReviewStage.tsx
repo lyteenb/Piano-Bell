@@ -57,8 +57,7 @@ import type {
   TrimOverlapsOptions,
 } from '../lib/types'
 import { useChords } from '../lib/useChords'
-import { analyzeMeasureQuality } from '../lib/pmc/measureQuality'
-import { routeQualityRepairs } from '../lib/pmc/repairStrategy'
+import { useQuality } from '../lib/useQuality'
 import { resolveScoreBars, scoreBeatToPerformanceTime } from '../lib/scoreSync'
 import { PlaybackEngine } from '../lib/visualizer/playback'
 import { InfoTip } from './InfoTip'
@@ -238,6 +237,8 @@ export function ReviewStage({
   const [auditionTime, setAuditionTime] = useState<number | null>(null)
   const auditionEngineRef = useRef<PlaybackEngine | null>(null)
   const auditionRafRef = useRef(0)
+  const playheadRef = useRef<HTMLDivElement>(null)
+  const auditionClock = useRef<HTMLSpanElement>(null)
 
   const stopAudition = () => {
     if (auditionRafRef.current) {
@@ -245,6 +246,7 @@ export function ReviewStage({
       auditionRafRef.current = 0
     }
     auditionEngineRef.current?.pause()
+    if (auditionEngineRef.current) setAuditionTime(auditionEngineRef.current.getTime())
     setAuditionPlaying(false)
   }
 
@@ -294,7 +296,12 @@ export function ReviewStage({
         setAuditionPlaying(false)
         return
       }
-      setAuditionTime(eng.tick())
+      const position = eng.tick()
+      if (playheadRef.current) playheadRef.current.style.left = Math.min(100, position * 100 / Math.max(1, song.duration)) + '%'
+      const clock = auditionClock.current
+      const label = formatDuration(position)
+      if (clock && clock.textContent !== label) clock.textContent = label
+      if (!eng.isPlaying()) setAuditionTime(position)
       auditionRafRef.current = requestAnimationFrame(tick)
     }
     auditionRafRef.current = requestAnimationFrame(tick)
@@ -483,21 +490,9 @@ export function ReviewStage({
         : '原始演奏 MIDI'
 
   // Lazy diagnostics: only compute when the corresponding right-hand tab is active
-  const qualityBundle = useMemo(() => {
-    if (sideTab !== 'quality' || !activeMidi || !activeMidi.notes.length) return null
-    const report = analyzeMeasureQuality(activeMidi, activeMidi.notes, cleanup.handSplit, duet?.musicxml)
-    const routed = routeQualityRepairs(activeMidi, activeMidi.notes, cleanup.handSplit, report)
-    const routedByMeasure = new Map<number, typeof routed>()
-    for (const item of routed) {
-      const list = routedByMeasure.get(item.measure) ?? []
-      list.push(item)
-      routedByMeasure.set(item.measure, list)
-    }
-    const flagged = report.measures
-      .filter((m) => m.issues.length > 0)
-      .sort((a, b) => b.riskScore - a.riskScore || a.measure - b.measure)
-    return { report, flagged, routedByMeasure }
-  }, [sideTab, activeMidi, cleanup.handSplit, duet?.musicxml])
+  const { bundle: qualityBundle, failed: qualityFailed } = useQuality(
+    sideTab === 'quality', activeMidi, cleanup.handSplit, duet?.musicxml, expandedMeasure,
+  )
 
   const { segments: chordSegments, pending, failed } = useChords(sideTab === 'chords' ? activeMidi : null)
 
@@ -539,7 +534,7 @@ export function ReviewStage({
   const bpmSummary = report?.bpmFix
 
   return (
-    <div className="stage-scroll">
+    <div className="stage-scroll lazy-reveal">
       <div className="stage-shell">
         <div className="review-grid">
           <div className="review-main">
@@ -590,7 +585,7 @@ export function ReviewStage({
                       else startAuditionAt(auditionTime ?? 0, null)
                     }}
                   >
-                    {auditionPlaying ? `停止试听 · ${formatDuration(auditionTime ?? 0)}` : highlightRange ? `循环试听${highlightRange.label ?? '选中区段'}` : '快速试听'}
+                    {auditionPlaying ? <>停止试听 · <span ref={auditionClock}>{formatDuration(auditionTime ?? 0)}</span></> : highlightRange ? `循环试听${highlightRange.label ?? '选中区段'}` : '快速试听'}
                   </Button>
                   {highlightRange && (
                     <Badge
@@ -626,7 +621,7 @@ export function ReviewStage({
                 height={300}
                 zoom={rollZoom}
                 highlightRange={highlightRange}
-                playheadSeconds={auditionTime}
+                playheadRef={playheadRef} playheadSeconds={auditionTime}
                 onSeekAudition={(sec) => { setHighlightRange(null); startAuditionAt(sec, null) }}
               />
               <Group justify="space-between" mt="sm" gap="xs" wrap="wrap">
@@ -1522,7 +1517,7 @@ export function ReviewStage({
                   {!qualityBundle && (
                     <div className="empty-note">
                       <IconSparkles size={22} />
-                      <span>暂无可分析的 MIDI 音符</span>
+                      <span>{qualityFailed ? '诊断线程不可用，请重新打开整理页。' : activeMidi?.notes.length ? '正在分析小节质量…' : '暂无可分析的 MIDI 音符'}</span>
                     </div>
                   )}
                   {qualityBundle && (
@@ -1601,6 +1596,9 @@ export function ReviewStage({
                                       ),
                                     )}
                                   </Group>
+                                  {isOpen && !qualityBundle.routedByMeasure.has(m.measure) && (
+                                    <small>{qualityFailed ? '无法生成建议' : '正在分析本小节的修复建议…'}</small>
+                                  )}
                                   {isOpen && routed.length > 0 && (
                                     <div className="pmc-repair-box">
                                       {routed.map((r, rIdx) => (

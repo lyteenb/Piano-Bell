@@ -3,7 +3,7 @@ import { ActionIcon, Alert, Badge, Button, Group, Loader, Modal, SegmentedContro
 import {
   IconAlertCircle, IconFileMusic, IconPlayerPause, IconPlayerPlay, IconRotateClockwise,
 } from '@tabler/icons-react'
-import { parseMidiFile } from '../lib/midi'
+import { runMidiTask } from '../lib/midiTasks'
 import { DEFAULT_ENGRAVING_CONFIG, type EngravingConfig, type ParsedMidi, type PianoQuality } from '../lib/types'
 import { PlaybackEngine } from '../lib/visualizer/playback'
 import { DuetOptionsPanel } from './DuetOptionsPanel'
@@ -78,9 +78,8 @@ export function MidiPreviewModal({ duetReady, opened, file, pianoQuality, onPian
     setSkipDuet(false)
     setEngravingConfig({ ...DEFAULT_ENGRAVING_CONFIG })
 
-    void file.arrayBuffer().then((buffer) => {
-      if (cancelled) return
-      const midi = parseMidiFile(buffer, file.name)
+    const controller = new AbortController()
+    void runMidiTask({ kind: 'parse', file }, controller.signal).then((midi) => {
       if (cancelled) return
       const engine = new PlaybackEngine()
       engine.setPianoQuality(pianoQualityRef.current)
@@ -98,6 +97,7 @@ export function MidiPreviewModal({ duetReady, opened, file, pianoQuality, onPian
 
     return () => {
       cancelled = true
+      controller.abort()
       engineRef.current?.dispose()
       engineRef.current = null
     }

@@ -41,7 +41,7 @@ for (const prefix of ['opensheetmusicdisplay', 'scorePdf-', 'WaterfallStage-', '
 }
 const manifest = JSON.parse(read('manifest.webmanifest'))
 assert.equal(manifest.name, 'Piano Bell')
-assert.ok(read('sw.js').includes('piano-bell-shell-v1'), 'Service worker shell should exist')
+assert.ok(read('sw.js').includes('piano-bell-shell-v2'), 'Service worker shell should exist')
 assert.ok(read('icon.svg').includes('<svg'), 'PWA SVG icon should exist')
 
 const engraving = readdirSync(join(assets, 'assets')).find(name => name.startsWith('engraving.worker-') && name.endsWith('.js'))

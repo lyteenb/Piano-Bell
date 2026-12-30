@@ -1,3 +1,4 @@
+import { SAMPLE_BUDGET, clearCachedPianoAudio } from './pianoAudioCache'
 import { useSyncExternalStore } from 'react'
 import { getModelSources } from '../modelSource'
 import { getSmallFile } from '../modelTransfer'
@@ -209,6 +210,7 @@ export class PianoSampleBank {
   }
   private listeners = new Set<() => void>()
   private status: PianoSampleStatus = INITIAL_STATUS
+  private sourceRevision = 0
   private generation = 0
   private lastPlanByQuality: Partial<Record<PianoQuality, { song: ParsedMidi; plan: PianoSongPlan }>> = {}
   private preparePromise: Promise<PianoSampleStatus> | null = null
@@ -249,9 +251,11 @@ export class PianoSampleBank {
   }
 
   private async loadManifest(): Promise<PianoSampleManifest> {
+    const revision = this.sourceRevision
     const cached = await getSmallFile('pianoBase', getModelSources().pianoBase, MANIFEST_FILE, 0, false)
     const parsed = JSON.parse(new TextDecoder().decode(cached.bytes)) as unknown
     if (!isPianoManifest(parsed)) throw new Error('钢琴采样 manifest.json 格式无效')
+    if (revision !== this.sourceRevision) throw new Error('钢琴音源已切换，请重新加载')
     this.manifest = parsed
     return parsed
   }
@@ -276,15 +280,21 @@ export class PianoSampleBank {
     return plan
   }
 
+  // Both quality pools share a byte budget. Never evict voices required by the active plan.
   private pruneDecoded(quality: PianoQuality): void {
-    const pool = this.decodedByQuality[quality]
-    const active = this.activeKeysByQuality[quality]
-    // Keep up to 420 decoded buffers per quality so switching songs/stages stays instant
-    if (pool.size <= 420) return
-    for (const key of [...pool.keys()]) {
-      if (!active.has(key)) {
+    const other = quality === 'fast' ? 'high' : 'fast'
+    const size = (b: AudioBuffer) => b.length * b.numberOfChannels * 4
+    let used = 0
+    for (const pool of Object.values(this.decodedByQuality)) {
+      for (const buffer of pool.values()) used += size(buffer)
+    }
+    for (const layer of [other, quality] as const) {
+      const pool = this.decodedByQuality[layer]
+      for (const [key, buffer] of pool) {
+        if (used <= SAMPLE_BUDGET) return
+        if (layer === quality && this.activeKeysByQuality[layer].has(key)) continue
         pool.delete(key)
-        if (pool.size <= 360) break
+        used -= size(buffer)
       }
     }
   }
@@ -315,6 +325,7 @@ export class PianoSampleBank {
         }
         try {
           const result = await promise
+          if (generation !== this.generation) return
           if (!pool.has(spec.key)) {
             pool.set(spec.key, result.buffer)
           }
@@ -346,6 +357,7 @@ export class PianoSampleBank {
       const alreadyBytes = alreadyLoaded.reduce((sum, spec) => sum + spec.bytes, 0)
       if (alreadyLoaded.length === plan.specs.length) {
         this.activeKeysByQuality[plan.quality] = new Set(plan.keys)
+        this.pruneDecoded(plan.quality)
         this.updateStatus({
           state: 'ready',
           quality: plan.quality,
@@ -359,7 +371,8 @@ export class PianoSampleBank {
         })
         return this.status
       }
-      this.activeKeysByQuality[plan.quality] = new Set([...this.activeKeysByQuality[plan.quality], ...plan.keys])
+      this.activeKeysByQuality[plan.quality] = new Set(plan.keys)
+      this.pruneDecoded(plan.quality)
       this.updateStatus({
         state: 'loading',
         quality: plan.quality,
@@ -458,7 +471,9 @@ export class PianoSampleBank {
   }
 
   async clear(): Promise<void> {
+    this.sourceRevision += 1
     this.generation += 1
+    clearCachedPianoAudio()
     this.decodedByQuality.fast.clear()
     this.decodedByQuality.high.clear()
     this.inFlightByQuality.fast.clear()

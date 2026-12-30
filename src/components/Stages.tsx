@@ -19,7 +19,7 @@ import { InfoTip } from './InfoTip'
 import { OfflineDinoGame } from './OfflineDinoGame'
 import { PianoSampleStatusLine } from './PianoSampleStatusLine'
 import type { ScorePageInfo, ScoreViewHandle } from './ScoreView'
-import { preloadAudioExporter, preloadPdfExporter, preloadScoreView } from '../lib/stagePreload'
+import { allowPrefetch, preloadAudioExporter, preloadPdfExporter, preloadScoreView } from '../lib/stagePreload'
 const ScoreView = lazy(() => preloadScoreView().then((m) => ({ default: m.ScoreView })))
 import { findPageForMeasure } from '../lib/scorePdfLayout'
 import { resolveScoreBars, scoreBeatToPerformanceTime } from '../lib/scoreSync'
@@ -392,6 +392,10 @@ export function ScoreStage({ chordsPending, canSplitHandSolo = false, duet, duet
     }
   }, [loopEnabled, loopStartBar, loopEndBar, duet, bars])
 
+  const [streamWav, setStreamWav] = useState(false)
+  const wavPicker = typeof window !== 'undefined' && (window as Window & {
+    showSaveFilePicker?: (options: { suggestedName: string }) => Promise<FileSystemFileHandle>
+  }).showSaveFilePicker
   const handleExportPianoWav = async () => {
     if (!song || wavExporting) return
     const ac = new AbortController()
@@ -400,25 +404,29 @@ export function ScoreStage({ chordsPending, canSplitHandSolo = false, duet, duet
     setWavProgress(0.03)
     setWavProgressText('正在准备钢琴采样…')
     try {
+      const name = safeDownloadBase(song.name || 'piano') + (pianoQuality === 'high' ? '_16L.wav' : '_8L.wav')
+      const fileHandle = streamWav && wavPicker ? await wavPicker.call(window, { suggestedName: name }) : undefined
+      ac.signal.throwIfAborted()
       const { exportPianoWav } = await preloadAudioExporter()
-      const { blob, fromCache } = await exportPianoWav(song, pianoQuality, {
+      const { blob, fromCache, retained, sampled } = await exportPianoWav(song, pianoQuality, {
+        fileHandle,
         signal: ac.signal,
         onProgress: (p, msg) => {
           setWavProgress(p)
           setWavProgressText(msg)
         },
       })
-      const base = safeDownloadBase(song.name || 'piano')
-      downloadBlob(blob, `${base}_${pianoQuality === 'high' ? '16L' : '8L'}.wav`)
+      if (!fileHandle) downloadBlob(blob, name)
       notifications.show({
         color: 'teal',
-        title: fromCache ? '已从缓存直接导出 WAV' : '钢琴音频已导出并缓存',
+        title: fromCache ? '已从缓存直接导出 WAV' : retained ? '钢琴音频已导出并缓存' : '钢琴音频已导出',
         message: fromCache
           ? '已复用本次会话的合成缓存，无需重新合成。'
-          : '已保存 48kHz 16-bit 立体声 WAV，再次导出或切换页面将直接复用缓存。',
+          : !sampled ? '采样不可用，本次使用内置合成器，不会复用于之后的导出。'
+          : retained ? '已保存 48 kHz 立体声 WAV，可在本次会话中复用。' : '已分段合成。为节省内存，本次未缓存整曲。',
       })
     } catch (err) {
-      if (!ac.signal.aborted) {
+      if (!ac.signal.aborted && !(err instanceof DOMException && err.name === 'AbortError')) {
         notifications.show({ color: 'red', title: '导出音频失败', message: err instanceof Error ? err.message : String(err) })
       }
     } finally {
@@ -621,17 +629,36 @@ export function ScoreStage({ chordsPending, canSplitHandSolo = false, duet, duet
         <Button variant="default" onClick={onExportScoreMidi} leftSection={<IconFileMusic size={15} />}>{midiExportLabel}</Button>
         {song && (
           <div className="wav-export-block">
-            <Button
-              fullWidth
-              variant="default"
-              disabled={wavExporting}
-              onMouseEnter={() => void preloadAudioExporter().catch(() => undefined)} onFocus={() => void preloadAudioExporter().catch(() => undefined)} onClick={handleExportPianoWav}
-              leftSection={<IconWaveSine size={15} />}
-              styles={{ section: { flexShrink: 0 }, inner: { gap: 6 } }}
-              rightSection={wavCached && !wavExporting ? <Badge size="xs" variant="light" color="teal" px={6} styles={{ root: { flexShrink: 0 }, label: { overflow: 'visible' } }}>已缓存</Badge> : undefined}
-            >
-              {wavExporting ? `合成中 ${Math.round(wavProgress * 100)}%` : `导出钢琴 WAV (${pianoQuality === 'high' ? '16层' : '8层'})`}
-            </Button>
+            <div className="wav-export-row">
+              <Button
+                className="wav-export-button" data-picker={wavPicker ? true : undefined}
+                variant="default"
+                disabled={wavExporting}
+                onMouseEnter={() => allowPrefetch() && void preloadAudioExporter().catch(() => undefined)} onFocus={() => allowPrefetch() && void preloadAudioExporter().catch(() => undefined)} onClick={handleExportPianoWav}
+                leftSection={<IconWaveSine size={15} />}
+                styles={{ section: { flexShrink: 0 }, inner: { gap: 2 } }}
+                rightSection={wavCached && !wavExporting ? <Badge size="xs" variant="light" color="teal" px={6} styles={{ root: { flexShrink: 0 }, label: { overflow: 'visible' } }}>已缓存</Badge> : undefined}
+              >
+                {wavExporting ? `合成中 ${Math.round(wavProgress * 100)}%` : `导出钢琴 WAV (${pianoQuality === 'high' ? '16层' : '8层'})`}
+              </Button>
+              {wavPicker && (
+                <Popover width={288} position="bottom-end" withArrow shadow="md" trapFocus returnFocus withinPortal zIndex={400}>
+                  <Popover.Target>
+                    <ActionIcon className="info-tip-trigger" size={28} radius="xl" variant="subtle"
+                      color={streamWav ? 'felt' : 'gray'} aria-label="WAV 保存方式" data-streaming={streamWav || undefined}>
+                      <IconAlertCircle size={18} stroke={1.8} />
+                    </ActionIcon>
+                  </Popover.Target>
+                  <Popover.Dropdown className="info-tip-panel">
+                    <Switch size="sm" color="felt" label="直接写入文件" checked={streamWav} disabled={wavExporting}
+                      onChange={e => setStreamWav(e.currentTarget.checked)} />
+                    <Text size="xs" c="dimmed" mt="xs" lh={1.65}>
+                      默认在合成完成后下载 WAV。开启后先选择保存位置，边合成边写入，长曲目更省内存。
+                    </Text>
+                  </Popover.Dropdown>
+                </Popover>
+              )}
+            </div>
             {wavExporting && (
               <div className="wav-export-progress">
                 <Group justify="space-between" gap={6} wrap="nowrap" mb={4}>
@@ -832,7 +859,7 @@ export function ScoreStage({ chordsPending, canSplitHandSolo = false, duet, duet
               className="score-pdf-cta"
               disabled={chordsPending} loading={preparingPdf}
               leftSection={<IconFileTypePdf size={22} />}
-              onMouseEnter={() => void preloadPdfExporter().catch(() => undefined)} onFocus={() => void preloadPdfExporter().catch(() => undefined)} onClick={handleExportPdf}
+              onMouseEnter={() => allowPrefetch() && void preloadPdfExporter().catch(() => undefined)} onFocus={() => allowPrefetch() && void preloadPdfExporter().catch(() => undefined)} onClick={handleExportPdf}
             >
               {preparingPdf ? (pdfStatus || '正在生成 PDF…') : `导出 A4 乐谱 PDF（${pageInfo.totalPages} 页）`}
             </Button>

@@ -56,53 +56,20 @@ export function preloadAudioExporter() {
   return audioExportPromise
 }
 
-export function preloadModeChunk(mode: AppMode): void {
+export function allowPrefetch(): boolean {
+  if (typeof navigator === 'undefined' || !navigator.onLine) return false
+  const conn = (navigator as Navigator & { connection?: { saveData?: boolean; effectiveType?: string } }).connection
+  return !conn?.saveData && !['slow-2g', '2g', '3g'].includes(conn?.effectiveType ?? '')
+}
+
+export function preloadModeChunk(mode: AppMode, withScore = false): void {
+  if (!allowPrefetch()) return
   if (mode === 'review') void preloadReviewStage().catch(() => undefined)
-  else if (mode === 'score') void preloadScoreView().catch(() => undefined)
-  else if (mode === 'perform') {
-    void preloadWaterfallStage().catch(() => undefined)
-    void preloadScoreView().catch(() => undefined)
-  }
+  if (mode === 'perform') void preloadWaterfallStage().catch(() => undefined)
+  if (withScore && (mode === 'score' || mode === 'perform')) void preloadScoreView().catch(() => undefined)
 }
 
-export function preloadAllStageChunks(): void {
-  void preloadReviewStage().catch(() => undefined)
-  void preloadWaterfallStage().catch(() => undefined)
-  void preloadScoreView().catch(() => undefined)
-}
-
-/** Staggered idle prefetch after First Paint so Cloudflare stage switches feel instant without slowing initial load. */
-export function scheduleIdleStagePrefetch(): () => void {
-  if (typeof window === 'undefined') return () => undefined
-  const conn = (navigator as Navigator & { connection?: { saveData?: boolean } }).connection
-  if (conn?.saveData) return () => undefined
-
-  let cancelled = false
-  let scoreTimer = 0
-  const run = () => {
-    if (cancelled) return
-    void preloadReviewStage().catch(() => undefined)
-    void preloadWaterfallStage().catch(() => undefined)
-    scoreTimer = window.setTimeout(() => {
-      if (!cancelled) void preloadScoreView().catch(() => undefined)
-    }, 650)
-  }
-
-  const w = window as Window & {
-    requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number
-    cancelIdleCallback?: (id: number) => void
-  }
-  let idleId = 0
-  let fallbackTimer = 0
-  if (typeof w.requestIdleCallback === 'function') {
-    idleId = w.requestIdleCallback(run, { timeout: 1800 })
-  } else {
-    fallbackTimer = window.setTimeout(run, 1000)
-  }
-  return () => {
-    cancelled = true
-    if (idleId && typeof w.cancelIdleCallback === 'function') w.cancelIdleCallback(idleId)
-    if (fallbackTimer) window.clearTimeout(fallbackTimer)
-    if (scoreTimer) window.clearTimeout(scoreTimer)
-  }
+export function preloadForFile(): void {
+  preloadModeChunk('review')
+  preloadModeChunk('perform')
 }

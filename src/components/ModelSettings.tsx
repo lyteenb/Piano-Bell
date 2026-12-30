@@ -33,6 +33,24 @@ const checks: [keyof BrowserSupport, string, string][] = [
 ]
 
 function Device({ support, library }: Pick<Props, 'support' | 'library'>) {
+  const [offlineReady, setOfflineReady] = useState(false)
+  useEffect(() => {
+    if (!('serviceWorker' in navigator)) return
+    const sw = navigator.serviceWorker
+    const check = () => sw.controller?.postMessage('shell-status')
+    const receive = (event: MessageEvent) => {
+      if (event.source === sw.controller && event.data?.type === 'shell-status') setOfflineReady(event.data.available)
+    }
+    sw.addEventListener('message', receive)
+    sw.addEventListener('controllerchange', check)
+    window.addEventListener('focus', check)
+    check()
+    return () => {
+      sw.removeEventListener('message', receive)
+      sw.removeEventListener('controllerchange', check)
+      window.removeEventListener('focus', check)
+    }
+  }, [])
   const { storage, inventory } = library
   const available = storage?.quota === undefined ? undefined : Math.max(0, storage.quota - (storage.usage ?? 0))
   const need = packs.reduce((sum, pack, i) => {
@@ -53,6 +71,7 @@ function Device({ support, library }: Pick<Props, 'support' | 'library'>) {
       </Accordion.Control>
       <Accordion.Panel>
         <Stack gap="xs">
+          <Text size="xs" c="dimmed">{offlineReady ? '首页已可离线打开。未加载的功能、模型和音源仍需联网。' : '首页离线资源尚未就绪，请保持联网。'}</Text>
           {checks.map(([key, name, feature]) => {
             const result = support?.[key]
             return <Group justify="space-between" key={key} gap={6} wrap="nowrap">
