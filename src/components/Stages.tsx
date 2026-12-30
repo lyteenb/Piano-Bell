@@ -19,7 +19,8 @@ import { InfoTip } from './InfoTip'
 import { OfflineDinoGame } from './OfflineDinoGame'
 import { PianoSampleStatusLine } from './PianoSampleStatusLine'
 import type { ScorePageInfo, ScoreViewHandle } from './ScoreView'
-const ScoreView = lazy(() => import('./ScoreView').then((m) => ({ default: m.ScoreView })))
+import { preloadAudioExporter, preloadPdfExporter, preloadScoreView } from '../lib/stagePreload'
+const ScoreView = lazy(() => preloadScoreView().then((m) => ({ default: m.ScoreView })))
 import { findPageForMeasure } from '../lib/scorePdfLayout'
 import { resolveScoreBars, scoreBeatToPerformanceTime } from '../lib/scoreSync'
 import { PlaybackEngine } from '../lib/visualizer/playback'
@@ -399,7 +400,7 @@ export function ScoreStage({ chordsPending, canSplitHandSolo = false, duet, duet
     setWavProgress(0.03)
     setWavProgressText('正在准备钢琴采样…')
     try {
-      const { exportPianoWav } = await import('../lib/visualizer/exportAudio')
+      const { exportPianoWav } = await preloadAudioExporter()
       const { blob, fromCache } = await exportPianoWav(song, pianoQuality, {
         signal: ac.signal,
         onProgress: (p, msg) => {
@@ -577,7 +578,7 @@ export function ScoreStage({ chordsPending, canSplitHandSolo = false, duet, duet
       const title = duet.report && typeof (duet.report as any).summary?.title === 'string'
         ? String((duet.report as any).summary.title)
         : (song?.name || 'Piano-Score')
-      const { exportScoreToPdf } = await import('../lib/scorePdf')
+      const { exportScoreToPdf } = await preloadPdfExporter()
       const res = await exportScoreToPdf({
         musicxml: duet.musicxml,
         title,
@@ -624,7 +625,7 @@ export function ScoreStage({ chordsPending, canSplitHandSolo = false, duet, duet
               fullWidth
               variant="default"
               disabled={wavExporting}
-              onClick={handleExportPianoWav}
+              onMouseEnter={() => void preloadAudioExporter().catch(() => undefined)} onFocus={() => void preloadAudioExporter().catch(() => undefined)} onClick={handleExportPianoWav}
               leftSection={<IconWaveSine size={15} />}
               styles={{ section: { flexShrink: 0 }, inner: { gap: 6 } }}
               rightSection={wavCached && !wavExporting ? <Badge size="xs" variant="light" color="teal" px={6} styles={{ root: { flexShrink: 0 }, label: { overflow: 'visible' } }}>已缓存</Badge> : undefined}
@@ -831,7 +832,7 @@ export function ScoreStage({ chordsPending, canSplitHandSolo = false, duet, duet
               className="score-pdf-cta"
               disabled={chordsPending} loading={preparingPdf}
               leftSection={<IconFileTypePdf size={22} />}
-              onClick={handleExportPdf}
+              onMouseEnter={() => void preloadPdfExporter().catch(() => undefined)} onFocus={() => void preloadPdfExporter().catch(() => undefined)} onClick={handleExportPdf}
             >
               {preparingPdf ? (pdfStatus || '正在生成 PDF…') : `导出 A4 乐谱 PDF（${pageInfo.totalPages} 页）`}
             </Button>

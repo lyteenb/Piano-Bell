@@ -29,7 +29,8 @@ import { encoderSupport, videoCapability, type VideoOptions, exportFrameCount, e
 import { LOSSLESS_KBPS } from '../lib/visualizer/exportAudio'
 import { PianoSampleStatusLine } from './PianoSampleStatusLine'
 import type { ScoreViewHandle } from './ScoreView'
-const ScoreView = lazy(() => import('./ScoreView').then((m) => ({ default: m.ScoreView })))
+import { preloadScoreView } from '../lib/stagePreload'
+const ScoreView = lazy(() => preloadScoreView().then((m) => ({ default: m.ScoreView })))
 
 // Keep local selections across stage changes without persisting blob URLs.
 const PITCH_NAMES = ['C', 'C#', 'D', 'Eb', 'E', 'F', 'F#', 'G', 'Ab', 'A', 'Bb', 'B']

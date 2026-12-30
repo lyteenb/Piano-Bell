@@ -39,8 +39,9 @@ import { cloneSettings, DEFAULT_VISUAL_SETTINGS, normalizeVisualSettings, type V
 import { InputStage, ScoreStage, TranscribeStage } from './Stages'
 import { MediaClipModal, type MediaClipSelection } from './MediaClipModal'
 import { MidiPreviewModal, type MidiModalSelection } from './MidiPreviewModal'
-const ReviewStage = lazy(() => import('./ReviewStage').then((m) => ({ default: m.ReviewStage })))
-const WaterfallStage = lazy(() => import('./WaterfallStage').then((m) => ({ default: m.WaterfallStage })))
+import { preloadAllStageChunks, preloadModeChunk, preloadReviewStage, preloadWaterfallStage, scheduleIdleStagePrefetch } from '../lib/stagePreload'
+const ReviewStage = lazy(() => preloadReviewStage().then((m) => ({ default: m.ReviewStage })))
+const WaterfallStage = lazy(() => preloadWaterfallStage().then((m) => ({ default: m.WaterfallStage })))
 
 function projectNameFromFile(name: string): string {
   return name.replace(/\.[^.]+$/, '').trim() || name
@@ -521,8 +522,11 @@ export function PianoBellApp({ routeMode }: { routeMode?: AppMode }) {
     })
   }
 
+  useEffect(() => scheduleIdleStagePrefetch(), [])
+
   const handleFile = (file: File) => {
     if (studioStore.state.busy) return
+    preloadAllStageChunks()
     if (saveTimer.current) void saveNow(true)
     if (/\.zip$/i.test(file.name)) { void importProjectBundle(file); return }
     const kind = isMidiFile(file) || /\.(mid|midi)$/i.test(file.name) ? 'midi' : isVideoFile(file) ? 'video' : 'audio'
@@ -840,6 +844,9 @@ export function PianoBellApp({ routeMode }: { routeMode?: AppMode }) {
                 aria-current={mode === tab.mode ? 'page' : undefined}
                 disabled={tab.disabled || ((state.busy || !!cleanupDraft || stageExporting) && mode !== tab.mode)}
                 title={stageExporting && mode !== tab.mode ? '视频导出进行中，请先等待或取消导出' : tab.disabled ? '当前阶段不可用' : undefined}
+                onMouseEnter={() => { if (!tab.disabled) preloadModeChunk(tab.mode) }}
+                onFocus={() => { if (!tab.disabled) preloadModeChunk(tab.mode) }}
+                onPointerDown={() => { if (!tab.disabled) preloadModeChunk(tab.mode) }}
                 onClick={() => navigateMode(tab.mode)}
               >
                 {tab.label}
