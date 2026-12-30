@@ -2,6 +2,7 @@ import { DEFAULT_PIANO_QUALITY, type MidiNoteEvent, type ParsedMidi, type PianoQ
 import { pianoSampleBank } from './pianoSamples'
 import { SampledPiano } from './sampledPiano'
 import { buildPianoSpans, effectiveSongDuration, type PianoNoteSpan } from './pianoTimeline'
+import { filterSongByHand, type HandPlayMode, type MetronomeBeat } from './practiceTools'
 
 const SYNTH_LOOKAHEAD_SECONDS = 0.75
 const MIN_SYNTH_NOTE_SECONDS = 0.04
@@ -196,7 +197,14 @@ export class SynthPiano {
 }
 
 export class PlaybackEngine {
+  private rawSong: ParsedMidi | null = null
   private song: ParsedMidi | null = null
+  private handMode: HandPlayMode = 'both'
+  private metronomeEnabled = false
+  private metronomeBeats: MetronomeBeat[] = []
+  private nextMetronomeIndex = 0
+  private loopStart: number | null = null
+  private loopEnd: number | null = null
   private baseTime = 0
   private anchorWall = 0
   private playing = false
@@ -383,10 +391,120 @@ export class PlaybackEngine {
 
   setSong(song: ParsedMidi): void {
     this.pause()
-    this.song = song
+    this.rawSong = song
+    this.song = filterSongByHand(song, this.handMode)
     this.duration = effectiveSongDuration(song)
     this.stop()
     pianoSampleBank.retainSong(song, this.pianoQuality)
+  }
+
+  setHandMode(mode: HandPlayMode): void {
+    if (this.handMode === mode) return
+    this.handMode = mode
+    if (!this.rawSong) return
+    const nextSong = filterSongByHand(this.rawSong, mode)
+    this.song = nextSong
+    if (this.playing && !this.usesOriginalAudio()) {
+      const time = this.getTime()
+      this.baseTime = time
+      this.anchorWall = performance.now()
+      this.synth.stopAll()
+      this.sampler.stopAll()
+      this.startPianoForToken(nextSong, ++this.playToken)
+    }
+  }
+
+  setMetronome(enabled: boolean, beats?: MetronomeBeat[]): void {
+    this.metronomeEnabled = enabled
+    if (beats) this.metronomeBeats = beats
+    this.syncMetronomeCursor(this.getTime())
+  }
+
+  setLoopRange(startSeconds: number | null, endSeconds: number | null): void {
+    if (
+      startSeconds !== null && endSeconds !== null &&
+      Number.isFinite(startSeconds) && Number.isFinite(endSeconds) &&
+      endSeconds > startSeconds + 0.05
+    ) {
+      this.loopStart = Math.max(0, startSeconds)
+      this.loopEnd = Math.min(Math.max(this.duration, endSeconds), endSeconds)
+    } else {
+      this.loopStart = null
+      this.loopEnd = null
+    }
+  }
+
+  private syncMetronomeCursor(time: number): void {
+    const beats = this.metronomeBeats
+    let lo = 0
+    let hi = beats.length
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1
+      if (beats[mid].time < time - 0.015) lo = mid + 1
+      else hi = mid
+    }
+    this.nextMetronomeIndex = lo
+  }
+
+  private scheduleMetronome(currentTime: number): void {
+    if (!this.metronomeEnabled || !this.metronomeBeats.length) return
+    const ctx = this.audioContext
+    const out = this.monitor
+    if (!ctx || !out || ctx.state !== 'running') return
+    const rate = Math.max(0.25, this.playbackRate)
+    const horizon = currentTime + 0.14 * rate
+    while (this.nextMetronomeIndex < this.metronomeBeats.length) {
+      const beat = this.metronomeBeats[this.nextMetronomeIndex]
+      if (beat.time > horizon) break
+      this.nextMetronomeIndex += 1
+      if (beat.time < currentTime - 0.04) continue
+      const delay = Math.max(0, (beat.time - currentTime) / rate)
+      const when = ctx.currentTime + Math.max(0.004, delay)
+      const osc = ctx.createOscillator()
+      const gain = ctx.createGain()
+      osc.type = 'triangle'
+      osc.frequency.setValueAtTime(beat.downbeat ? 1240 : 880, when)
+      osc.frequency.exponentialRampToValueAtTime(beat.downbeat ? 620 : 440, when + 0.025)
+      gain.gain.setValueAtTime(0.0001, when)
+      gain.gain.linearRampToValueAtTime(beat.downbeat ? 0.34 : 0.2, when + 0.003)
+      gain.gain.exponentialRampToValueAtTime(0.0001, when + 0.032)
+      osc.connect(gain)
+      gain.connect(out)
+      osc.start(when)
+      osc.stop(when + 0.038)
+    }
+  }
+
+  /** Play an immediate crisp preview tone when a user strikes a key on a connected MIDI keyboard. */
+  triggerLiveNote(pitch: number, velocity = 90): void {
+    void this.resumeAudioContext().then(() => {
+      const ctx = this.audioContext
+      const out = this.monitor
+      if (!ctx || !out || ctx.state !== 'running') return
+      const freq = 440 * Math.pow(2, (pitch - 69) / 12)
+      const now = ctx.currentTime + 0.002
+      const peak = Math.max(0.05, Math.min(0.42, (velocity / 127) * 0.36))
+      const osc = ctx.createOscillator()
+      const overtone = ctx.createOscillator()
+      const gain = ctx.createGain()
+      osc.type = 'triangle'
+      overtone.type = 'sine'
+      osc.frequency.setValueAtTime(freq, now)
+      overtone.frequency.setValueAtTime(freq * 2, now)
+      const overGain = ctx.createGain()
+      overGain.gain.value = 0.2
+      gain.gain.setValueAtTime(0.0001, now)
+      gain.gain.linearRampToValueAtTime(peak, now + 0.008)
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.42)
+      osc.connect(gain)
+      overtone.connect(overGain)
+      overGain.connect(gain)
+      gain.connect(out)
+      osc.start(now)
+      overtone.start(now)
+      osc.stop(now + 0.45)
+      overtone.stop(now + 0.45)
+    }).catch(() => undefined)
   }
 
   setDuration(seconds: number): void {
@@ -466,7 +584,13 @@ export class PlaybackEngine {
 
   play(): void {
     if (!this.song || this.duration <= 0 || this.playing) return
-    if (this.baseTime >= this.duration - 0.001) this.baseTime = 0
+    if (this.loopStart !== null && this.loopEnd !== null) {
+      if (this.baseTime < this.loopStart - 0.05 || this.baseTime >= this.loopEnd - 0.02) this.baseTime = this.loopStart
+    } else if (this.baseTime >= this.duration - 0.001) {
+      this.baseTime = 0
+    }
+    this.syncMetronomeCursor(this.baseTime)
+    if (this.metronomeEnabled) void this.resumeAudioContext()
     this.anchorWall = performance.now()
     this.playing = true
     const token = ++this.playToken
@@ -517,6 +641,7 @@ export class PlaybackEngine {
 
   seek(seconds: number): void {
     const target = Math.max(0, Math.min(this.duration, seconds))
+    this.syncMetronomeCursor(target)
     if (this.usesOriginalAudio()) {
       this.baseTime = target
       this.anchorWall = performance.now()
@@ -532,8 +657,13 @@ export class PlaybackEngine {
   tick(): number {
     const t = this.getTime()
     if (this.playing) {
+      if (this.loopStart !== null && this.loopEnd !== null && t >= this.loopEnd) {
+        this.seek(this.loopStart)
+        return this.loopStart
+      }
       if (this.activePiano === 'sample') this.sampler.scheduleAhead(t, this.playbackRate)
       else if (this.activePiano === 'synth') this.synth.scheduleAhead(t, this.playbackRate)
+      this.scheduleMetronome(t)
     }
     if (this.playing && this.usesOriginalAudio()) {
       if (this.followingMedia) this.checkBoundary()

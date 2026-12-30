@@ -1,3 +1,6 @@
+import { encodeStereoWav16 } from './wavEncoder'
+import { getCachedPianoAudio, setCachedPianoAudio, sliceCachedPcm } from './pianoAudioCache'
+export { encodeStereoWav16 }
 import {
   ALL_FORMATS, AudioBufferSource, BlobSource, EncodedAudioPacketSource, EncodedPacketSink,
   Input, canEncodeAudio, type AudioCodec, type AudioSource,
@@ -6,7 +9,7 @@ import type { ParsedMidi, PianoQuality } from '../types'
 import { pianoSampleBank } from './pianoSamples'
 import { SampledPiano } from './sampledPiano'
 import { SynthPiano } from './playback'
-import type { ExportSettings } from './settings'
+import { DEFAULT_EXPORT_SETTINGS, type ExportSettings } from './settings'
 
 export type ExportAudio =
   | { kind: 'original'; file: Blob; clipStart: number; clipEnd: number | null; offset: number }
@@ -45,6 +48,21 @@ export async function midiRenderer(
   notify?: (message: string) => void,
 ) {
   signal?.throwIfAborted()
+  const cachedFull = getCachedPianoAudio(song, quality)
+  if (cachedFull && cachedFull.totalFrames >= Math.round(settings.endSeconds * cachedFull.sampleRate) - cachedFull.sampleRate) {
+    notify?.(`已复用 ${quality === 'high' ? '16' : '8'} 层钢琴合成缓存…`)
+    return async (start: number, end: number) => {
+      const sliced = sliceCachedPcm(cachedFull, start, end)
+      const frames = Math.max(1, Math.round((end - start) * cachedFull.sampleRate))
+      const ctx = new OfflineAudioContext(2, frames, cachedFull.sampleRate)
+      const buf = ctx.createBuffer(2, frames, cachedFull.sampleRate)
+      if (sliced) {
+        buf.getChannelData(0).set(sliced.left.subarray(0, frames))
+        buf.getChannelData(1).set(sliced.right.subarray(0, frames))
+      }
+      return buf
+    }
+  }
   if (!pianoSampleBank.isReadyFor(song, quality)) {
     notify?.('准备钢琴采样')
     await cancellable(pianoSampleBank.prepareSong(song, quality), signal)
@@ -215,4 +233,64 @@ export async function prepareOriginal(
     input.dispose()
     throw error
   }
+}
+
+/** Offline-synthesize a full piano track (Salamander 8/16-layer or fallback synth) to lossless 16-bit WAV, with session caching. */
+export async function exportPianoWav(
+  song: ParsedMidi,
+  quality: PianoQuality,
+  options?: {
+    startSeconds?: number
+    endSeconds?: number
+    signal?: AbortSignal
+    onProgress?: (progress: number, message: string) => void
+  },
+): Promise<{ blob: Blob; fromCache: boolean }> {
+  const signal = options?.signal
+  const isFullTrack = options?.startSeconds === undefined && options?.endSeconds === undefined
+  const layerLabel = quality === 'high' ? '16 层' : '8 层'
+  if (isFullTrack) {
+    const cached = getCachedPianoAudio(song, quality)
+    if (cached) {
+      options?.onProgress?.(1, `已命中 ${layerLabel} 合成缓存，直接导出 WAV`)
+      return { blob: cached.wavBlob, fromCache: true }
+    }
+  }
+  const startSeconds = Math.max(0, options?.startSeconds ?? 0)
+  const rawEnd = options?.endSeconds ?? (song.endTime ?? song.duration)
+  const endSeconds = Math.max(startSeconds + 0.1, rawEnd + 1.2) // allow tail decay
+  const settings: ExportSettings = {
+    ...DEFAULT_EXPORT_SETTINGS,
+    startSeconds,
+    endSeconds,
+  }
+  options?.onProgress?.(0.04, `正在准备 ${layerLabel} 钢琴采样…`)
+  const renderChunk = await midiRenderer(song, quality, settings, signal, (msg) => options?.onProgress?.(0.08, msg))
+  const chunkSpan = 10
+  const total = Math.max(0.1, endSeconds - startSeconds)
+  const pcmChunks: Array<{ left: Float32Array; right: Float32Array }> = []
+  let totalFrames = 0
+  for (let t = startSeconds; t < endSeconds - 1e-4; t += chunkSpan) {
+    signal?.throwIfAborted()
+    const next = Math.min(endSeconds, t + chunkSpan)
+    const buf = await renderChunk(t, next)
+    const left = new Float32Array(buf.getChannelData(0))
+    const right = new Float32Array(buf.getChannelData(1))
+    pcmChunks.push({ left, right })
+    totalFrames += Math.min(left.length, right.length)
+    const frac = Math.min(0.95, 0.1 + ((next - startSeconds) / total) * 0.85)
+    options?.onProgress?.(frac, `正在合成 ${layerLabel} 钢琴音频… ${Math.round(frac * 100)}%`)
+  }
+  options?.onProgress?.(0.98, '正在封装 16-bit WAV 音频…')
+  const blob = encodeStereoWav16(pcmChunks, SYNTH_RATE)
+  if (isFullTrack) {
+    setCachedPianoAudio(song, quality, {
+      sampleRate: SYNTH_RATE,
+      totalFrames,
+      chunks: pcmChunks,
+      wavBlob: blob,
+    })
+  }
+  options?.onProgress?.(1, `${layerLabel} WAV 音频已导出并缓存`)
+  return { blob, fromCache: false }
 }

@@ -1,7 +1,7 @@
 import bubblegum from '../assets/bubblegum.png'
 import { PlaybackTools, SeekBar, usePlaybackRate, usePreviewVolume } from './PlaybackRate'
 import { notifications } from '@mantine/notifications'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { lazy, Suspense, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import {
   ActionIcon, Alert, Badge, Button, Group, NumberInput, Paper, Popover, Progress,
   SegmentedControl, Slider, Stack, Switch, Text, ThemeIcon, Tooltip,
@@ -18,12 +18,15 @@ import { AUDIO_PIPELINE_STEPS, resolvePipelineStepState } from '../lib/pipelineS
 import { InfoTip } from './InfoTip'
 import { OfflineDinoGame } from './OfflineDinoGame'
 import { PianoSampleStatusLine } from './PianoSampleStatusLine'
-import { ScoreView, type ScorePageInfo, type ScoreViewHandle } from './ScoreView'
-import { exportScoreToPdf } from '../lib/scorePdf'
+import type { ScorePageInfo, ScoreViewHandle } from './ScoreView'
+const ScoreView = lazy(() => import('./ScoreView').then((m) => ({ default: m.ScoreView })))
 import { findPageForMeasure } from '../lib/scorePdfLayout'
 import { resolveScoreBars, scoreBeatToPerformanceTime } from '../lib/scoreSync'
 import { PlaybackEngine } from '../lib/visualizer/playback'
 import { effectiveSongDuration } from '../lib/visualizer/pianoTimeline'
+import { buildMetronomeBeats, type HandPlayMode } from '../lib/visualizer/practiceTools'
+import { getPianoAudioCacheVersion, hasCachedPianoAudio, subscribePianoAudioCache } from '../lib/visualizer/pianoAudioCache'
+import { downloadBlob, safeDownloadBase } from '../lib/projectStore'
 import type { ScoreSettings } from '../lib/visualizer/settings'
 
 function formatDuration(seconds: number): string {
@@ -265,9 +268,8 @@ export function TranscribeStage({ duetReady, busy, progress, waveform, performan
     </div></div>
   )
 }
-export { PianoRollPreview, ReviewStage } from './ReviewStage'
 
-export function ScoreStage({ chordsPending, duet, duetReady, onPrepareScore, song, sourceUrl, sourceKind, audioSource, onAudioSourceChange, pianoQuality, onPianoQualityChange, clipStart = 0, clipEnd = null, scoreSettings, onScoreSettingsChange, onExportMusicXML, onExportScoreMidi, midiExportLabel = '导出当前 MIDI', onExportReview, onExportProject, includesSource, onOpenPerform, onSaveProject, overlayOpen = false }: {
+export function ScoreStage({ chordsPending, canSplitHandSolo = false, duet, duetReady, onPrepareScore, song, sourceUrl, sourceKind, audioSource, onAudioSourceChange, pianoQuality, onPianoQualityChange, clipStart = 0, clipEnd = null, scoreSettings, onScoreSettingsChange, onExportMusicXML, onExportScoreMidi, midiExportLabel = '导出当前 MIDI', onExportReview, onExportProject, includesSource, onOpenPerform, onSaveProject, overlayOpen = false }: {
   duet: DuetArtifacts | null
   duetReady: boolean
   onPrepareScore: () => void
@@ -283,6 +285,7 @@ export function ScoreStage({ chordsPending, duet, duetReady, onPrepareScore, son
   scoreSettings: ScoreSettings
   onScoreSettingsChange: (next: ScoreSettings) => void
   chordsPending?: boolean
+  canSplitHandSolo?: boolean
   onExportMusicXML: () => void
   onExportScoreMidi: () => void
   midiExportLabel?: string
@@ -315,6 +318,18 @@ export function ScoreStage({ chordsPending, duet, duetReady, onPrepareScore, son
   const [volume, setVolume] = usePreviewVolume()
   const [playbackRate, setPlaybackRate] = usePlaybackRate(song)
   const [preparingPdf, setPreparingPdf] = useState(false)
+  const [wavExporting, setWavExporting] = useState(false)
+  const [wavProgress, setWavProgress] = useState(0)
+  const [wavProgressText, setWavProgressText] = useState('')
+  const wavCacheVer = useSyncExternalStore(subscribePianoAudioCache, getPianoAudioCacheVersion, getPianoAudioCacheVersion)
+  const wavCached = useMemo(() => { void wavCacheVer; return hasCachedPianoAudio(song, pianoQuality) }, [song, pianoQuality, wavCacheVer])
+  const wavAbortRef = useRef<AbortController | null>(null)
+  const [handMode, setHandMode] = useState<HandPlayMode>('both')
+  const [metronomeOn, setMetronomeOn] = useState(false)
+  const [loopEnabled, setLoopEnabled] = useState(false)
+  const [loopStartBar, setLoopStartBar] = useState<number>(1)
+  const [loopEndBar, setLoopEndBar] = useState<number>(4)
+  useEffect(() => () => { wavAbortRef.current?.abort() }, [])
   const [pdfStatus, setPdfStatus] = useState('')
   const [pageInfo, setPageInfo] = useState<ScorePageInfo>({ totalMeasures: 1, totalPages: 1, fromMeasure: 1, toMeasure: 1, pages: [{ fromMeasure: 1, toMeasure: 1 }] })
 
@@ -344,6 +359,74 @@ export function ScoreStage({ chordsPending, duet, duetReady, onPrepareScore, son
   const effectiveAudioSource = normalizeAudioSource(audioSource, sourceKind, sourceUrl)
   const setScore = (patch: Partial<ScoreSettings>) => onScoreSettingsChange({ ...scoreSettings, ...patch })
   const setPlayingState = (value: boolean) => { playingRef.current = value; setPlaying(value) }
+  const metronomeBeats = useMemo(() => buildMetronomeBeats(song, duet?.sync, bars, 0), [song, duet?.sync, bars])
+  useEffect(() => {
+    if (!canSplitHandSolo && handMode !== 'both') setHandMode('both')
+  }, [canSplitHandSolo, handMode])
+  useEffect(() => {
+    engineRef.current?.setHandMode(canSplitHandSolo ? handMode : 'both')
+  }, [canSplitHandSolo, handMode, song])
+  useEffect(() => {
+    engineRef.current?.setMetronome(metronomeOn, metronomeBeats)
+  }, [metronomeOn, metronomeBeats])
+  useEffect(() => {
+    const engine = engineRef.current
+    if (!engine) return
+    if (!loopEnabled || !duet || !bars.length) {
+      engine.setLoopRange(null, null)
+      return
+    }
+    const minBar = bars[0].number
+    const maxBar = bars[bars.length - 1].number
+    const a = Math.max(minBar, Math.min(maxBar, Math.round(loopStartBar)))
+    const b = Math.max(a, Math.min(maxBar, Math.round(loopEndBar)))
+    const barA = bars.find((x) => x.number >= a) ?? bars[0]
+    const barB = bars.find((x) => x.number >= b) ?? bars[bars.length - 1]
+    const startSec = scoreBeatToPerformanceTime(duet.sync, barA.startBeat, 0, bars)
+    const endSec = scoreBeatToPerformanceTime(duet.sync, barB.startBeat + barB.lengthBeats, 0, bars)
+    if (Number.isFinite(startSec) && Number.isFinite(endSec) && endSec > startSec + 0.1) {
+      engine.setLoopRange(startSec, endSec)
+    } else {
+      engine.setLoopRange(null, null)
+    }
+  }, [loopEnabled, loopStartBar, loopEndBar, duet, bars])
+
+  const handleExportPianoWav = async () => {
+    if (!song || wavExporting) return
+    const ac = new AbortController()
+    wavAbortRef.current = ac
+    setWavExporting(true)
+    setWavProgress(0.03)
+    setWavProgressText('正在准备钢琴采样…')
+    try {
+      const { exportPianoWav } = await import('../lib/visualizer/exportAudio')
+      const { blob, fromCache } = await exportPianoWav(song, pianoQuality, {
+        signal: ac.signal,
+        onProgress: (p, msg) => {
+          setWavProgress(p)
+          setWavProgressText(msg)
+        },
+      })
+      const base = safeDownloadBase(song.name || 'piano')
+      downloadBlob(blob, `${base}_${pianoQuality === 'high' ? '16L' : '8L'}.wav`)
+      notifications.show({
+        color: 'teal',
+        title: fromCache ? '已从缓存直接导出 WAV' : '钢琴音频已导出并缓存',
+        message: fromCache
+          ? '已复用本次会话的合成缓存，无需重新合成。'
+          : '已保存 48kHz 16-bit 立体声 WAV，再次导出或切换页面将直接复用缓存。',
+      })
+    } catch (err) {
+      if (!ac.signal.aborted) {
+        notifications.show({ color: 'red', title: '导出音频失败', message: err instanceof Error ? err.message : String(err) })
+      }
+    } finally {
+      wavAbortRef.current = null
+      setWavExporting(false)
+      setWavProgress(0)
+      setWavProgressText('')
+    }
+  }
 
   const syncTimeDom = (t: number) => {
     if (timeLabelRef.current) timeLabelRef.current.textContent = formatDuration(t)
@@ -494,6 +577,7 @@ export function ScoreStage({ chordsPending, duet, duetReady, onPrepareScore, son
       const title = duet.report && typeof (duet.report as any).summary?.title === 'string'
         ? String((duet.report as any).summary.title)
         : (song?.name || 'Piano-Score')
+      const { exportScoreToPdf } = await import('../lib/scorePdf')
       const res = await exportScoreToPdf({
         musicxml: duet.musicxml,
         title,
@@ -534,6 +618,33 @@ export function ScoreStage({ chordsPending, duet, duetReady, onPrepareScore, son
       <Stack gap="xs" mt="md">
         {duet && <Button variant="default" disabled={chordsPending} onClick={onExportMusicXML} leftSection={<IconDownload size={15} />}>下载 MusicXML</Button>}
         <Button variant="default" onClick={onExportScoreMidi} leftSection={<IconFileMusic size={15} />}>{midiExportLabel}</Button>
+        {song && (
+          <div className="wav-export-block">
+            <Button
+              fullWidth
+              variant="default"
+              disabled={wavExporting}
+              onClick={handleExportPianoWav}
+              leftSection={<IconWaveSine size={15} />}
+              styles={{ section: { flexShrink: 0 }, inner: { gap: 6 } }}
+              rightSection={wavCached && !wavExporting ? <Badge size="xs" variant="light" color="teal" px={6} styles={{ root: { flexShrink: 0 }, label: { overflow: 'visible' } }}>已缓存</Badge> : undefined}
+            >
+              {wavExporting ? `合成中 ${Math.round(wavProgress * 100)}%` : `导出钢琴 WAV (${pianoQuality === 'high' ? '16层' : '8层'})`}
+            </Button>
+            {wavExporting && (
+              <div className="wav-export-progress">
+                <Group justify="space-between" gap={6} wrap="nowrap" mb={4}>
+                  <Text size="xs" c="dimmed" truncate>{wavProgressText || '正在合成钢琴音频…'}</Text>
+                  <Group gap={6} wrap="nowrap">
+                    <Text size="xs" className="mono" fw={600}>{Math.round(wavProgress * 100)}%</Text>
+                    <Button size="compact-xs" variant="subtle" color="red" onClick={() => wavAbortRef.current?.abort()}>取消</Button>
+                  </Group>
+                </Group>
+                <Progress value={Math.max(4, Math.round(wavProgress * 100))} color="felt" size="sm" radius="xl" striped animated />
+              </div>
+            )}
+          </div>
+        )}
         {duet && <Button variant="default" onClick={onExportReview} leftSection={<IconInfoCircle size={15} />}>下载 review.json</Button>}
         <Button variant="default" onClick={onExportProject} leftSection={<IconDeviceFloppy size={15} />}>导出项目包{includesSource ? '（含源文件）' : '（不含源文件）'}</Button>
         <Text size="xs" c="dimmed">项目包保留原始 MIDI 和整理设置。处理版 MIDI 按当前来源与导出选项生成，重新打开时会按已保存的规则计算。</Text>
@@ -664,6 +775,7 @@ export function ScoreStage({ chordsPending, duet, duetReady, onPrepareScore, son
           </div>
 
           <div className="score-paper-frame">
+            <Suspense fallback={<div className="stage-loading">正在加载乐谱排版引擎…</div>}>
             <ScoreView
               ref={scoreRef}
               mode="page"
@@ -679,6 +791,7 @@ export function ScoreStage({ chordsPending, duet, duetReady, onPrepareScore, son
               onSeekTime={seek}
               onActiveMeasureChange={setActiveMeasure}
             />
+            </Suspense>
           </div>
 
           {pageInfo.totalPages > 1 && (
@@ -803,6 +916,72 @@ export function ScoreStage({ chordsPending, duet, duetReady, onPrepareScore, son
                     ]}
                   />
                   <PianoSampleStatusLine />
+                  {canSplitHandSolo && (
+                    <>
+                      <div className="inspector-slider-head" style={{ marginTop: 4 }}><span>声部独奏</span><span className="mono">{handMode === 'both' ? '双手' : handMode === 'right' ? '仅右手' : '仅左手'}</span></div>
+                      <SegmentedControl
+                        fullWidth size="xs" color="felt" aria-label="声部独奏"
+                        value={handMode}
+                        onChange={(v) => setHandMode(v as HandPlayMode)}
+                        data={[
+                          { label: '双手', value: 'both' },
+                          { label: '仅右手', value: 'right' },
+                          { label: '仅左手', value: 'left' },
+                        ]}
+                      />
+                    </>
+                  )}
+                </>
+              )}
+              <Switch size="xs" color="felt" label="节拍器（强拍重音）" checked={metronomeOn} onChange={(e) => setMetronomeOn(e.currentTarget.checked)} />
+              {duet && bars.length > 1 && (
+                <>
+                  <Switch
+                    size="xs"
+                    color="felt"
+                    label="A-B 小节区间循环"
+                    checked={loopEnabled}
+                    onChange={(e) => {
+                      const on = e.currentTarget.checked
+                      setLoopEnabled(on)
+                      if (on) {
+                        const start = Math.max(bars[0].number, activeMeasure)
+                        const end = Math.min(bars[bars.length - 1].number, start + 3)
+                        setLoopStartBar(start)
+                        setLoopEndBar(end)
+                      }
+                    }}
+                  />
+                  {loopEnabled && (
+                    <Group gap={6} grow>
+                      <NumberInput
+                        size="xs"
+                        label="起始小节"
+                        min={bars[0].number}
+                        max={bars[bars.length - 1].number}
+                        value={loopStartBar}
+                        onChange={(v) => {
+                          const n = Number(v)
+                          if (Number.isFinite(n)) {
+                            const nextA = Math.round(n)
+                            setLoopStartBar(nextA)
+                            if (nextA > loopEndBar) setLoopEndBar(nextA)
+                          }
+                        }}
+                      />
+                      <NumberInput
+                        size="xs"
+                        label="结束小节"
+                        min={loopStartBar}
+                        max={bars[bars.length - 1].number}
+                        value={loopEndBar}
+                        onChange={(v) => {
+                          const n = Number(v)
+                          if (Number.isFinite(n)) setLoopEndBar(Math.max(loopStartBar, Math.round(n)))
+                        }}
+                      />
+                    </Group>
+                  )}
                 </>
               )}
             </Stack>

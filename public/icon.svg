@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <title>Princess Bubblegum</title>
+  <g stroke="#321032" stroke-width="3" stroke-linejoin="round">
+    <path fill="#ff70ef" d="M5 58C6 47 3 29 12 20Q20 11 35 12C57 12 57 32 61 56Q61 61 56 61H10Q5 61 5 58Z"/>
+    <path fill="#f5caff" d="M22 60 20 39Q19 30 30 29L45 27C53 26 55 41 48 47Q45 50 37 53L37 60Z"/>
+    <path fill="#dd2ad6" d="M22 56Q31 59 38 55L47 61H22Z"/>
+    <path fill="#ffcf22" d="M9 31 12 23C27 17 31 21 30 8L36 7C38 20 40 16 50 17L54 25C40 21 22 26 9 31Z"/>
+    <circle fill="#ffcf22" cx="33" cy="7" r="5.5"/>
+  </g>
+  <circle fill="#00cbec" cx="33" cy="7" r="2.6"/>
+  <g fill="#210e26">
+    <circle cx="28" cy="37" r="2.6"/>
+    <circle cx="45" cy="35" r="2.6"/>
+    <path d="M32 42Q33 40 36 41Q38 42 41 39C46 38 42 47 37 47Q31 47 32 42Z"/>
+  </g>
+</svg>

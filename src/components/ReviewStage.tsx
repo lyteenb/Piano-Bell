@@ -12,8 +12,12 @@ import {
   Switch,
   Text,
 } from '@mantine/core'
+import { notifications } from '@mantine/notifications'
 import {
   IconAlertCircle,
+  IconPlayerPlay,
+  IconPlayerStop,
+  IconWand,
   IconArrowRight,
   IconCheck,
   IconChevronDown,
@@ -47,6 +51,7 @@ import type {
   HandName,
   HandSplitOptions,
   ParsedMidi,
+  PianoQuality,
   PlayableReductionOptions,
   SupportedMeter,
   TrimOverlapsOptions,
@@ -54,7 +59,10 @@ import type {
 import { useChords } from '../lib/useChords'
 import { analyzeMeasureQuality } from '../lib/pmc/measureQuality'
 import { routeQualityRepairs } from '../lib/pmc/repairStrategy'
+import { resolveScoreBars, scoreBeatToPerformanceTime } from '../lib/scoreSync'
+import { PlaybackEngine } from '../lib/visualizer/playback'
 import { InfoTip } from './InfoTip'
+import { PianoRollPreview, type PianoRollHighlight } from './PianoRollPreview'
 
 function formatDuration(seconds: number): string {
   if (!Number.isFinite(seconds)) return '0:00'
@@ -92,96 +100,6 @@ function RuleNumber({ value, onChange, ...props }: React.ComponentProps<typeof N
 function numericInputValue(value: string | number | bigint, fallback: number): number {
   const num = typeof value === 'number' ? value : Number(value)
   return Number.isFinite(num) ? num : fallback
-}
-
-function noteHandColor(note: ParsedMidi['notes'][number]): string {
-  if (note.channel === 3) return '#c4b5fd' // second_left
-  if (note.channel === 1) return '#5eead4' // second_right
-  if (note.channel === 2 || (note.staff !== undefined && note.staff >= 1)) return '#ffc76b' // left
-  return '#69d2ff' // right
-}
-
-export function PianoRollPreview({
-  raw,
-  preview,
-  showGhost,
-  height = 300,
-}: {
-  raw: ParsedMidi | null
-  preview: ParsedMidi | null
-  showGhost: boolean
-  height?: number
-}) {
-  const canvasRef = useRef<HTMLCanvasElement>(null)
-  useEffect(() => {
-    const canvas = canvasRef.current
-    if (!canvas) return
-    const host = canvas.parentElement
-    if (!host) return
-    const draw = () => {
-      const rect = host.getBoundingClientRect()
-      const dpr = Math.min(2, window.devicePixelRatio || 1)
-      const previewHeight = Math.min(height, Math.max(156, Math.round(rect.width * 0.68)))
-      canvas.width = Math.max(1, Math.round(rect.width * dpr))
-      canvas.height = Math.round(previewHeight * dpr)
-      canvas.style.width = `${rect.width}px`
-      canvas.style.height = `${previewHeight}px`
-      const ctx = canvas.getContext('2d')
-      if (!ctx) return
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
-      const w = rect.width
-      const h = previewHeight
-      ctx.fillStyle = '#0e1920'
-      ctx.fillRect(0, 0, w, h)
-      const song = preview ?? raw
-      const dur = Math.max(1, song?.duration ?? 1)
-      const minP = 21
-      const maxP = 108
-      ctx.strokeStyle = 'rgba(255,255,255,0.055)'
-      ctx.lineWidth = 1
-      for (let p = 24; p <= 108; p += 12) {
-        const y = h - ((p - minP) / (maxP - minP)) * (h - 16) - 8
-        ctx.beginPath()
-        ctx.moveTo(0, y)
-        ctx.lineTo(w, y)
-        ctx.stroke()
-      }
-      for (let i = 0; i <= 8; i++) {
-        const x = (i / 8) * w
-        ctx.beginPath()
-        ctx.moveTo(x, 0)
-        ctx.lineTo(x, h)
-        ctx.stroke()
-      }
-      const drawNotes = (notes: ParsedMidi['notes'], ghost: boolean) => {
-        for (const n of notes) {
-          const x = (n.start / dur) * w
-          const nw = Math.max(2, ((n.end - n.start) / dur) * w)
-          const y = h - ((n.pitch - minP) / (maxP - minP)) * (h - 16) - 8
-          ctx.globalAlpha = ghost ? 0.22 : 0.92
-          ctx.fillStyle = ghost ? '#9fb4bf' : noteHandColor(n)
-          ctx.fillRect(x, y - 2.6, nw, 5.2)
-        }
-      }
-      if (raw) drawNotes(raw.notes, showGhost && !!preview && preview.notes !== raw.notes)
-      if (preview && (!showGhost || preview.notes !== raw?.notes)) drawNotes(preview.notes, false)
-      ctx.globalAlpha = 1
-      ctx.fillStyle = 'rgba(255,255,255,0.42)'
-      ctx.font = '11px "IBM Plex Mono", monospace'
-      for (let t = 0; t < dur; t += Math.max(5, Math.round(dur / 8 / 5) * 5)) {
-        ctx.fillText(formatDuration(t), (t / dur) * w + 4, h - 4)
-      }
-    }
-    draw()
-    const ro = new ResizeObserver(draw)
-    ro.observe(host)
-    return () => ro.disconnect()
-  }, [raw, preview, showGhost, height])
-  return (
-    <div className="pianoroll-host">
-      <canvas ref={canvasRef} aria-label="钢琴卷帘对比" />
-    </div>
-  )
 }
 
 type HandSplitField = {
@@ -278,6 +196,7 @@ const RISK_META = {
 
 export function ReviewStage({
   duetReady,
+  pianoQuality = 'fast',
   raw,
   playback,
   cleaned,
@@ -303,6 +222,7 @@ export function ReviewStage({
   onCleanupChange: (next: CleanupOptions) => void
   onEngravingChange: (next: EngravingConfig) => void
   duetReady: boolean
+  pianoQuality?: PianoQuality
   onRunDuet: () => void
   onReengrave: () => void
   onOpenScore: () => void
@@ -312,6 +232,152 @@ export function ReviewStage({
   )
   const [sideTab, setSideTab] = useState<'review' | 'quality' | 'chords'>(duet ? 'review' : 'quality')
   const [expandedMeasure, setExpandedMeasure] = useState<number | null>(null)
+  const [rollZoom, setRollZoom] = useState<number>(1)
+  const [highlightRange, setHighlightRange] = useState<PianoRollHighlight | null>(null)
+  const [auditionPlaying, setAuditionPlaying] = useState(false)
+  const [auditionTime, setAuditionTime] = useState<number | null>(null)
+  const auditionEngineRef = useRef<PlaybackEngine | null>(null)
+  const auditionRafRef = useRef(0)
+
+  const stopAudition = () => {
+    if (auditionRafRef.current) {
+      cancelAnimationFrame(auditionRafRef.current)
+      auditionRafRef.current = 0
+    }
+    auditionEngineRef.current?.pause()
+    setAuditionPlaying(false)
+  }
+
+  useEffect(() => {
+    stopAudition()
+    setAuditionTime(null)
+    if (auditionEngineRef.current) {
+      auditionEngineRef.current.dispose()
+      auditionEngineRef.current = null
+    }
+    return () => {
+      if (auditionRafRef.current) cancelAnimationFrame(auditionRafRef.current)
+      auditionEngineRef.current?.dispose()
+      auditionEngineRef.current = null
+    }
+  }, [playback])
+
+  useEffect(() => {
+    auditionEngineRef.current?.setPianoQuality(pianoQuality)
+  }, [pianoQuality])
+
+  const startAuditionAt = (startSeconds: number, endSeconds?: number | null) => {
+    const song = playback ?? raw
+    if (!song || !song.notes.length) return
+    let engine = auditionEngineRef.current
+    if (!engine) {
+      engine = new PlaybackEngine()
+      engine.setPianoQuality(pianoQuality)
+      engine.setSong(song)
+      auditionEngineRef.current = engine
+    }
+    const clampedStart = Math.max(0, Math.min(Math.max(0, song.duration - 0.05), startSeconds))
+    if (typeof endSeconds === 'number' && endSeconds > clampedStart + 0.15) {
+      engine.setLoopRange(clampedStart, Math.min(song.duration + 0.5, endSeconds))
+    } else {
+      engine.setLoopRange(null, null)
+    }
+    engine.seek(clampedStart)
+    engine.play()
+    setAuditionPlaying(true)
+    setAuditionTime(clampedStart)
+    if (auditionRafRef.current) cancelAnimationFrame(auditionRafRef.current)
+    const tick = () => {
+      const eng = auditionEngineRef.current
+      if (!eng || !eng.isPlaying()) {
+        auditionRafRef.current = 0
+        setAuditionPlaying(false)
+        return
+      }
+      setAuditionTime(eng.tick())
+      auditionRafRef.current = requestAnimationFrame(tick)
+    }
+    auditionRafRef.current = requestAnimationFrame(tick)
+  }
+
+  const scoreBars = useMemo(() => (duet?.sync ? resolveScoreBars(duet.sync, duet.musicxml) : []), [duet?.sync, duet?.musicxml])
+
+  const resolveMeasureRange = (measureNum: number, issues?: Array<{ timeSeconds: number | null }>): PianoRollHighlight | null => {
+    const song = playback ?? raw
+    if (!song) return null
+    if (duet?.sync && scoreBars.length > 0) {
+      const bar = scoreBars.find((b) => b.number === measureNum) ?? scoreBars[measureNum - 1]
+      if (bar) {
+        const start = Math.max(0, scoreBeatToPerformanceTime(duet.sync, bar.startBeat, 0, scoreBars))
+        const end = Math.max(start + 0.4, scoreBeatToPerformanceTime(duet.sync, bar.startBeat + bar.lengthBeats, 0, scoreBars))
+        return { start, end, label: `第 ${measureNum} 小节` }
+      }
+    }
+    const firstSec = issues?.find((i) => typeof i.timeSeconds === 'number' && Number.isFinite(i.timeSeconds))?.timeSeconds
+    const bpm = song.tempos[0]?.bpm || 120
+    const barDur = (60 / bpm) * (qualityBundle?.report.beatsPerBar ?? 4)
+    const start = typeof firstSec === 'number' ? Math.max(0, firstSec - 0.25) : Math.max(0, (measureNum - 1) * barDur)
+    const end = Math.min(Math.max(song.duration, start + 0.5), start + Math.max(1.2, barDur))
+    return { start, end, label: `第 ${measureNum} 小节` }
+  }
+
+  const focusRangeInRoll = (range: PianoRollHighlight | null, autoAudition = false) => {
+    setHighlightRange(range)
+    const dur = (playback ?? raw)?.duration ?? 0
+    if (range && rollZoom === 1 && dur > 24) {
+      setRollZoom(dur > 120 ? 4 : 2)
+    }
+    if (range && autoAudition) {
+      startAuditionAt(Math.max(0, range.start - 0.1), range.end + 0.25)
+    }
+  }
+
+  const enableCleanupForQuickFix = (patch: Partial<CleanupOptions>, summary: string) => {
+    if (!skipDuet && cleanup.useDuetMidi) {
+      onCleanupChange({ ...cleanup, cleanDuetMidi: true, ...patch })
+    } else {
+      onCleanupChange({ ...cleanup, enabled: true, ...patch })
+    }
+    notifications.show({ color: 'teal', title: '已应用建议清理规则', message: summary })
+  }
+
+  const quickFixesForIssues = (issues: Array<{ code: string }>) => {
+    const codes = new Set(issues.map((i) => i.code))
+    const actions: Array<{ id: string; label: string; active: boolean; apply: () => void }> = []
+    if (codes.has('unplayable_onset_group') || codes.has('dense_chord') || codes.has('wide_hand_span') || codes.has('unusual_chord_spacing')) {
+      actions.push({
+        id: 'playable',
+        label: '双手可弹精简',
+        active: anyCleanupRulesActive && cleanup.playableReduction,
+        apply: () => enableCleanupForQuickFix({ playableReduction: true }, '已开启「双手可弹精简」，卷帘与诊断将自动刷新。'),
+      })
+    }
+    if (codes.has('sustained_overlap')) {
+      actions.push({
+        id: 'trim',
+        label: '乐理级延音裁剪',
+        active: anyCleanupRulesActive && cleanup.trimOverlaps,
+        apply: () => enableCleanupForQuickFix({ trimOverlaps: true }, '已开启「乐理级延音裁剪」，已消除多余重叠拖尾。'),
+      })
+    }
+    if (codes.has('semitone_dyad_candidate') || codes.has('single_note_semitone_shift')) {
+      actions.push({
+        id: 'semitone',
+        label: '去除半音弱音',
+        active: anyCleanupRulesActive && cleanup.removeSemitonePairs,
+        apply: () => enableCleanupForQuickFix({ removeSemitonePairs: true }, '已开启「去除半音双音中的弱音」。'),
+      })
+    }
+    if (codes.has('fast_short_burst_candidate')) {
+      actions.push({
+        id: 'gliss',
+        label: '滑音保护',
+        active: anyCleanupRulesActive && cleanup.gliss.enabled,
+        apply: () => enableCleanupForQuickFix({ gliss: { ...cleanup.gliss, enabled: true } }, '已开启「滑音保护与补键」。'),
+      })
+    }
+    return actions
+  }
   const duetDraftRef = useRef(cleanup.cleanDuetMidi)
   const standaloneDraftRef = useRef({ enabled: cleanup.enabled, splitHands: cleanup.splitHands })
   const appliedEngravingRef = useRef<string>(JSON.stringify(engraving))
@@ -510,7 +576,59 @@ export function ReviewStage({
                   )}
                 </Group>
               </Group>
-              <PianoRollPreview raw={raw} preview={playback} showGhost={anyCleanupRulesActive} height={300} />
+              <Group justify="space-between" align="center" gap="xs" mb="xs" wrap="wrap" className="pianoroll-toolbar">
+                <Group gap="xs" wrap="wrap">
+                  <Button
+                    size="compact-xs"
+                    variant={auditionPlaying ? 'filled' : 'light'}
+                    color={auditionPlaying ? 'red' : 'felt'}
+                    leftSection={auditionPlaying ? <IconPlayerStop size={13} /> : <IconPlayerPlay size={13} />}
+                    disabled={!(playback ?? raw)?.notes.length}
+                    onClick={() => {
+                      if (auditionPlaying) stopAudition()
+                      else if (highlightRange) startAuditionAt(Math.max(0, highlightRange.start - 0.1), highlightRange.end + 0.25)
+                      else startAuditionAt(auditionTime ?? 0, null)
+                    }}
+                  >
+                    {auditionPlaying ? `停止试听 · ${formatDuration(auditionTime ?? 0)}` : highlightRange ? `循环试听${highlightRange.label ?? '选中区段'}` : '快速试听'}
+                  </Button>
+                  {highlightRange && (
+                    <Badge
+                      size="sm"
+                      variant="light"
+                      color="yellow"
+                      style={{ cursor: 'pointer' }}
+                      onClick={() => { setHighlightRange(null); stopAudition() }}
+                      title="点击清除小节高亮"
+                    >
+                      {highlightRange.label ?? '已选区段'} ×
+                    </Badge>
+                  )}
+                  <Text size="xs" c="dimmed">点击卷帘任意位置即可跳转试听</Text>
+                </Group>
+                <SegmentedControl
+                  size="xs"
+                  aria-label="钢琴卷帘缩放"
+                  value={String(rollZoom)}
+                  onChange={(v) => setRollZoom(Number(v) || 1)}
+                  data={[
+                    { label: '1×', value: '1' },
+                    { label: '2×', value: '2' },
+                    { label: '4×', value: '4' },
+                    { label: '8×', value: '8' },
+                  ]}
+                />
+              </Group>
+              <PianoRollPreview
+                raw={raw}
+                preview={playback}
+                showGhost={anyCleanupRulesActive}
+                height={300}
+                zoom={rollZoom}
+                highlightRange={highlightRange}
+                playheadSeconds={auditionTime}
+                onSeekAudition={(sec) => { setHighlightRange(null); startAuditionAt(sec, null) }}
+              />
               <Group justify="space-between" mt="sm" gap="xs" wrap="wrap">
                 <Text size="xs" c="dimmed">
                   DuET 原始输入：<strong className="mono">{raw?.notes.length ?? 0}</strong> 音
@@ -1432,7 +1550,10 @@ export function ReviewStage({
                                   <button
                                     type="button"
                                     className="pmc-quality-trigger"
-                                    onClick={() => setExpandedMeasure(isOpen ? null : m.measure)}
+                                    onClick={() => {
+                                      setExpandedMeasure(isOpen ? null : m.measure)
+                                      if (!isOpen) focusRangeInRoll(resolveMeasureRange(m.measure, m.issues), false)
+                                    }}
                                   >
                                     <Group gap={6} wrap="wrap">
                                       <Badge size="xs" variant="light" color={meta.color}>
@@ -1453,6 +1574,33 @@ export function ReviewStage({
                                       </div>
                                     ))}
                                   </div>
+                                  <Group gap={6} mt={6} wrap="wrap" className="pmc-quality-actions">
+                                    <Button
+                                      size="compact-xs"
+                                      variant="subtle"
+                                      color="felt"
+                                      leftSection={<IconPlayerPlay size={12} />}
+                                      onClick={() => focusRangeInRoll(resolveMeasureRange(m.measure, m.issues), true)}
+                                    >
+                                      试听本小节
+                                    </Button>
+                                    {quickFixesForIssues(m.issues).map((fix) =>
+                                      fix.active ? (
+                                        <Badge key={fix.id} size="xs" variant="light" color="teal">已启用：{fix.label}</Badge>
+                                      ) : (
+                                        <Button
+                                          key={fix.id}
+                                          size="compact-xs"
+                                          variant="light"
+                                          color="brass"
+                                          leftSection={<IconWand size={12} />}
+                                          onClick={fix.apply}
+                                        >
+                                          一键开启{fix.label}
+                                        </Button>
+                                      ),
+                                    )}
+                                  </Group>
                                   {isOpen && routed.length > 0 && (
                                     <div className="pmc-repair-box">
                                       {routed.map((r, rIdx) => (
@@ -1502,17 +1650,19 @@ export function ReviewStage({
                       <ScrollArea.Autosize mah={415} type="auto">
                         <div className="pmc-chord-grid">
                           {chordSegments.slice(0, 120).map((seg, idx) => (
-                            <div
-                              className="pmc-chord-pill"
+                            <button
+                              type="button"
+                              className="pmc-chord-pill is-clickable"
                               key={`${seg.startTick}-${idx}`}
-                              title={seg.candidates.length > 1 ? `备选：${seg.candidates.join(' / ')}` : undefined}
+                              title={seg.candidates.length > 1 ? `点击定位并试听 · 备选：${seg.candidates.join(' / ')}` : '点击定位到卷帘'}
+                              onClick={() => focusRangeInRoll({ start: seg.start, end: Math.max(seg.start + 0.5, seg.end), label: `${seg.name} (M${seg.bar})` }, false)}
                             >
                               <span className="pmc-chord-pos">
                                 M{seg.bar}·B{seg.beat.toFixed(0)}
                               </span>
                               <strong>{seg.name}</strong>
                               {seg.bass && <small>低音 {seg.bass}</small>}
-                            </div>
+                            </button>
                           ))}
                         </div>
                       </ScrollArea.Autosize>

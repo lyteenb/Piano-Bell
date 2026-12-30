@@ -193,7 +193,7 @@ export class SampledPiano {
     const pitch = clampPianoPitch(Number(span.note.pitch))
     const root = nearestPianoRoot(pitch)
     const choice = chooseVelocityLayer(Number(span.note.velocity), this.quality, pianoSampleBank.getAvailableLayers())
-    const buffer = pianoSampleBank.getSample(pianoVelocitySampleKey(choice.layer, root))
+    const buffer = pianoSampleBank.getSample(pianoVelocitySampleKey(choice.layer, root), this.quality)
     if (!buffer) return
 
     const rate = 2 ** ((pitch - root) / 12)
@@ -272,7 +272,7 @@ export class SampledPiano {
     const velocityNorm = Math.max(0.05, Math.min(1, Number(span.note.velocity) / 127))
     const chordReleaseScale = span.pedalReleased ? 0.35 : 1.0
     const releaseNote = nearestReleaseNote(pitch)
-    const releaseBuffer = pianoSampleBank.getSample(pianoReleaseSampleKey(releaseNote))
+    const releaseBuffer = pianoSampleBank.getSample(pianoReleaseSampleKey(releaseNote), this.quality)
     if (releaseBuffer) {
       const releaseRate = 2 ** ((pitch - releaseNote) / 12)
       const releaseGain = RELEASE_SAMPLE_GAIN * velocityNorm * chordReleaseScale * (0.7 + this.random() * 0.3)
@@ -280,7 +280,7 @@ export class SampledPiano {
     }
     const harmonicRoot = nearestHarmonicRoot(pitch)
     if (harmonicRoot !== null) {
-      const harmonicBuffer = pianoSampleBank.getSample(pianoHarmonicSampleKey(harmonicRoot))
+      const harmonicBuffer = pianoSampleBank.getSample(pianoHarmonicSampleKey(harmonicRoot), this.quality)
       if (harmonicBuffer) {
         const harmonicRate = 2 ** ((pitch - harmonicRoot) / 12)
         const harmonicGain = HARMONIC_SAMPLE_GAIN * velocityNorm * chordReleaseScale * (0.65 + this.random() * 0.35)
@@ -313,7 +313,7 @@ export class SampledPiano {
         const pitch = clampPianoPitch(Number(span.note.pitch))
         const root = nearestPianoRoot(pitch)
         const choice = chooseVelocityLayer(Number(span.note.velocity), quality, pianoSampleBank.getAvailableLayers())
-        const buffer = pianoSampleBank.getSample(pianoVelocitySampleKey(choice.layer, root))
+        const buffer = pianoSampleBank.getSample(pianoVelocitySampleKey(choice.layer, root), quality)
         const rate = 2 ** ((pitch - root) / 12)
         const elapsed = Math.max(0, time - span.start)
         const offset = buffer ? Math.min(Math.max(0, buffer.duration - 0.02), elapsed * rate) : 0
@@ -344,7 +344,7 @@ export class SampledPiano {
       const delay = Math.max(0, (transition.time - currentTime) / safeRate)
       const when = offline ? delay : ctx.currentTime + Math.max(0.015, delay + 0.01)
       const names = transition.down ? ['down1', 'down2'] : ['up1', 'up2']
-      const buffer = pianoSampleBank.getSample(pianoPedalSampleKey(names[this.random() > 0.5 ? 1 : 0]))
+      const buffer = pianoSampleBank.getSample(pianoPedalSampleKey(names[this.random() > 0.5 ? 1 : 0]), this.quality)
       if (!buffer) continue
       const baseGain = transition.down ? PEDAL_DOWN_GAIN : PEDAL_UP_GAIN
       const gain = baseGain * this.volume * (0.6 + this.random() * 0.5)

@@ -1,0 +1,25 @@
+{
+  "name": "Piano Bell",
+  "short_name": "Piano Bell",
+  "description": "浏览器端钢琴转 MIDI、DuET 乐谱规范化、MusicXML 排版与 Trifle 瀑布流。",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#f4f6f4",
+  "theme_color": "#16232d",
+  "lang": "zh-CN",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    },
+    {
+      "src": "/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    }
+  ]
+}

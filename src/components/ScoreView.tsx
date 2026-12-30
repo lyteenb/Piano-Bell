@@ -72,13 +72,55 @@ function pageMeasures(svg: SVGSVGElement, slices: PlannedSlice[]) {
 
 function liftWordExpressions(svg: SVGSVGElement | null, zoom: number): void {
   if (!svg) return
-  const lift = Math.max(4, Math.round(15 * (Number.isFinite(zoom) && zoom > 0 ? zoom : 1)))
-  const nodes = svg.querySelectorAll<SVGTextElement>('text.osmd-words, .osmd-words text')
-  for (const node of nodes) {
-    const rawY = node.getAttribute('y')
-    if (rawY === null) continue
-    const y = Number.parseFloat(rawY)
-    if (Number.isFinite(y)) node.setAttribute('y', (y - lift).toFixed(2))
+  const z = Number.isFinite(zoom) && zoom > 0 ? zoom : 1
+  const lift = Math.max(4, Math.round(15 * z))
+  const pad = Math.max(3, Math.round(5 * z))
+  const words = Array.from(svg.querySelectorAll<SVGTextElement>('text.osmd-words, .osmd-words text'))
+  const chords = Array.from(svg.querySelectorAll<SVGTextElement>('text.osmd-chord-symbol, .osmd-chord-symbol text'))
+  const tempos = Array.from(svg.querySelectorAll<SVGTextElement>('text.osmd-tempo, .osmd-tempo text'))
+
+  const safeBox = (el: SVGGraphicsElement) => {
+    try {
+      const b = el.getBBox()
+      return b && b.width > 0 && b.height > 0 ? b : null
+    } catch {
+      return null
+    }
+  }
+  const shiftY = (el: SVGTextElement, dy: number) => {
+    const y = Number.parseFloat(el.getAttribute('y') ?? '')
+    if (Number.isFinite(y)) el.setAttribute('y', (y + dy).toFixed(2))
+  }
+
+  for (const node of words) {
+    shiftY(node, -lift)
+    const wb = safeBox(node)
+    if (!wb) continue
+    // If word expression (e.g. Swing) overlaps a beat-1 chord symbol, lift the word cleanly above the chord
+    for (const ch of chords) {
+      const cb = safeBox(ch)
+      if (!cb) continue
+      const xOverlap = wb.x < cb.x + cb.width + 4 && wb.x + wb.width > cb.x - 4
+      const yOverlap = wb.y < cb.y + cb.height + 2 && wb.y + wb.height > cb.y - 2
+      if (xOverlap && yOverlap) {
+        const extra = (wb.y + wb.height) - (cb.y - pad)
+        if (extra > 0) shiftY(node, -extra)
+        break
+      }
+    }
+    // Keep metronome / tempo label cleanly above any lifted word expression
+    const wb2 = safeBox(node)
+    if (!wb2) continue
+    for (const tm of tempos) {
+      const tb = safeBox(tm)
+      if (!tb) continue
+      const xOverlap = wb2.x < tb.x + tb.width + 6 && wb2.x + wb2.width > tb.x - 6
+      const yOverlap = tb.y < wb2.y + wb2.height + 2 && tb.y + tb.height > wb2.y - 2
+      if (xOverlap && yOverlap) {
+        const extra = (tb.y + tb.height) - (wb2.y - pad)
+        if (extra > 0) shiftY(tm, -extra)
+      }
+    }
   }
 }
 

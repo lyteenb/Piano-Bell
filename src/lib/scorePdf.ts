@@ -174,10 +174,35 @@ export async function exportScoreToPdf(opts: ExportScorePdfOptions): Promise<Exp
     if (!svgEl) {
       throw new Error('未能生成任何乐谱页面。')
     }
-    const wordLift = Math.max(4, Math.round(15 * (Number.isFinite(osmd.Zoom) && osmd.Zoom > 0 ? osmd.Zoom : 1)))
+    const z = Number.isFinite(osmd.Zoom) && osmd.Zoom > 0 ? osmd.Zoom : 1
+    const wordLift = Math.max(4, Math.round(15 * z))
+    const wordPad = Math.max(3, Math.round(5 * z))
+    const chordEls = Array.from(svgEl.querySelectorAll<SVGTextElement>('text.osmd-chord-symbol, .osmd-chord-symbol text'))
+    const tempoEls = Array.from(svgEl.querySelectorAll<SVGTextElement>('text.osmd-tempo, .osmd-tempo text'))
     for (const node of svgEl.querySelectorAll<SVGTextElement>('text.osmd-words, .osmd-words text')) {
-      const y = Number.parseFloat(node.getAttribute('y') ?? '')
-      if (Number.isFinite(y)) node.setAttribute('y', (y - wordLift).toFixed(2))
+      const y0 = Number.parseFloat(node.getAttribute('y') ?? '')
+      if (Number.isFinite(y0)) node.setAttribute('y', (y0 - wordLift).toFixed(2))
+      try {
+        const wb = node.getBBox()
+        for (const ch of chordEls) {
+          const cb = ch.getBBox()
+          if (wb.x < cb.x + cb.width + 4 && wb.x + wb.width > cb.x - 4 && wb.y < cb.y + cb.height + 2 && wb.y + wb.height > cb.y - 2) {
+            const extra = (wb.y + wb.height) - (cb.y - wordPad)
+            const cur = Number.parseFloat(node.getAttribute('y') ?? '')
+            if (extra > 0 && Number.isFinite(cur)) node.setAttribute('y', (cur - extra).toFixed(2))
+            break
+          }
+        }
+        const wb2 = node.getBBox()
+        for (const tm of tempoEls) {
+          const tb = tm.getBBox()
+          if (wb2.x < tb.x + tb.width + 6 && wb2.x + wb2.width > tb.x - 6 && tb.y < wb2.y + wb2.height + 2 && tb.y + tb.height > wb2.y - 2) {
+            const extra = (tb.y + tb.height) - (wb2.y - wordPad)
+            const cur = Number.parseFloat(tm.getAttribute('y') ?? '')
+            if (extra > 0 && Number.isFinite(cur)) tm.setAttribute('y', (cur - extra).toFixed(2))
+          }
+        }
+      } catch { /* ignore offscreen getBBox errors */ }
     }
     const vb = svgEl.viewBox?.baseVal
     const vbX = vb && Number.isFinite(vb.x) ? vb.x : 0

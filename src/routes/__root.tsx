@@ -3,7 +3,7 @@ import { HeadContent, Scripts, createRootRoute } from '@tanstack/react-router'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MantineProvider, createTheme, type MantineColorsTuple } from '@mantine/core'
 import { Notifications } from '@mantine/notifications'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import '@mantine/core/styles.css'
 import '@mantine/dropzone/styles.css'
 import '@mantine/notifications/styles.css'
@@ -28,16 +28,26 @@ export const Route = createRootRoute({
       { charSet: 'utf-8' },
       { name: 'viewport', content: 'width=device-width, initial-scale=1, viewport-fit=cover' },
       { name: 'theme-color', content: '#16232d' },
+      { name: 'apple-mobile-web-app-capable', content: 'yes' },
+      { name: 'apple-mobile-web-app-title', content: 'Piano Bell' },
       { title: 'Piano Bell' },
       { name: 'description', content: '浏览器端钢琴转 MIDI、DuET 乐谱规范化、MusicXML 排版与 Trifle 瀑布流。' },
     ],
-    links: [{ rel: 'icon', type: 'image/svg+xml', sizes: 'any', href: princessIcon }],
+    links: [
+      { rel: 'icon', type: 'image/svg+xml', sizes: 'any', href: princessIcon },
+      { rel: 'manifest', href: '/manifest.webmanifest' },
+      { rel: 'apple-touch-icon', href: '/icon-512.png' },
+    ],
   }),
   shellComponent: RootDocument,
 })
 
 function RootDocument({ children }: { children: React.ReactNode }) {
   const [queryClient] = useState(() => new QueryClient({ defaultOptions: { queries: { staleTime: 5_000, refetchOnWindowFocus: false } } }))
+  useEffect(() => {
+    if (typeof window === 'undefined' || !('serviceWorker' in navigator) || !import.meta.env.PROD) return
+    navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch(() => undefined)
+  }, [])
   return (
     <html lang="zh-CN">
       <head><HeadContent /></head>

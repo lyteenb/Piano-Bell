@@ -2,9 +2,9 @@ import { useMediaQuery } from '@mantine/hooks'
 import { VideoFollower } from '../lib/visualizer/videoTimeline'
 import { PlaybackTools, SeekBar, usePlaybackRate, usePreviewVolume } from './PlaybackRate'
 import { LiquidGlassBar } from './LiquidGlassBar'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react'
 import {
-  Accordion, ActionIcon, Badge, Button, ColorInput, Group, NumberInput, Progress, SegmentedControl,
+  ActionIcon, Badge, Button, ColorInput, Group, NumberInput, Progress, SegmentedControl,
   RangeSlider, Select, Slider, Stack, Switch, Text, TextInput, Tooltip,
 } from '@mantine/core'
 import { notifications } from '@mantine/notifications'
@@ -21,14 +21,28 @@ import {
 import { TrifleRenderer, type StageAssets } from '../lib/visualizer/renderer'
 import { PlaybackEngine } from '../lib/visualizer/playback'
 import { effectiveSongDuration } from '../lib/visualizer/pianoTimeline'
-import { measureIndexAtBeat, performanceTimeToScoreBeat, resolveScoreBars } from '../lib/scoreSync'
+import { measureIndexAtBeat, performanceTimeToScoreBeat, resolveScoreBars, scoreBeatToPerformanceTime } from '../lib/scoreSync'
 import { WebMidiOut } from '../lib/visualizer/webMidi'
+import { buildMetronomeBeats, type HandPlayMode } from '../lib/visualizer/practiceTools'
+import { buildWaitGroups, isWaitGroupSatisfied, WebMidiIn, type MidiInputDevice, type WaitModeGroup } from '../lib/visualizer/webMidiIn'
 import { encoderSupport, videoCapability, type VideoOptions, exportFrameCount, exportWaterfallVideo, VIDEO_LABELS, VIDEO_PRESETS } from '../lib/visualizer/export'
 import { LOSSLESS_KBPS } from '../lib/visualizer/exportAudio'
 import { PianoSampleStatusLine } from './PianoSampleStatusLine'
-import { ScoreView, type ScoreViewHandle } from './ScoreView'
+import type { ScoreViewHandle } from './ScoreView'
+const ScoreView = lazy(() => import('./ScoreView').then((m) => ({ default: m.ScoreView })))
 
 // Keep local selections across stage changes without persisting blob URLs.
+const PITCH_NAMES = ['C', 'C#', 'D', 'Eb', 'E', 'F', 'F#', 'G', 'Ab', 'A', 'Bb', 'B']
+function formatPitchLabel(pitch: number): string {
+  const octave = Math.floor(pitch / 12) - 1
+  return `${PITCH_NAMES[((pitch % 12) + 12) % 12]}${octave}`
+}
+// One-octave computer keyboard fallback (C4..C5) for Wait Mode without a USB-MIDI keyboard
+const COMPUTER_KEY_TO_PITCH: Record<string, number> = {
+  KeyA: 60, KeyW: 61, KeyS: 62, KeyE: 63, KeyD: 64, KeyF: 65, KeyT: 66,
+  KeyG: 67, KeyY: 68, KeyH: 69, KeyU: 70, KeyJ: 71, KeyK: 72,
+}
+
 const externalVideos = new WeakMap<Blob | ParsedMidi, File>()
 function prefersSource(settings: VisualSettings) {
   const video = settings.background.video
@@ -49,6 +63,7 @@ interface WaterfallStageProps {
   clipStart?: number
   clipEnd?: number | null
   chordsPending?: boolean
+  canSplitHandSolo?: boolean
   musicxml?: string
   sync?: SyncMap
   settings: VisualSettings
@@ -148,7 +163,7 @@ function EncoderHint({ options, playing }: { options: VideoOptions; playing: boo
 export function WaterfallStage({
   song, sourceUrl, sourceKind, audioSource, onAudioSourceChange, pianoQuality, onPianoQualityChange, sourceFile, sourceName, title, clipStart = 0, clipEnd = null, musicxml, sync,
   settings, onSettingsChange, onSaveMidi, midiExportLabel = '导出当前 MIDI', uiHidden: uiHiddenProp, onUiHiddenChange,
-  chordsPending, overlayOpen = false, onExportingChange, onBack,
+  chordsPending, canSplitHandSolo = false, overlayOpen = false, onExportingChange, onBack,
 }: WaterfallStageProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const stageRef = useRef<HTMLDivElement>(null)
@@ -159,6 +174,23 @@ export function WaterfallStage({
   const engineRef = useRef<PlaybackEngine | null>(null)
   const rendererRef = useRef(new TrifleRenderer())
   const webMidiRef = useRef(new WebMidiOut())
+  const webMidiInRef = useRef(new WebMidiIn())
+  const [handMode, setHandMode] = useState<HandPlayMode>('both')
+  const [metronomeOn, setMetronomeOn] = useState(false)
+  const [loopEnabled, setLoopEnabled] = useState(false)
+  const [loopStartBar, setLoopStartBar] = useState(1)
+  const [loopEndBar, setLoopEndBar] = useState(4)
+  const [waitMode, setWaitMode] = useState(false)
+  const [waitingPitches, setWaitingPitches] = useState<number[]>([])
+  const [midiInEnabled, setMidiInEnabled] = useState(false)
+  const [midiInDevices, setMidiInDevices] = useState<MidiInputDevice[]>([])
+  const [midiInDeviceId, setMidiInDeviceId] = useState<string | null>(null)
+  const waitModeRef = useRef(false)
+  waitModeRef.current = waitMode
+  const waitIdxRef = useRef(0)
+  const waitingGroupRef = useRef<WaitModeGroup | null>(null)
+  const waitHitRef = useRef<Set<number>>(new Set())
+  const livePressedRef = useRef<Set<number>>(new Set())
   const rafRef = useRef(0)
   const ctxRef = useRef<CanvasRenderingContext2D | null>(null)
   const previewBudget = useRef(3_600_000)
@@ -200,6 +232,7 @@ export function WaterfallStage({
   const [playbackRate, setPlaybackRate] = usePlaybackRate(song)
   const [scrubbing, setScrubbing] = useState(false)
   const [inspector, setInspector] = useState<'settings' | 'export' | null>(null)
+  const [inspectorTab, setInspectorTab] = useState<'visual' | 'score' | 'audio' | 'practice'>('visual')
   const inspectorOpen = inspector !== null
   const settingsOpen = inspector === 'settings'
   const exportOpen = inspector === 'export'
@@ -219,6 +252,39 @@ export function WaterfallStage({
   hiddenUiRef.current = hiddenUi
   const hudMetaRef = useRef({ title, sync, bars, hasScore: !!musicxml && !!sync })
   hudMetaRef.current = { title, sync, bars, hasScore: !!musicxml && !!sync }
+  const metronomeBeats = useMemo(() => buildMetronomeBeats(song, sync, bars), [song, sync, bars])
+  const effectiveHandMode: HandPlayMode = canSplitHandSolo ? handMode : 'both'
+  const waitGroups = useMemo(() => buildWaitGroups(song, effectiveHandMode, 0.045), [song, effectiveHandMode])
+  const waitGroupsRef = useRef<WaitModeGroup[]>(waitGroups)
+  waitGroupsRef.current = waitGroups
+  const syncWaitIndex = (time: number) => {
+    const groups = waitGroupsRef.current
+    let idx = 0
+    while (idx < groups.length && groups[idx].time < time - 0.015) idx += 1
+    waitIdxRef.current = idx
+    waitHitRef.current.clear()
+    waitingGroupRef.current = null
+    setWaitingPitches([])
+  }
+  useEffect(() => {
+    setLoopStartBar(1)
+    setLoopEndBar(Math.max(1, Math.min(4, bars.length || 4)))
+    syncWaitIndex(engineRef.current?.getTime() ?? 0)
+  }, [song, bars.length])
+  useEffect(() => {
+    if (!canSplitHandSolo && handMode !== 'both') setHandMode('both')
+  }, [canSplitHandSolo, handMode])
+  useEffect(() => {
+    syncWaitIndex(engineRef.current?.getTime() ?? 0)
+  }, [effectiveHandMode])
+  const loopRange = useMemo(() => {
+    if (!loopEnabled || !sync || bars.length < 2) return null
+    const startIdx = Math.max(0, Math.min(bars.length - 1, loopStartBar - 1))
+    const endIdx = Math.max(startIdx, Math.min(bars.length - 1, loopEndBar - 1))
+    const startSec = scoreBeatToPerformanceTime(sync, bars[startIdx].startBeat, settings.scoreMeasureOffset, bars)
+    const endSec = scoreBeatToPerformanceTime(sync, bars[endIdx].startBeat + bars[endIdx].lengthBeats, settings.scoreMeasureOffset, bars)
+    return endSec > startSec + 0.15 ? { start: startSec, end: endSec } : null
+  }, [loopEnabled, loopStartBar, loopEndBar, sync, bars, settings.scoreMeasureOffset])
   const [directSave, setDirectSave] = useState(false)
   const picker = typeof window !== 'undefined' && (window as Window & {
     showSaveFilePicker?: (options: { suggestedName: string }) => Promise<FileSystemFileHandle>
@@ -309,7 +375,7 @@ export function WaterfallStage({
     engine.onMediaError = message => notifications.show({ color: 'red', title: '原声播放失败', message })
     engine.setPianoQuality(pianoQualityRef.current)
     engineRef.current = engine
-    return () => { cancelAnimationFrame(rafRef.current); follower.current.release(); engine.dispose(); webMidiRef.current.dispose(); engineRef.current = null }
+    return () => { cancelAnimationFrame(rafRef.current); follower.current.release(); engine.dispose(); webMidiRef.current.dispose(); webMidiInRef.current.disable(); engineRef.current = null }
   }, [])
   useEffect(() => {
     engineRef.current?.setPianoQuality(pianoQuality)
@@ -320,6 +386,20 @@ export function WaterfallStage({
   }, [playbackRate])
 
   useEffect(() => { engineRef.current?.setVolume(volume) }, [volume])
+  useEffect(() => { engineRef.current?.setHandMode(effectiveHandMode) }, [effectiveHandMode, song])
+  useEffect(() => { engineRef.current?.setMetronome(metronomeOn, metronomeBeats) }, [metronomeOn, metronomeBeats])
+  useEffect(() => { engineRef.current?.setLoopRange(loopRange?.start ?? null, loopRange?.end ?? null) }, [loopRange])
+  useEffect(() => {
+    if (!waitMode && waitingGroupRef.current) {
+      waitingGroupRef.current = null
+      waitHitRef.current.clear()
+      setWaitingPitches([])
+      dirtyCanvasRef.current = true
+      renderOnceRef.current()
+    } else if (waitMode) {
+      syncWaitIndex(engineRef.current?.getTime() ?? 0)
+    }
+  }, [waitMode])
 
   useEffect(() => {
     const engine = engineRef.current
@@ -423,6 +503,11 @@ export function WaterfallStage({
       }
       if (event.defaultPrevented || inInput || target?.closest('[role="slider"], [role="combobox"], [role="radiogroup"]')
         || (target?.tagName === 'BUTTON' && event.code === 'Space')) return
+      if (waitModeRef.current && !event.ctrlKey && !event.metaKey && !event.altKey && event.code in COMPUTER_KEY_TO_PITCH) {
+        event.preventDefault()
+        if (!event.repeat) handleLiveNoteOn(COMPUTER_KEY_TO_PITCH[event.code], 95)
+        return
+      }
       if (event.code === 'Space') { event.preventDefault(); togglePlay() }
       else if (event.key === 'ArrowLeft') { event.preventDefault(); seek((engineRef.current?.getTime() ?? 0) - 5) }
       else if (event.key === 'ArrowRight') { event.preventDefault(); seek((engineRef.current?.getTime() ?? 0) + 5) }
@@ -430,9 +515,15 @@ export function WaterfallStage({
       else if (event.key === 'h' || event.key === 'H') { event.preventDefault(); setInspector(null); setHiddenUi(!hiddenUi) }
       else if (event.key === 'f' || event.key === 'F') { event.preventDefault(); void toggleFullscreen() }
     }
+    const onKeyUp = (event: KeyboardEvent) => {
+      if (waitModeRef.current && event.code in COMPUTER_KEY_TO_PITCH) {
+        handleLiveNoteOff(COMPUTER_KEY_TO_PITCH[event.code])
+      }
+    }
     window.addEventListener('keydown', onKeyDown)
-    return () => window.removeEventListener('keydown', onKeyDown)
-  }, [inspectorOpen, hiddenUi, song, portrait, overlayOpen])
+    window.addEventListener('keyup', onKeyUp)
+    return () => { window.removeEventListener('keydown', onKeyDown); window.removeEventListener('keyup', onKeyUp) }
+  }, [inspectorOpen, hiddenUi, song, portrait, overlayOpen, waitMode])
 
   useEffect(() => {
     const canvas = canvasRef.current
@@ -471,8 +562,31 @@ export function WaterfallStage({
     const renderFrame = (now: number, forceCanvas = false) => {
       const engine = engineRef.current
       if (!engine) return false
-      const t = engine.tick()
-      const playingNow = engine.isPlaying()
+      let t = engine.tick()
+      let playingNow = engine.isPlaying()
+      if (playingNow && waitModeRef.current) {
+        const groups = waitGroupsRef.current
+        while (waitIdxRef.current < groups.length && groups[waitIdxRef.current].time < t - 0.12) {
+          waitIdxRef.current += 1
+          waitHitRef.current.clear()
+        }
+        const nextGroup = groups[waitIdxRef.current]
+        if (nextGroup && t >= nextGroup.time - 0.015) {
+          if (isWaitGroupSatisfied(nextGroup.pitches, waitHitRef.current)) {
+            waitIdxRef.current += 1
+            waitHitRef.current.clear()
+          } else {
+            engine.pause()
+            engine.seek(nextGroup.time)
+            t = nextGroup.time
+            playingNow = false
+            waitingGroupRef.current = nextGroup
+            setWaitingPitches(nextGroup.pitches)
+            setPlayingState(false)
+            dirtyCanvasRef.current = true
+          }
+        }
+      }
       if (playingRef.current && !playingNow) {
         setPlayingState(false)
         dirtyCanvasRef.current = true
@@ -506,8 +620,13 @@ export function WaterfallStage({
           totalBars = hm.bars.length
         }
         const started = performance.now()
+        const waitSet = waitingGroupRef.current ? new Set(waitingGroupRef.current.pitches) : undefined
+        const liveHighlight = (livePressedRef.current.size > 0 || (waitSet && waitSet.size > 0))
+          ? { pressed: livePressedRef.current, waiting: waitSet }
+          : undefined
         rendererRef.current.drawWaterfall(ctx, w, h, song, t, s, assets, {
           live: true,
+          liveHighlight,
           hud: {
             showTopHud: hiddenUiRef.current && !(s.score.enabled && hm.hasScore),
             title: hm.title,
@@ -596,6 +715,12 @@ export function WaterfallStage({
       renderOnceRef.current()
       webMidiRef.current.reset(song, position)
     } else {
+      if (waitingGroupRef.current) {
+        waitIdxRef.current += 1
+        waitHitRef.current.clear()
+        waitingGroupRef.current = null
+        setWaitingPitches([])
+      }
       dirtyCanvasRef.current = true
       jumpVideo.current = true
       engine.play()
@@ -622,6 +747,75 @@ export function WaterfallStage({
     renderOnceRef.current()
   }, [portrait, song])
 
+  const resumeFromWait = () => {
+    waitIdxRef.current += 1
+    waitHitRef.current.clear()
+    waitingGroupRef.current = null
+    setWaitingPitches([])
+    const engine = engineRef.current
+    if (!engine) return
+    dirtyCanvasRef.current = true
+    jumpVideo.current = true
+    engine.play()
+    setPlayingState(engine.isPlaying())
+    startLoopRef.current()
+  }
+  const handleLiveNoteOn = (pitch: number, velocity: number) => {
+    livePressedRef.current.add(pitch)
+    engineRef.current?.triggerLiveNote(pitch, velocity)
+    if (waitModeRef.current) {
+      waitHitRef.current.add(pitch)
+      const activeGroup = waitingGroupRef.current
+      if (activeGroup && isWaitGroupSatisfied(activeGroup.pitches, waitHitRef.current)) {
+        resumeFromWait()
+        return
+      }
+    }
+    dirtyCanvasRef.current = true
+    if (!playingRef.current) renderOnceRef.current()
+  }
+  const handleLiveNoteOff = (pitch: number) => {
+    livePressedRef.current.delete(pitch)
+    dirtyCanvasRef.current = true
+    if (!playingRef.current) renderOnceRef.current()
+  }
+  const toggleMidiIn = async () => {
+    const midiIn = webMidiInRef.current
+    if (midiInEnabled) {
+      midiIn.disable()
+      setMidiInEnabled(false)
+      setMidiInDevices([])
+      setMidiInDeviceId(null)
+      livePressedRef.current.clear()
+      dirtyCanvasRef.current = true
+      if (!playingRef.current) renderOnceRef.current()
+      return
+    }
+    try {
+      midiIn.setCallbacks({
+        onNoteOn: (pitch, velocity) => handleLiveNoteOn(pitch, velocity),
+        onNoteOff: (pitch) => handleLiveNoteOff(pitch),
+        onDevicesChange: (list, activeId) => {
+          setMidiInDevices(list)
+          setMidiInDeviceId(activeId || null)
+        },
+      })
+      const devices = await midiIn.enable()
+      setMidiInEnabled(true)
+      setMidiInDevices(devices)
+      setMidiInDeviceId(midiIn.activeDeviceId || null)
+      notifications.show({
+        color: 'teal',
+        title: devices.length > 0 ? 'MIDI 键盘已连接' : '已开启 MIDI 输入监听',
+        message: devices.length > 0
+          ? `已接入 ${devices[0].name}，现在可以直接弹奏或在等待跟弹中使用。`
+          : '暂未检测到外接 MIDI 键盘；接入后将自动识别，也可先用电脑键盘 A–K 测试跟弹。',
+      })
+    } catch (err) {
+      notifications.show({ color: 'red', title: '无法启用 Web MIDI 输入', message: err instanceof Error ? err.message : String(err) })
+    }
+  }
+
   const stop = () => {
     stopLoopRef.current()
     jumpVideo.current = true
@@ -634,6 +828,7 @@ export function WaterfallStage({
     scoreRef.current?.setTime(0)
     renderOnceRef.current()
     webMidiRef.current.reset(song, 0)
+    syncWaitIndex(0)
   }
   const seek = (value: number) => {
     const clamped = Math.max(0, Math.min(totalDuration, value))
@@ -646,6 +841,7 @@ export function WaterfallStage({
     scoreRef.current?.setTime(clamped)
     renderOnceRef.current()
     webMidiRef.current.reset(song, clamped)
+    syncWaitIndex(clamped)
   }
 
   const toggleMidi = async () => {
@@ -839,14 +1035,16 @@ export function WaterfallStage({
                 ['--score-cursor-color' as any]: cssColor(settings.score.cursorColor),
               }}
             >
-              <ScoreView
-                ref={scoreRef}
-                mode="strip"
-                musicxml={musicxml}
-                sync={sync}
-                scoreSettings={settings.score}
-                measureOffset={settings.scoreMeasureOffset}
-              />
+              <Suspense fallback={null}>
+                <ScoreView
+                  ref={scoreRef}
+                  mode="strip"
+                  musicxml={musicxml}
+                  sync={sync}
+                  scoreSettings={settings.score}
+                  measureOffset={settings.scoreMeasureOffset}
+                />
+              </Suspense>
             </div>
           )}
           {hiddenUi && (
@@ -891,6 +1089,15 @@ export function WaterfallStage({
                 <Tooltip label={isFullscreen ? '退出全屏 (F)' : '全屏 (F)'} disabled={isTouch}><ActionIcon variant="subtle" color="gray" aria-label={isFullscreen ? '退出全屏' : '全屏'} onClick={() => void toggleFullscreen()}>{isFullscreen ? <IconMinimize size={17} /> : <IconMaximize size={17} />}</ActionIcon></Tooltip>
                 </Group>
               </LiquidGlassBar>
+            </div>
+          )}
+          {waitMode && waitingPitches.length > 0 && (
+            <div className="wait-mode-hud" role="status" aria-live="polite">
+              <span className="wait-mode-dot" aria-hidden="true" />
+              <span className="wait-mode-label">等待跟弹 · 按下</span>
+              <span className="wait-mode-notes mono">{waitingPitches.map(formatPitchLabel).join(' · ')}</span>
+              <Button size="compact-xs" variant="light" color="yellow" onClick={resumeFromWait}>跳过本拍</Button>
+              <Button size="compact-xs" variant="subtle" color="gray" onClick={() => setWaitMode(false)}>退出等待</Button>
             </div>
           )}
           {!hiddenUi && (
@@ -946,128 +1153,292 @@ export function WaterfallStage({
             <aside className={`waterfall-inspector ${inspectorOpen ? 'is-open' : ''}`} aria-label={panelTitle} aria-hidden={!inspectorOpen} inert={!inspectorOpen}>
               <div className="inspector-title-row">
                 <div className="inspector-title-head">
-                  <div><h2>{exportOpen ? '视频导出 · MKV' : '画面设置'}</h2></div>
+                  <div>
+                    <h2>{exportOpen ? '视频导出 · MKV' : '画面设置'}</h2>
+                    <span className="inspector-subtitle">{exportOpen ? '本地 WebCodecs 渲染导出' : '视觉、曲谱、声音与跟弹'}</span>
+                  </div>
                   <ActionIcon variant="subtle" color="gray" size="md" aria-label={`关闭${panelTitle}`} onClick={() => setInspector(null)}><IconX size={18} /></ActionIcon>
                 </div>
+                {!exportOpen && (
+                  <div className="inspector-tabs" role="tablist" aria-label="画面设置分类">
+                    {([
+                      ['visual', '画面'],
+                      ['score', '曲谱'],
+                      ['audio', '声音'],
+                      ['practice', '跟弹'],
+                    ] as const).map(([key, label]) => (
+                      <button
+                        key={key}
+                        type="button"
+                        role="tab"
+                        aria-selected={inspectorTab === key}
+                        className={`inspector-tab-btn ${inspectorTab === key ? 'is-active' : ''}`}
+                        onClick={() => setInspectorTab(key)}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                )}
               </div>
               <div className="inspector-scroll-body" hidden={exportOpen}>
-              <div className="inspector-top-slider">
-                <SliderSetting label="同屏音符时长" value={settings.lookAheadSeconds} min={1} max={12} step={0.1} unit="s" onChange={(v) => update((d) => { d.lookAheadSeconds = v })} />
-              </div>
-              <Accordion multiple defaultValue={['background']} variant="separated" chevronPosition="left" className="inspector-accordion">
-            <Accordion.Item value="background">
-              <Accordion.Control>背景：纯色 / 渐变 / 图片 / 视频</Accordion.Control>
-              <Accordion.Panel>
-                {resetButton('background', '背景与素材')}
-                <Stack gap="sm">
-                  <SegmentedControl fullWidth size="xs" value={settings.background.type} onChange={(v) => { setCandidate(null); update(d => { d.background.type = v as typeof d.background.type }) }} data={[{ label: '纯色', value: 'solid' }, { label: '渐变', value: 'gradient' }, { label: '图片', value: 'image' }, { label: '视频', value: 'video' }]} />
-                  <SwitchSetting label="无曲谱片头（隐藏界面与导出）" checked={settings.introEnabled !== false} onChange={(v) => update((d) => { d.introEnabled = v })} />
-                  {settings.introEnabled !== false && <>
-                    <TextInput size="xs" label="副标题" maxLength={64} value={settings.introSubtitle ?? ''} onChange={(e) => {
-                      const value = e.currentTarget.value
-                      update((d) => { d.introSubtitle = value })
-                    }} />
-                    <TextInput size="xs" label="片头署名" maxLength={100} value={settings.introCredits ?? ''} onChange={(e) => {
-                      const value = e.currentTarget.value
-                      update((d) => { d.introCredits = value })
-                    }} />
-                  </>}
-                  <SwitchSetting label={settings.practiceMode ? '微雨氛围（跟弹时暂停）' : '微雨氛围'} checked={settings.background.rainEnabled !== false} onChange={(v) => update((d) => { d.background.rainEnabled = v })} />
-                  {settings.background.type === 'gradient' && <SegmentedControl fullWidth size="xs" value={settings.background.gradient} onChange={(v) => update((d) => { d.background.gradient = v as any })} data={[{ label: '纵向', value: 'vertical' }, { label: '横向', value: 'horizontal' }]} />}
-                  {(settings.background.type === 'solid' || settings.background.type === 'gradient') && (
-                    <Group grow><ColorInput size="xs" label="主色" value={toHexInput(settings.background.color)} onChange={(v) => update((d) => { d.background.color = fromHexInput(v) })} />{settings.background.type === 'gradient' && <ColorInput size="xs" label="终点色" value={toHexInput(settings.background.endColor)} onChange={(v) => update((d) => { d.background.endColor = fromHexInput(v) })} />}</Group>
-                  )}
-                  <SliderSetting label="背景不透明度" value={settings.background.opacity} min={0} max={1} step={0.01} onChange={(v) => update((d) => { d.background.opacity = v })} />
-                  <SliderSetting label="背景亮度" value={settings.background.brightness} min={0} max={2} step={0.02} onChange={(v) => update((d) => { d.background.brightness = v })} />
-                  {(settings.background.type === 'image' || settings.background.type === 'video') && <>
-                    <SliderSetting label="背景模糊" value={settings.background.blur} min={0} max={40} step={0.5} onChange={(v) => update((d) => { d.background.blur = v })} />
-                    <SegmentedControl fullWidth size="xs" value={settings.background.fit} onChange={(v) => update((d) => { d.background.fit = v as any })} data={[{ label: '适应', value: 'contain' }, { label: '铺满', value: 'cover' }]} />
-                  </>}
-                  {settings.background.type === 'image' && (
-                    <Button component="label" size="xs" variant="default" fullWidth leftSection={<IconPhoto size={14} />}>选择背景图片<input hidden type="file" accept="image/png,image/jpeg,image/webp" onChange={(e) => chooseBackgroundImage(e.currentTarget.files?.[0])} /></Button>
-                  )}
-                  {settings.background.type === 'video' && (
-                    <Button component="label" size="xs" variant="default" fullWidth leftSection={<IconVideo size={14} />}>选择背景视频<input hidden type="file" accept="video/*,.mkv,.mov,.webm,.mp4,.m4v" disabled={exporting} onChange={(e) => { chooseBackgroundVideo(e.currentTarget.files?.[0]); e.currentTarget.value = '' }} /></Button>
-                  )}
-                  {candidate && <Text size="xs" c="dimmed" role="status">正在读取视频首帧…</Text>}
-                  {hasSourceVideo && <Button size="xs" color="felt" variant={useSourceVideo && settings.background.type === 'video' ? 'light' : 'default'}
-                    aria-pressed={useSourceVideo && settings.background.type === 'video'} onClick={() => selectVideo(true)}>
-                    使用上传的源视频
-                  </Button>}
-                  {externalFile && (!showExternal) && <Button size="xs" variant="default" onClick={() => selectVideo(false)}>切回外部视频</Button>}
-                  {settings.background.type === 'image' && <Text size="xs" c="dimmed">{bgImageUrl ? settings.background.imageName : '请重新选择背景图片'}</Text>}
-                  {settings.background.type === 'video' && <Text size="xs" c="dimmed" style={{ overflowWrap: 'anywhere' }}>
-                    {useSourceVideo ? '源视频 · ' + sourceName + '（跟随剪辑区间和音频偏移）'
-                      : externalFile ? '外部视频 · ' + externalFile.name + '（静音，仅本次会话有效）'
-                        : '请选择背景视频' + (settings.background.video.name ? ' · ' + settings.background.video.name : '')}
-                  </Text>}
-                  {showExternal && <>
-                  <SwitchSetting label="背景视频循环" checked={settings.background.video.loop} onChange={(v) => update((d) => { d.background.video.loop = v })} />
-                  <SliderSetting label="背景视频偏移" value={settings.background.video.offsetSeconds} min={-10} max={10} step={0.05} unit="s" onChange={(v) => update((d) => { d.background.video.offsetSeconds = v })} />
-                  </>}
-                </Stack>
-              </Accordion.Panel>
-            </Accordion.Item>
-            <Accordion.Item value="score">
-              <Accordion.Control disabled={!hasScoreSync}>曲谱同步{!hasScoreSync ? '（需 DuET）' : ''}</Accordion.Control>
-              <Accordion.Panel>
-                {resetButton('score', '曲谱同步')}
-                <Stack gap="sm">
-                  <SwitchSetting label="显示曲谱" checked={settings.score.enabled} onChange={(v) => update((d) => { d.score.enabled = v })} />
-                  <SliderSetting label="曲谱宽度" value={settings.score.width} min={0.3} max={1} step={0.01} onChange={(v) => update((d) => { d.score.width = v })} />
-                  <SliderSetting label="曲谱大小" value={scoreScale} min={0.5} max={1.8} step={0.05} unit="×" onChange={(v) => update((d) => { d.score.scale = v })} />
-                  <SliderSetting label="垂直位置" value={settings.score.y} min={0} max={0.55} step={0.005} onChange={(v) => update((d) => { d.score.y = v })} />
-                  <SwitchSetting label="显示曲谱背景" checked={!settings.score.removeBackground} onChange={(v) => update((d) => { d.score.removeBackground = !v })} />
-                  <Group grow><ColorInput size="xs" label="曲谱主色" value={toHexInput(settings.score.mainColor)} onChange={(v) => update((d) => { d.score.mainColor = fromHexInput(v) })} /><ColorInput size="xs" label="光标颜色" value={toHexInput(settings.score.cursorColor)} onChange={(v) => update((d) => { d.score.cursorColor = fromHexInput(v) })} /></Group>
-                  <SliderSetting label="曲谱亮度" value={Math.min(1, Math.max(0.15, settings.score.brightness))} min={0.15} max={1} step={0.05} onChange={(v) => update((d) => { d.score.brightness = v })} />
-                  <SliderSetting label="光标亮度" value={Math.min(1, Math.max(0.15, settings.score.cursorBrightness))} min={0.15} max={1} step={0.05} onChange={(v) => update((d) => { d.score.cursorBrightness = v })} />
-                  <NumberInput size="xs" label="小节对齐偏移" min={-999} max={999} value={settings.scoreMeasureOffset} onChange={(v) => { const n = Number(v); if (v !== '' && Number.isFinite(n)) update((d) => { d.scoreMeasureOffset = Math.round(n) }) }} />
-                </Stack>
-              </Accordion.Panel>
-            </Accordion.Item>
-            <Accordion.Item value="audio">
-              <Accordion.Control>音频同步与 MIDI 输出</Accordion.Control>
-              <Accordion.Panel>
-                {resetButton('audio', '音频同步与 MIDI 输出')}
-                <Stack gap="sm">
-                  <div className="inspector-field-block">
-                    <div className="inspector-slider-head"><span>音源</span><span className="mono">{effectiveAudioSource === 'original' ? '原音频' : 'MIDI 合成'}</span></div>
-                    <SegmentedControl
-                      fullWidth size="xs" color="felt" aria-label="播放音源"
-                      value={effectiveAudioSource}
-                      onChange={(value) => onAudioSourceChange(value as AudioSourceMode)}
-                      data={[
-                        { label: 'MIDI 合成', value: 'synth' },
-                        { label: '原音频', value: 'original', disabled: !canUseOriginal },
-                      ]}
-                    />
-                    {!canUseOriginal && <Text size="xs" c="dimmed">纯 MIDI 项目没有原音频，仅可使用 MIDI 合成。</Text>}
-                  </div>
-                  {effectiveAudioSource === 'synth' && (
-                    <div className="inspector-field-block">
-                      <div className="inspector-slider-head"><span>钢琴音质</span><span className="mono">{pianoQuality === 'high' ? '16 层' : '8 层'}</span></div>
-                      <SegmentedControl
-                        fullWidth size="xs" color="felt" aria-label="钢琴音质"
-                        value={pianoQuality}
-                        onChange={(value) => onPianoQualityChange(value as PianoQuality)}
-                        data={[
-                          { label: '快速 · 8 层', value: 'fast' },
-                          { label: '高质量 · 16 层', value: 'high' },
-                        ]}
-                      />
-                      <PianoSampleStatusLine compact />
+                {inspectorTab === 'visual' && (
+                  <Stack gap="sm">
+                    <div className="inspector-card">
+                      <div className="inspector-card-head">
+                        <span>瀑布流节奏</span>
+                      </div>
+                      <SliderSetting label="同屏音符时长" value={settings.lookAheadSeconds} min={1} max={12} step={0.1} unit="s" onChange={(v) => update((d) => { d.lookAheadSeconds = v })} />
                     </div>
-                  )}
-                  {(effectiveAudioSource === 'original' || (useSourceVideo && settings.background.type === 'video')) && (
-                    <SliderSetting label="音频偏移" value={settings.audio.offsetSeconds} min={-10} max={10} step={0.01} unit="s" onChange={(v) => update((d) => { d.audio.offsetSeconds = v })} />
-                  )}
-                  <Text size="xs" c="dimmed">源音频/视频：{sourceName || '无（MIDI 合成使用 Salamander Grand Piano V3）'}</Text>
-                  <Button size="xs" variant={midiEnabled ? 'filled' : 'default'} color={midiEnabled ? 'felt' : undefined} onClick={toggleMidi}>{midiEnabled ? `关闭 Web MIDI · ${midiName}` : '启用 Web MIDI 输出'}</Button>
-                  <Button size="xs" variant="default" leftSection={<IconDeviceFloppy size={14} />} onClick={onSaveMidi}>{midiExportLabel}</Button>
-                </Stack>
-              </Accordion.Panel>
-            </Accordion.Item>
-              </Accordion>
+
+                    <div className="inspector-card">
+                      <div className="inspector-card-head">
+                        <span>背景画面</span>
+                        {resetButton('background', '背景与素材')}
+                      </div>
+                      <Stack gap="xs">
+                        <SegmentedControl
+                          fullWidth size="xs"
+                          value={settings.background.type}
+                          onChange={(v) => { setCandidate(null); update(d => { d.background.type = v as typeof d.background.type }) }}
+                          data={[{ label: '纯色', value: 'solid' }, { label: '渐变', value: 'gradient' }, { label: '图片', value: 'image' }, { label: '视频', value: 'video' }]}
+                        />
+                        {settings.background.type === 'gradient' && (
+                          <SegmentedControl fullWidth size="xs" value={settings.background.gradient} onChange={(v) => update((d) => { d.background.gradient = v as any })} data={[{ label: '纵向渐变', value: 'vertical' }, { label: '横向渐变', value: 'horizontal' }]} />
+                        )}
+                        {(settings.background.type === 'solid' || settings.background.type === 'gradient') && (
+                          <Group grow gap="xs">
+                            <ColorInput size="xs" label="主色" value={toHexInput(settings.background.color)} onChange={(v) => update((d) => { d.background.color = fromHexInput(v) })} />
+                            {settings.background.type === 'gradient' && <ColorInput size="xs" label="终点色" value={toHexInput(settings.background.endColor)} onChange={(v) => update((d) => { d.background.endColor = fromHexInput(v) })} />}
+                          </Group>
+                        )}
+                        {settings.background.type === 'image' && (
+                          <Button component="label" size="xs" variant="default" fullWidth leftSection={<IconPhoto size={14} />}>选择背景图片<input hidden type="file" accept="image/png,image/jpeg,image/webp" onChange={(e) => chooseBackgroundImage(e.currentTarget.files?.[0])} /></Button>
+                        )}
+                        {settings.background.type === 'video' && (
+                          <Button component="label" size="xs" variant="default" fullWidth leftSection={<IconVideo size={14} />}>选择背景视频<input hidden type="file" accept="video/*,.mkv,.mov,.webm,.mp4,.m4v" disabled={exporting} onChange={(e) => { chooseBackgroundVideo(e.currentTarget.files?.[0]); e.currentTarget.value = '' }} /></Button>
+                        )}
+                        {candidate && <Text size="xs" c="dimmed" role="status">正在读取视频首帧…</Text>}
+                        {hasSourceVideo && (
+                          <Button size="xs" color="felt" variant={useSourceVideo && settings.background.type === 'video' ? 'light' : 'default'} aria-pressed={useSourceVideo && settings.background.type === 'video'} onClick={() => selectVideo(true)}>
+                            使用上传的源视频
+                          </Button>
+                        )}
+                        {externalFile && !showExternal && <Button size="xs" variant="default" onClick={() => selectVideo(false)}>切回外部视频</Button>}
+                        {settings.background.type === 'image' && <Text size="xs" c="dimmed">{bgImageUrl ? settings.background.imageName : '请重新选择背景图片'}</Text>}
+                        {settings.background.type === 'video' && (
+                          <Text size="xs" c="dimmed" style={{ overflowWrap: 'anywhere' }}>
+                            {useSourceVideo ? '源视频 · ' + sourceName + '（跟随剪辑区间和音频偏移）'
+                              : externalFile ? '外部视频 · ' + externalFile.name + '（静音，仅本次会话有效）'
+                                : '请选择背景视频' + (settings.background.video.name ? ' · ' + settings.background.video.name : '')}
+                          </Text>
+                        )}
+                        <SliderSetting label="不透明度" value={settings.background.opacity} min={0} max={1} step={0.01} onChange={(v) => update((d) => { d.background.opacity = v })} />
+                        <SliderSetting label="亮度" value={settings.background.brightness} min={0} max={2} step={0.02} onChange={(v) => update((d) => { d.background.brightness = v })} />
+                        {(settings.background.type === 'image' || settings.background.type === 'video') && (
+                          <>
+                            <SliderSetting label="背景模糊" value={settings.background.blur} min={0} max={40} step={0.5} onChange={(v) => update((d) => { d.background.blur = v })} />
+                            <SegmentedControl fullWidth size="xs" value={settings.background.fit} onChange={(v) => update((d) => { d.background.fit = v as any })} data={[{ label: '完整适应', value: 'contain' }, { label: '铺满裁剪', value: 'cover' }]} />
+                          </>
+                        )}
+                        {showExternal && (
+                          <>
+                            <SwitchSetting label="背景视频循环" checked={settings.background.video.loop} onChange={(v) => update((d) => { d.background.video.loop = v })} />
+                            <SliderSetting label="背景视频偏移" value={settings.background.video.offsetSeconds} min={-10} max={10} step={0.05} unit="s" onChange={(v) => update((d) => { d.background.video.offsetSeconds = v })} />
+                          </>
+                        )}
+                      </Stack>
+                    </div>
+
+                    <div className="inspector-card">
+                      <div className="inspector-card-head">
+                        <span>氛围与片头</span>
+                      </div>
+                      <Stack gap="xs">
+                        <SwitchSetting label={settings.practiceMode ? '微雨氛围（跟弹时暂停）' : '微雨氛围'} checked={settings.background.rainEnabled !== false} onChange={(v) => update((d) => { d.background.rainEnabled = v })} />
+                        <SwitchSetting label="无曲谱片头（隐藏界面与导出）" checked={settings.introEnabled !== false} onChange={(v) => update((d) => { d.introEnabled = v })} />
+                        {settings.introEnabled !== false && (
+                          <>
+                            <TextInput size="xs" label="副标题" maxLength={64} value={settings.introSubtitle ?? ''} onChange={(e) => { const value = e.currentTarget.value; update((d) => { d.introSubtitle = value }) }} />
+                            <TextInput size="xs" label="片头署名" maxLength={100} value={settings.introCredits ?? ''} onChange={(e) => { const value = e.currentTarget.value; update((d) => { d.introCredits = value }) }} />
+                          </>
+                        )}
+                      </Stack>
+                    </div>
+                  </Stack>
+                )}
+
+                {inspectorTab === 'score' && (
+                  <Stack gap="sm">
+                    {!hasScoreSync ? (
+                      <div className="inspector-card inspector-empty-card">
+                        <Text size="sm" fw={600} c="#eef5f7">尚未生成 DuET 曲谱</Text>
+                        <Text size="xs" c="dimmed">当前项目跳过了 DuET 排版，因此无法叠加曲谱同步条。可在整理页运行 DuET 后回到此处开启。</Text>
+                      </div>
+                    ) : (
+                      <>
+                        <div className="inspector-card">
+                          <div className="inspector-card-head">
+                            <span>曲谱同步条</span>
+                            {resetButton('score', '曲谱同步')}
+                          </div>
+                          <Stack gap="xs">
+                            <SwitchSetting label="在瀑布流上方显示曲谱" checked={settings.score.enabled} onChange={(v) => update((d) => { d.score.enabled = v })} />
+                            <SwitchSetting label="显示曲谱底板背景" checked={!settings.score.removeBackground} onChange={(v) => update((d) => { d.score.removeBackground = !v })} />
+                          </Stack>
+                        </div>
+
+                        <div className="inspector-card">
+                          <div className="inspector-card-head">
+                            <span>尺寸与位置</span>
+                          </div>
+                          <Stack gap="xs">
+                            <SliderSetting label="曲谱宽度" value={settings.score.width} min={0.3} max={1} step={0.01} onChange={(v) => update((d) => { d.score.width = v })} />
+                            <SliderSetting label="曲谱大小" value={scoreScale} min={0.5} max={1.8} step={0.05} unit="×" onChange={(v) => update((d) => { d.score.scale = v })} />
+                            <SliderSetting label="垂直位置" value={settings.score.y} min={0} max={0.55} step={0.005} onChange={(v) => update((d) => { d.score.y = v })} />
+                          </Stack>
+                        </div>
+
+                        <div className="inspector-card">
+                          <div className="inspector-card-head">
+                            <span>配色与对齐</span>
+                          </div>
+                          <Stack gap="xs">
+                            <Group grow gap="xs">
+                              <ColorInput size="xs" label="曲谱主色" value={toHexInput(settings.score.mainColor)} onChange={(v) => update((d) => { d.score.mainColor = fromHexInput(v) })} />
+                              <ColorInput size="xs" label="光标颜色" value={toHexInput(settings.score.cursorColor)} onChange={(v) => update((d) => { d.score.cursorColor = fromHexInput(v) })} />
+                            </Group>
+                            <SliderSetting label="曲谱亮度" value={Math.min(1, Math.max(0.15, settings.score.brightness))} min={0.15} max={1} step={0.05} onChange={(v) => update((d) => { d.score.brightness = v })} />
+                            <SliderSetting label="光标亮度" value={Math.min(1, Math.max(0.15, settings.score.cursorBrightness))} min={0.15} max={1} step={0.05} onChange={(v) => update((d) => { d.score.cursorBrightness = v })} />
+                            <NumberInput size="xs" label="小节对齐偏移" min={-999} max={999} value={settings.scoreMeasureOffset} onChange={(v) => { const n = Number(v); if (v !== '' && Number.isFinite(n)) update((d) => { d.scoreMeasureOffset = Math.round(n) }) }} />
+                          </Stack>
+                        </div>
+                      </>
+                    )}
+                  </Stack>
+                )}
+
+                {inspectorTab === 'audio' && (
+                  <Stack gap="sm">
+                    <div className="inspector-card">
+                      <div className="inspector-card-head">
+                        <span>音源与采样</span>
+                        {resetButton('audio', '音频同步与 MIDI 输出')}
+                      </div>
+                      <Stack gap="xs">
+                        <div className="inspector-field-block">
+                          <div className="inspector-slider-head"><span>播放音源</span><span className="mono">{effectiveAudioSource === 'original' ? '原音频' : 'MIDI 合成'}</span></div>
+                          <SegmentedControl
+                            fullWidth size="xs" color="felt" aria-label="播放音源"
+                            value={effectiveAudioSource}
+                            onChange={(value) => onAudioSourceChange(value as AudioSourceMode)}
+                            data={[
+                              { label: 'MIDI 合成', value: 'synth' },
+                              { label: '原音频', value: 'original', disabled: !canUseOriginal },
+                            ]}
+                          />
+                          {!canUseOriginal && <Text size="xs" c="dimmed">纯 MIDI 项目无原音频，仅可使用 MIDI 合成。</Text>}
+                        </div>
+                        {effectiveAudioSource === 'synth' && (
+                          <div className="inspector-field-block">
+                            <div className="inspector-slider-head"><span>钢琴音质</span><span className="mono">{pianoQuality === 'high' ? '16 层' : '8 层'}</span></div>
+                            <SegmentedControl
+                              fullWidth size="xs" color="felt" aria-label="钢琴音质"
+                              value={pianoQuality}
+                              onChange={(value) => onPianoQualityChange(value as PianoQuality)}
+                              data={[
+                                { label: '快速 · 8 层', value: 'fast' },
+                                { label: '高质量 · 16 层', value: 'high' },
+                              ]}
+                            />
+                            <PianoSampleStatusLine compact />
+                          </div>
+                        )}
+                        {(effectiveAudioSource === 'original' || (useSourceVideo && settings.background.type === 'video')) && (
+                          <SliderSetting label="音频偏移" value={settings.audio.offsetSeconds} min={-10} max={10} step={0.01} unit="s" onChange={(v) => update((d) => { d.audio.offsetSeconds = v })} />
+                        )}
+                        <Text size="xs" c="dimmed">源文件：{sourceName || '无（Salamander Grand Piano V3）'}</Text>
+                      </Stack>
+                    </div>
+
+                    <div className="inspector-card">
+                      <div className="inspector-card-head">
+                        <span>MIDI 输出与保存</span>
+                      </div>
+                      <Stack gap="xs">
+                        <Button size="xs" fullWidth variant={midiEnabled ? 'filled' : 'default'} color={midiEnabled ? 'felt' : undefined} onClick={toggleMidi}>
+                          {midiEnabled ? `关闭 Web MIDI · ${midiName}` : '启用 Web MIDI 输出'}
+                        </Button>
+                        <Button size="xs" fullWidth variant="default" leftSection={<IconDeviceFloppy size={14} />} onClick={onSaveMidi}>
+                          {midiExportLabel}
+                        </Button>
+                      </Stack>
+                    </div>
+                  </Stack>
+                )}
+
+                {inspectorTab === 'practice' && (
+                  <Stack gap="sm">
+                    <div className="inspector-card">
+                      <div className="inspector-card-head">
+                        <span>练习辅助</span>
+                      </div>
+                      <Stack gap="xs">
+                        {canSplitHandSolo && (
+                          <div className="inspector-field-block">
+                            <div className="inspector-slider-head"><span>声部独奏</span><span className="mono">{handMode === 'both' ? '双手' : handMode === 'right' ? '仅右手' : '仅左手'}</span></div>
+                            <SegmentedControl
+                              fullWidth size="xs" color="felt" aria-label="声部独奏"
+                              value={handMode}
+                              onChange={(value) => setHandMode(value as HandPlayMode)}
+                              data={[
+                                { label: '双手', value: 'both' },
+                                { label: '仅右手', value: 'right' },
+                                { label: '仅左手', value: 'left' },
+                              ]}
+                            />
+                            <Text size="xs" c="dimmed">仅播放所选声部，等待跟弹也同步只校验该声部。</Text>
+                          </div>
+                        )}
+                        <SwitchSetting label="节拍器（强拍重音）" checked={metronomeOn} onChange={setMetronomeOn} />
+                        {bars.length > 1 && (
+                          <div className="inspector-field-block">
+                            <SwitchSetting label="A-B 小节区间循环" checked={loopEnabled} onChange={setLoopEnabled} />
+                            {loopEnabled && (
+                              <Group grow gap="xs" mt={4}>
+                                <NumberInput size="xs" label="起始小节" min={1} max={bars.length} value={loopStartBar} onChange={(v) => { const n = Math.max(1, Math.min(bars.length, Math.round(Number(v) || 1))); setLoopStartBar(n); if (n > loopEndBar) setLoopEndBar(n) }} />
+                                <NumberInput size="xs" label="结束小节" min={loopStartBar} max={bars.length} value={loopEndBar} onChange={(v) => setLoopEndBar(Math.max(loopStartBar, Math.min(bars.length, Math.round(Number(v) || loopStartBar))))} />
+                              </Group>
+                            )}
+                          </div>
+                        )}
+                      </Stack>
+                    </div>
+
+                    <div className="inspector-card">
+                      <div className="inspector-card-head">
+                        <span>等待跟弹与 MIDI 键盘</span>
+                      </div>
+                      <Stack gap="xs">
+                        <SwitchSetting label="等待跟弹模式" checked={waitMode} onChange={setWaitMode} />
+                        <Text size="xs" c="dimmed">到达目标音符时自动暂停并高亮琴键，弹对后继续；无外接键盘时可用电脑键盘 A W S E D F T G Y H U J K（C4–C5）测试。</Text>
+                        <Button size="xs" fullWidth variant={midiInEnabled ? 'filled' : 'default'} color={midiInEnabled ? 'teal' : undefined} onClick={toggleMidiIn}>
+                          {midiInEnabled ? `断开 MIDI 键盘${midiInDevices.length > 0 ? ` (${midiInDevices.length})` : ''}` : '连接 MIDI 键盘输入'}
+                        </Button>
+                        {midiInEnabled && midiInDevices.length > 0 && (
+                          <Select
+                            size="xs"
+                            label="输入设备"
+                            allowDeselect={false}
+                            value={midiInDeviceId ?? midiInDevices[0].id}
+                            data={midiInDevices.map((d) => ({ value: d.id, label: d.name }))}
+                            onChange={(v) => { if (v) { webMidiInRef.current.selectDevice(v); setMidiInDeviceId(v) } }}
+                          />
+                        )}
+                      </Stack>
+                    </div>
+                  </Stack>
+                )}
               </div>
               {exportOpen && (
                 <div className="inspector-scroll-body export-panel">

@@ -8,7 +8,7 @@ import { DEFAULT_ENGRAVING_CONFIG, type EngravingConfig, type ParsedMidi, type P
 import { PlaybackEngine } from '../lib/visualizer/playback'
 import { DuetOptionsPanel } from './DuetOptionsPanel'
 import { PianoSampleStatusLine } from './PianoSampleStatusLine'
-import { PianoRollPreview } from './Stages'
+import { PianoRollPreview } from './PianoRollPreview'
 
 export interface MidiModalSelection {
   parsed: ParsedMidi

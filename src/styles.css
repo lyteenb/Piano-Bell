@@ -1135,3 +1135,185 @@ body:has(.mode-perform) .mantine-Notifications-root[data-position="bottom-left"]
   .pmc-chord-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .review-side-tabs .mantine-SegmentedControl-label { font-size: 11px; padding: 5px 2px; }
 }
+
+.wait-mode-hud {
+  position: absolute;
+  left: 50%;
+  bottom: calc(18% + 14px);
+  transform: translateX(-50%);
+  z-index: 26;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  background: rgba(15, 22, 32, 0.88);
+  border: 1px solid rgba(251, 191, 36, 0.45);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.42);
+  color: #f8fafc;
+  font-size: 0.82rem;
+  backdrop-filter: blur(12px);
+  max-width: calc(100% - 24px);
+  flex-wrap: wrap;
+  justify-content: center;
+}
+.wait-mode-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  background: #fbbf24;
+  box-shadow: 0 0 10px rgba(251, 191, 36, 0.9);
+}
+.wait-mode-label {
+  color: #fde68a;
+  font-weight: 600;
+}
+.wait-mode-notes {
+  color: #ffffff;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+}
+
+.pianoroll-scroll {
+  width: 100%;
+  max-width: 100%;
+  overflow-x: auto;
+  overflow-y: hidden;
+  border-radius: 10px;
+  background: #0e1920;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(148, 179, 196, 0.52) rgba(14, 25, 32, 0.9);
+  user-select: none;
+}
+.pianoroll-scroll::-webkit-scrollbar {
+  height: 9px;
+}
+.pianoroll-scroll::-webkit-scrollbar-track {
+  background: rgba(9, 16, 22, 0.92);
+  border-radius: 0 0 10px 10px;
+}
+.pianoroll-scroll::-webkit-scrollbar-thumb {
+  background: rgba(148, 179, 196, 0.45);
+  border-radius: 999px;
+  border: 2px solid rgba(9, 16, 22, 0.92);
+}
+.pianoroll-scroll::-webkit-scrollbar-thumb:hover {
+  background: rgba(148, 179, 196, 0.72);
+}
+.pianoroll-scroll .pianoroll-host {
+  width: max-content;
+  min-width: 100%;
+  overflow: visible;
+  border: 0;
+  border-radius: 0;
+}
+.pianoroll-scroll .pianoroll-host canvas {
+  display: block;
+  max-width: none !important;
+}
+.pmc-chord-pill.is-clickable {
+  text-align: left;
+  cursor: pointer;
+  font: inherit;
+  transition: border-color 140ms ease, background-color 140ms ease, transform 140ms ease;
+}
+.pmc-chord-pill.is-clickable:hover {
+  border-color: var(--felt-300, #7fb3a6);
+  transform: translateY(-1px);
+}
+
+.stage-loading {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 240px;
+  color: #5b6973;
+  font-size: 0.92rem;
+}
+.stage-loading.is-dark {
+  min-height: 100dvh;
+  background: #0b1119;
+  color: #cbd5e1;
+}
+
+/* Studio Tabbed Waterfall Inspector */
+.inspector-subtitle {
+  display: block;
+  font-size: 11px;
+  color: #88a1ae;
+  margin-top: 2px;
+}
+.inspector-tabs {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 4px;
+  margin-top: 10px;
+  padding: 3px;
+  border-radius: 10px;
+  background: rgba(5, 11, 18, 0.76);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+}
+.inspector-tab-btn {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: #9fb6c2;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  padding: 6px 4px;
+  border-radius: 7px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 140ms ease, color 140ms ease, box-shadow 140ms ease;
+}
+.inspector-tab-btn:hover {
+  color: #eef5f7;
+  background: rgba(255, 255, 255, 0.06);
+}
+.inspector-tab-btn.is-active {
+  background: linear-gradient(180deg, rgba(214, 79, 96, 0.94), rgba(183, 56, 73, 0.94));
+  color: #ffffff;
+  box-shadow: 0 2px 8px rgba(183, 56, 73, 0.36);
+}
+.inspector-card {
+  padding: 12px 12px 13px;
+  border-radius: 11px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+}
+.inspector-empty-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 16px 14px;
+}
+.inspector-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+.inspector-card-head > span {
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  color: #e4eff4;
+}
+.inspector-card-head .inspector-reset-row {
+  margin: 0;
+}
+
+/* WAV Export real progress block */
+.wav-export-block {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.wav-export-progress {
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: rgba(20, 35, 45, 0.04);
+  border: 1px solid rgba(20, 35, 45, 0.09);
+}

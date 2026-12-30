@@ -116,6 +116,59 @@ export function parseChordSymbol(symbol: string): ParsedHarmony | null {
   }
 }
 
+
+const STEP_TO_PC: Record<string, number> = { C: 0, D: 2, E: 4, F: 5, G: 7, A: 9, B: 11 }
+const FLAT_PC_SPELLING: ReadonlyArray<readonly [string, number]> = [
+  ['C', 0], ['D', -1], ['D', 0], ['E', -1], ['E', 0], ['F', 0],
+  ['G', -1], ['G', 0], ['A', -1], ['A', 0], ['B', -1], ['B', 0],
+]
+const SHARP_PC_SPELLING: ReadonlyArray<readonly [string, number]> = [
+  ['C', 0], ['C', 1], ['D', 0], ['D', 1], ['E', 0], ['F', 0],
+  ['F', 1], ['G', 0], ['G', 1], ['A', 0], ['A', 1], ['B', 0],
+]
+
+function respellStepAlter(step: string, alter: number, fifths: number): { step: string; alter: number } {
+  if (!Number.isFinite(fifths) || fifths === 0 || alter === 0) return { step, alter }
+  const basePc = STEP_TO_PC[step]
+  if (basePc === undefined) return { step, alter }
+  const pc = (((basePc + alter) % 12) + 12) % 12
+  if (fifths < 0 && alter > 0) {
+    // In flat keys, prefer flats for C#/D#/G#/A#, and Gb once fifths <= -4 (Ab/Db/Gb major)
+    if (pc === 6 && fifths > -4) return { step, alter }
+    const [s, a] = FLAT_PC_SPELLING[pc]
+    return { step: s, alter: a }
+  }
+  if (fifths > 0 && alter < 0) {
+    // In sharp keys, prefer sharps for key-signature accidentals (F# always, C# >= 2, G# >= 3, D# >= 4, A# >= 5)
+    if (pc === 1 && fifths < 2) return { step, alter }
+    if (pc === 8 && fifths < 3) return { step, alter }
+    if (pc === 3 && fifths < 4) return { step, alter }
+    if (pc === 10 && fifths < 5) return { step, alter }
+    const [s, a] = SHARP_PC_SPELLING[pc]
+    return { step: s, alter: a }
+  }
+  return { step, alter }
+}
+
+/** Respell a parsed harmony's root & slash bass to match the active MusicXML `<key><fifths>` signature. */
+export function respellHarmonyForKey(harmony: ParsedHarmony, fifths: number): ParsedHarmony {
+  if (!Number.isFinite(fifths) || fifths === 0) return harmony
+  const nextRoot = respellStepAlter(harmony.rootStep, harmony.rootAlter, fifths)
+  const nextBass = harmony.bassStep
+    ? respellStepAlter(harmony.bassStep, harmony.bassAlter ?? 0, fifths)
+    : undefined
+  const accStr = (a: number) => (a === 1 ? '#' : a === -1 ? 'b' : a === 2 ? '##' : a === -2 ? 'bb' : '')
+  const rootLabel = `${nextRoot.step}${accStr(nextRoot.alter)}`
+  const bassLabel = nextBass ? `/${nextBass.step}${accStr(nextBass.alter)}` : ''
+  return {
+    ...harmony,
+    rootStep: nextRoot.step,
+    rootAlter: nextRoot.alter,
+    ...(nextBass ? { bassStep: nextBass.step, bassAlter: nextBass.alter } : {}),
+    symbol: `${rootLabel}${harmony.kindText}${bassLabel}`,
+  }
+}
+
 /** Serialize a parsed chord into a MusicXML 3.1/4.0 `<harmony>` element for Staff 1. */
 export function formatHarmonyXml(harmony: ParsedHarmony): string {
   const parts: string[] = ['<harmony placement="above">']
@@ -382,8 +435,9 @@ export function injectChordSymbolsIntoMusicXml(
   if (!partMatch || partMatch.index === undefined) return musicxml
 
   const partXml = partMatch[0]
-  const measureMeta: Array<{ divisions: number; onsets: MeasureOnsetMap; maxMeasureTicks: number }> = []
+  const measureMeta: Array<{ divisions: number; fifths: number; onsets: MeasureOnsetMap; maxMeasureTicks: number }> = []
   let scanDivisions = 24
+  let scanFifths = 0
   let scanIdx = 0
   partXml.replace(/<measure\b([^>]*)>([\s\S]*?)<\/measure>/g, (_full, _attrs: string, body: string) => {
     const divMatch = /<divisions>\s*(\d+)\s*<\/divisions>/.exec(body)
@@ -391,10 +445,16 @@ export function injectChordSymbolsIntoMusicXml(
       const parsedDiv = Number.parseInt(divMatch[1], 10)
       if (Number.isFinite(parsedDiv) && parsedDiv > 0) scanDivisions = parsedDiv
     }
+    const fifthsMatch = /<key\b[^>]*>[\s\S]*?<fifths>\s*(-?\d+)\s*<\/fifths>/i.exec(body)
+    if (fifthsMatch) {
+      const parsedFifths = Number.parseInt(fifthsMatch[1], 10)
+      if (Number.isFinite(parsedFifths)) scanFifths = parsedFifths
+    }
     const bar = bars[scanIdx]
     const maxMeasureTicks = bar ? Math.max(1, Math.round(bar.lengthBeats * scanDivisions)) : scanDivisions * 4
     measureMeta.push({
       divisions: scanDivisions,
+      fifths: scanFifths,
       onsets: extractMeasureNoteOnsets(body),
       maxMeasureTicks,
     })
@@ -462,7 +522,8 @@ export function injectChordSymbolsIntoMusicXml(
         chunks.push(`<forward><duration>${tick - cursor}</duration><staff>1</staff></forward>`)
         cursor = tick
       }
-      chunks.push(formatHarmonyXml(item.parsed))
+      const fifths = measureMeta[idx]?.fifths ?? 0
+      chunks.push(formatHarmonyXml(respellHarmonyForKey(item.parsed, fifths)))
     }
     if (cursor > 0) chunks.push(`<backup><duration>${cursor}</duration></backup>`)
     const block = chunks.join('\n        ')

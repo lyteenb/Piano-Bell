@@ -18,11 +18,20 @@ export interface PetrichorHudOptions {
   progress?: number
 }
 
+export interface LiveKeyHighlight {
+  /** MIDI pitches currently pressed by the user (MIDI keyboard / computer keyboard). */
+  pressed?: ReadonlySet<number>
+  /** MIDI pitches currently awaited in interactive Wait Mode. */
+  waiting?: ReadonlySet<number>
+}
+
 export interface RenderOptions {
   /** Live preview mode uses a bounded particle budget; export keeps full quality. */
   live?: boolean
   maxParticles?: number
   hud?: PetrichorHudOptions
+  /** Optional live keyboard overlay highlights for MIDI input & Wait Mode. */
+  liveHighlight?: LiveKeyHighlight
 }
 
 interface KeyGeometry {
@@ -477,7 +486,7 @@ export class TrifleRenderer {
     const progress = typeof options.hud?.progress === 'number' && Number.isFinite(options.hud.progress)
       ? Math.max(0, Math.min(1, options.hud.progress))
       : (song.duration > 0 ? Math.max(0, Math.min(1, time / song.duration)) : 0)
-    this.drawKeyboard(ctx, width, height, kb, keys, moving, time, settings, scale, progress)
+    this.drawKeyboard(ctx, width, height, kb, keys, moving, time, settings, scale, progress, options.liveHighlight)
     if (hud?.showTopHud) {
       ctx.save()
       ctx.globalAlpha = reveal
@@ -1279,6 +1288,7 @@ export class TrifleRenderer {
     kb: { x: number; y: number; w: number; h: number }, keys: KeyGeometry[],
     moving: MidiNoteEvent[], time: number,
     settings: VisualSettings, scale: number, progress: number,
+    liveHighlight?: LiveKeyHighlight,
   ): void {
     const lights = settings.keyboardLights
     const travel = new Map<number, number>()
@@ -1390,11 +1400,51 @@ export class TrifleRenderer {
         ctx.fillRect(x - radius, kb.y, radius * 2, radius)
       }
     }
+    const drawLiveOverlay = (key: KeyGeometry, kind: 'waiting' | 'pressed') => {
+      const x = this.keyX(key, kb)
+      const kw = Math.max(1, key.width * kb.w)
+      const kh = key.black ? kb.h * 0.615 : kb.h
+      const rad = Math.min(scale * 2.2, kw * 0.09)
+      ctx.save()
+      ctx.beginPath()
+      ctx.roundRect(x + 0.5, kb.y, Math.max(1, kw - 1), kh, [0, 0, rad, rad])
+      if (kind === 'waiting') {
+        const grad = ctx.createLinearGradient(0, kb.y, 0, kb.y + kh)
+        grad.addColorStop(0, 'rgba(255, 196, 77, 0.92)')
+        grad.addColorStop(0.55, 'rgba(245, 158, 11, 0.62)')
+        grad.addColorStop(1, 'rgba(217, 119, 6, 0.78)')
+        ctx.fillStyle = grad
+        ctx.fill()
+        ctx.strokeStyle = 'rgba(255, 244, 214, 0.92)'
+        ctx.lineWidth = Math.max(1, 1.5 * scale)
+        ctx.stroke()
+      } else {
+        const grad = ctx.createLinearGradient(0, kb.y, 0, kb.y + kh)
+        grad.addColorStop(0, 'rgba(110, 231, 183, 0.95)')
+        grad.addColorStop(0.55, 'rgba(16, 185, 129, 0.78)')
+        grad.addColorStop(1, 'rgba(5, 150, 105, 0.88)')
+        ctx.fillStyle = grad
+        ctx.fill()
+      }
+      ctx.restore()
+    }
     for (const black of [false, true]) {
       if (black && this.blackKeyCache) ctx.drawImage(this.blackKeyCache, kb.x, kb.y, kb.w, kb.h)
       for (const [pitch, note] of sounding) {
         const key = this.keyByPitch.get(pitch)
         if (key && key.black === black) drawMovingKey(key, note)
+      }
+      if (liveHighlight?.waiting?.size) {
+        for (const pitch of liveHighlight.waiting) {
+          const key = this.keyByPitch.get(pitch)
+          if (key && key.black === black) drawLiveOverlay(key, 'waiting')
+        }
+      }
+      if (liveHighlight?.pressed?.size) {
+        for (const pitch of liveHighlight.pressed) {
+          const key = this.keyByPitch.get(pitch)
+          if (key && key.black === black) drawLiveOverlay(key, 'pressed')
+        }
       }
     }
 

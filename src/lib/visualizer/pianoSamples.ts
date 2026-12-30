@@ -193,18 +193,24 @@ function truncateDecodedBuffer(ctx: OfflineAudioContext, decoded: AudioBuffer, s
 export class PianoSampleBank {
   private manifest: PianoSampleManifest | null = null
   private manifestPromise: Promise<PianoSampleManifest> | null = null
-  private decodeContext: OfflineAudioContext | null = null
-  private decodeSampleRate = PIANO_FAST_SAMPLE_RATE
+  private decodeContexts: Partial<Record<PianoQuality, OfflineAudioContext>> = {}
   private decodedQuality: PianoQuality = DEFAULT_PIANO_QUALITY
-  private decoded = new Map<string, AudioBuffer>()
-  private inFlight = new Map<string, Promise<PianoSampleLoadResult>>()
-  private activeKeys = new Set<string>()
+  private decodedByQuality: Record<PianoQuality, Map<string, AudioBuffer>> = {
+    fast: new Map(),
+    high: new Map(),
+  }
+  private inFlightByQuality: Record<PianoQuality, Map<string, Promise<PianoSampleLoadResult>>> = {
+    fast: new Map(),
+    high: new Map(),
+  }
+  private activeKeysByQuality: Record<PianoQuality, Set<string>> = {
+    fast: new Set(),
+    high: new Set(),
+  }
   private listeners = new Set<() => void>()
   private status: PianoSampleStatus = INITIAL_STATUS
   private generation = 0
-  private lastPlanSong: ParsedMidi | null = null
-  private lastPlanQuality: PianoQuality = DEFAULT_PIANO_QUALITY
-  private lastPlan: PianoSongPlan | null = null
+  private lastPlanByQuality: Partial<Record<PianoQuality, { song: ParsedMidi; plan: PianoSongPlan }>> = {}
   private preparePromise: Promise<PianoSampleStatus> | null = null
   private prepareSongRef: { song: ParsedMidi; quality: PianoQuality } | null = null
 
@@ -227,12 +233,13 @@ export class PianoSampleBank {
 
   private getDecodeContext(quality: PianoQuality = this.decodedQuality): OfflineAudioContext {
     if (typeof OfflineAudioContext === 'undefined') throw new Error('当前浏览器不支持离线音频处理')
-    const targetRate = quality === 'high' ? PIANO_HIGH_SAMPLE_RATE : PIANO_FAST_SAMPLE_RATE
-    if (!this.decodeContext || this.decodeSampleRate !== targetRate) {
-      this.decodeSampleRate = targetRate
-      this.decodeContext = new OfflineAudioContext(2, 1, targetRate)
+    let ctx = this.decodeContexts[quality]
+    if (!ctx) {
+      const targetRate = quality === 'high' ? PIANO_HIGH_SAMPLE_RATE : PIANO_FAST_SAMPLE_RATE
+      ctx = new OfflineAudioContext(2, 1, targetRate)
+      this.decodeContexts[quality] = ctx
     }
-    return this.decodeContext
+    return ctx
   }
 
   getAvailableLayers(): number[] | undefined {
@@ -262,17 +269,23 @@ export class PianoSampleBank {
   }
 
   private planForSong(song: ParsedMidi, manifest: PianoSampleManifest, quality: PianoQuality): PianoSongPlan {
-    if (this.lastPlanSong === song && this.lastPlanQuality === quality && this.lastPlan) return this.lastPlan
+    const cached = this.lastPlanByQuality[quality]
+    if (cached && cached.song === song) return cached.plan
     const plan = buildSongPlan(song, manifest, quality)
-    this.lastPlanSong = song
-    this.lastPlanQuality = quality
-    this.lastPlan = plan
+    this.lastPlanByQuality[quality] = { song, plan }
     return plan
   }
 
-  private pruneDecoded(): void {
-    for (const key of [...this.decoded.keys()]) {
-      if (!this.activeKeys.has(key)) this.decoded.delete(key)
+  private pruneDecoded(quality: PianoQuality): void {
+    const pool = this.decodedByQuality[quality]
+    const active = this.activeKeysByQuality[quality]
+    // Keep up to 420 decoded buffers per quality so switching songs/stages stays instant
+    if (pool.size <= 420) return
+    for (const key of [...pool.keys()]) {
+      if (!active.has(key)) {
+        pool.delete(key)
+        if (pool.size <= 360) break
+      }
     }
   }
 
@@ -285,31 +298,35 @@ export class PianoSampleBank {
   }
 
   private async loadSpecs(specs: PlannedSample[], generation: number, quality: PianoQuality): Promise<void> {
-    const pending = specs.filter((spec) => !this.decoded.has(spec.key))
+    const pool = this.decodedByQuality[quality]
+    const inFlight = this.inFlightByQuality[quality]
+    const pending = specs.filter((spec) => !pool.has(spec.key))
     let cursor = 0
     const worker = async (): Promise<void> => {
       while (cursor < pending.length) {
         const spec = pending[cursor]
         cursor += 1
         if (generation !== this.generation) return
-        if (this.decoded.has(spec.key)) continue
-        let promise = this.inFlight.get(spec.key)
+        if (pool.has(spec.key)) continue
+        let promise = inFlight.get(spec.key)
         if (!promise) {
           promise = this.loadOne(spec, quality)
-          this.inFlight.set(spec.key, promise)
+          inFlight.set(spec.key, promise)
         }
         try {
           const result = await promise
-          if (generation === this.generation && this.activeKeys.has(spec.key) && !this.decoded.has(spec.key)) {
-            this.decoded.set(spec.key, result.buffer)
+          if (!pool.has(spec.key)) {
+            pool.set(spec.key, result.buffer)
+          }
+          if (generation === this.generation) {
             this.updateStatus({
-              loaded: this.status.loaded + 1,
+              loaded: Math.min(this.status.total, this.status.loaded + 1),
               bytesLoaded: Math.min(this.status.bytesTotal, this.status.bytesLoaded + spec.bytes),
               cached: this.status.cached + (result.fromCache ? 1 : 0),
             })
           }
         } finally {
-          if (this.inFlight.get(spec.key) === promise) this.inFlight.delete(spec.key)
+          if (inFlight.get(spec.key) === promise) inFlight.delete(spec.key)
         }
       }
     }
@@ -319,27 +336,30 @@ export class PianoSampleBank {
 
   private async runPrepare(song: ParsedMidi, quality: PianoQuality): Promise<PianoSampleStatus> {
     const generation = ++this.generation
-    let previousKeys: Set<string> | null = null
     try {
       const manifest = await this.getManifest()
       if (generation !== this.generation) return this.status
       const plan = this.planForSong(song, manifest, quality)
-      if (this.decodedQuality !== plan.quality) {
-        this.decoded.clear()
-        this.inFlight.clear()
-        this.decodedQuality = plan.quality
-      }
-      const alreadyLoaded = plan.specs.filter((spec) => this.decoded.has(spec.key))
+      this.decodedQuality = plan.quality
+      const pool = this.decodedByQuality[plan.quality]
+      const alreadyLoaded = plan.specs.filter((spec) => pool.has(spec.key))
       const alreadyBytes = alreadyLoaded.reduce((sum, spec) => sum + spec.bytes, 0)
-      if (this.status.state === 'ready' && this.status.signature === plan.signature && alreadyLoaded.length === plan.specs.length) {
-        this.activeKeys = new Set(plan.keys)
-        this.pruneDecoded()
+      if (alreadyLoaded.length === plan.specs.length) {
+        this.activeKeysByQuality[plan.quality] = new Set(plan.keys)
+        this.updateStatus({
+          state: 'ready',
+          quality: plan.quality,
+          loaded: plan.specs.length,
+          total: plan.specs.length,
+          bytesLoaded: plan.totalBytes,
+          bytesTotal: plan.totalBytes,
+          cached: plan.specs.length,
+          signature: plan.signature,
+          error: null,
+        })
         return this.status
       }
-      // Keep the previously playable layer set decoded while the new one loads, so a live quality switch
-      // never drops the look-ahead voices already being scheduled by the active SampledPiano.
-      previousKeys = new Set(this.activeKeys)
-      this.activeKeys = new Set([...previousKeys, ...plan.keys])
+      this.activeKeysByQuality[plan.quality] = new Set([...this.activeKeysByQuality[plan.quality], ...plan.keys])
       this.updateStatus({
         state: 'loading',
         quality: plan.quality,
@@ -347,16 +367,16 @@ export class PianoSampleBank {
         total: plan.specs.length,
         bytesLoaded: alreadyBytes,
         bytesTotal: plan.totalBytes,
-        cached: 0,
+        cached: alreadyLoaded.length,
         signature: plan.signature,
         error: null,
       })
       await this.loadSpecs(plan.specs, generation, plan.quality)
       if (generation !== this.generation) return this.status
-      const missing = plan.specs.filter((spec) => !this.decoded.has(spec.key))
+      const missing = plan.specs.filter((spec) => !pool.has(spec.key))
       if (missing.length) throw new Error(`钢琴采样缺少 ${missing.length} 个必需文件`)
-      this.activeKeys = new Set(plan.keys)
-      this.pruneDecoded()
+      this.activeKeysByQuality[plan.quality] = new Set(plan.keys)
+      this.pruneDecoded(plan.quality)
       this.updateStatus({
         state: 'ready',
         quality: plan.quality,
@@ -364,17 +384,13 @@ export class PianoSampleBank {
         total: plan.specs.length,
         bytesLoaded: plan.totalBytes,
         bytesTotal: plan.totalBytes,
-        cached: 0,
+        cached: alreadyLoaded.length,
         signature: plan.signature,
         error: null,
       })
       return this.status
     } catch (error) {
       if (generation !== this.generation) return this.status
-      if (previousKeys) {
-        this.activeKeys = previousKeys
-        this.pruneDecoded()
-      }
       const message = error instanceof Error ? error.message : String(error)
       this.updateStatus({ state: 'error', error: message })
       return this.status
@@ -395,44 +411,63 @@ export class PianoSampleBank {
     return promise
   }
 
-  /** Drop decoded samples that the given project/quality no longer needs, without starting new downloads. */
+  /** Retain keys for the given project/quality without evicting the other quality pool. */
   retainSong(song: ParsedMidi, quality: PianoQuality = DEFAULT_PIANO_QUALITY): void {
     if (!this.manifest) return
     try {
       const plan = this.planForSong(song, this.manifest, quality)
-      this.activeKeys = new Set(plan.keys)
-      this.pruneDecoded()
+      this.activeKeysByQuality[quality] = new Set(plan.keys)
+      this.pruneDecoded(quality)
+      const pool = this.decodedByQuality[quality]
+      if (plan.keys.every((key) => pool.has(key))) {
+        this.decodedQuality = quality
+        if (this.status.state !== 'ready' || this.status.quality !== quality || this.status.signature !== plan.signature) {
+          this.updateStatus({
+            state: 'ready',
+            quality,
+            loaded: plan.specs.length,
+            total: plan.specs.length,
+            bytesLoaded: plan.totalBytes,
+            bytesTotal: plan.totalBytes,
+            cached: plan.specs.length,
+            signature: plan.signature,
+            error: null,
+          })
+        }
+      }
     } catch { /* invalid manifest/song: keep current cache until the next prepare */ }
   }
 
   isReadyFor(song: ParsedMidi, quality: PianoQuality = DEFAULT_PIANO_QUALITY): boolean {
-    if (this.status.state !== 'ready' || !this.manifest) return false
+    if (!this.manifest) return false
     try {
       const plan = this.planForSong(song, this.manifest, quality)
-      return plan.signature === this.status.signature && plan.keys.every((key) => this.decoded.has(key))
+      const pool = this.decodedByQuality[quality]
+      return plan.keys.every((key) => pool.has(key))
     } catch {
       return false
     }
   }
 
-  getSample(key: string): AudioBuffer | null {
-    return this.decoded.get(key) ?? null
+  getSample(key: string, quality: PianoQuality = this.decodedQuality): AudioBuffer | null {
+    return this.decodedByQuality[quality].get(key) ?? null
   }
 
   getSampleCount(): number {
-    return this.decoded.size
+    return this.decodedByQuality.fast.size + this.decodedByQuality.high.size
   }
 
   async clear(): Promise<void> {
     this.generation += 1
-    this.decoded.clear()
-    this.inFlight.clear()
-    this.activeKeys.clear()
+    this.decodedByQuality.fast.clear()
+    this.decodedByQuality.high.clear()
+    this.inFlightByQuality.fast.clear()
+    this.inFlightByQuality.high.clear()
+    this.activeKeysByQuality.fast.clear()
+    this.activeKeysByQuality.high.clear()
     this.manifest = null
     this.manifestPromise = null
-    this.lastPlanSong = null
-    this.lastPlanQuality = DEFAULT_PIANO_QUALITY
-    this.lastPlan = null
+    this.lastPlanByQuality = {}
     this.preparePromise = null
     this.prepareSongRef = null
     this.updateStatus({ ...INITIAL_STATUS, updatedAt: Date.now() })
