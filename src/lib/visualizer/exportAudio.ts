@@ -1,5 +1,5 @@
-import { encodeStereoWav16, wavHeader, encodeWavChunk } from './wavEncoder'
-import { getCachedPianoAudio, setCachedPianoAudio, AUDIO_BUDGET, pianoCacheGeneration } from './pianoAudioCache'
+import { encodeStereoWav16, wavHeader, encodeWavPcm16 } from './wavEncoder'
+import { getCachedPianoAudio, setCachedPianoAudio, sliceCachedPcm, AUDIO_BUDGET, pianoCacheGeneration } from './pianoAudioCache'
 export { encodeStereoWav16 }
 import {
   ALL_FORMATS, AudioBufferSource, BlobSource, EncodedAudioPacketSource, EncodedPacketSink,
@@ -54,20 +54,12 @@ export async function midiRenderer(
     return Object.assign(async (start: number, end: number) => {
       signal?.throwIfAborted()
       const rate = cachedFull.sampleRate
-      const first = Math.round(start * rate)
       const frames = Math.max(1, Math.round((end - start) * rate))
       const buffer = new AudioBuffer({ numberOfChannels: 2, length: frames, sampleRate: rate })
-      let pos = 0
-      for (const chunk of cachedFull.chunks) {
-        const lo = Math.max(0, first - pos)
-        const hi = Math.min(chunk.left.length, first + frames - pos)
-        if (hi > lo) {
-          const offset = pos + lo - first
-          buffer.getChannelData(0).set(chunk.left.subarray(lo, hi), offset)
-          buffer.getChannelData(1).set(chunk.right.subarray(lo, hi), offset)
-        }
-        pos += chunk.left.length
-        if (pos >= first + frames) break
+      const sliced = sliceCachedPcm(cachedFull, start, end)
+      if (sliced) {
+        buffer.getChannelData(0).set(sliced.left.subarray(0, frames))
+        buffer.getChannelData(1).set(sliced.right.subarray(0, frames))
       }
       return buffer
     }, { cached: true, sampled: true })
@@ -299,8 +291,9 @@ export async function exportPianoWav(
   const header = wavHeader(expected, SYNTH_RATE)
   const generation = pianoCacheGeneration()
   const renderChunk = await midiRenderer(song, quality, settings, signal, (msg) => options?.onProgress?.(0.08, msg))
-  const retain = isFullTrack && renderChunk.sampled && expected * 12 + 44 <= AUDIO_BUDGET
-  const chunks: Array<{ left: Float32Array; right: Float32Array }> = []
+  // Compact 16-bit stereo PCM uses 4 bytes/frame (3x smaller than float32+WAV), allowing 8 & 16 layers to coexist.
+  const retain = isFullTrack && renderChunk.sampled && expected * 4 + 44 <= AUDIO_BUDGET
+  const pcm16Chunks: Int16Array[] = []
   const parts: BlobPart[] = [header]
   const writer = await options?.fileHandle?.createWritable()
   try {
@@ -311,11 +304,11 @@ export async function exportPianoWav(
       const last = Math.min(expected, first + SYNTH_RATE * 10)
       const buf = await renderChunk(startSeconds + first / SYNTH_RATE, startSeconds + last / SYNTH_RATE)
       if (buf.length !== last - first) throw new Error('合成音频长度异常，请重试。')
-      const chunk = { left: buf.getChannelData(0), right: buf.getChannelData(1) }
-      const pcm = encodeWavChunk(chunk)
-      if (writer) await writer.write(pcm)
-      if (!writer || retain) parts.push(pcm)
-      if (retain) chunks.push(chunk)
+      const pcm16 = encodeWavPcm16({ left: buf.getChannelData(0), right: buf.getChannelData(1) })
+      const view = new Uint8Array(pcm16.buffer as ArrayBuffer, pcm16.byteOffset, pcm16.byteLength)
+      if (writer) await writer.write(view)
+      if (!writer || retain) parts.push(view)
+      if (retain) pcm16Chunks.push(pcm16)
       const progress = last / expected
       options?.onProgress?.(0.1 + progress * 0.88, '正在合成钢琴音频… ' + Math.round(progress * 100) + '%')
       await new Promise<void>(resolve => setTimeout(resolve, 0))
@@ -325,9 +318,9 @@ export async function exportPianoWav(
     const blob = options?.fileHandle ? await options.fileHandle.getFile() : new Blob(parts, { type: 'audio/wav' })
     const retained = retain && generation === pianoCacheGeneration()
     if (retained) {
-      // Keep an immutable Blob, never a File backed by a user-editable path.
+      // Keep an immutable Blob backed by the same compact pcm16 buffers (zero float32 duplication).
       const wavBlob = writer ? new Blob(parts, { type: 'audio/wav' }) : blob
-      setCachedPianoAudio(song, quality, { sampleRate: SYNTH_RATE, totalFrames: expected, chunks, wavBlob })
+      setCachedPianoAudio(song, quality, { sampleRate: SYNTH_RATE, totalFrames: expected, chunks: [], pcm16Chunks, wavBlob })
     }
     options?.onProgress?.(1, retained ? '钢琴音频已导出并缓存' : '钢琴音频已导出')
     return { blob, fromCache: false, retained, sampled: renderChunk.sampled }

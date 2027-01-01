@@ -280,7 +280,8 @@ export class PianoSampleBank {
     return plan
   }
 
-  // Both quality pools share a byte budget. Never evict voices required by the active plan.
+  // Both quality pools share a byte budget. Evict stale keys from previous songs first so
+  // switching 8-layer <-> 16-layer on the current piece never cross-evicts decoded samples.
   private pruneDecoded(quality: PianoQuality): void {
     const other = quality === 'fast' ? 'high' : 'fast'
     const size = (b: AudioBuffer) => b.length * b.numberOfChannels * 4
@@ -288,14 +289,24 @@ export class PianoSampleBank {
     for (const pool of Object.values(this.decodedByQuality)) {
       for (const buffer of pool.values()) used += size(buffer)
     }
+    if (used <= SAMPLE_BUDGET) return
+    // Pass 1: evict only stale buffers not needed by the current song in either quality pool
     for (const layer of [other, quality] as const) {
       const pool = this.decodedByQuality[layer]
+      const active = this.activeKeysByQuality[layer]
       for (const [key, buffer] of pool) {
         if (used <= SAMPLE_BUDGET) return
-        if (layer === quality && this.activeKeysByQuality[layer].has(key)) continue
+        if (active.has(key)) continue
         pool.delete(key)
         used -= size(buffer)
       }
+    }
+    // Pass 2: if still over budget on low-memory devices, trim the inactive quality pool
+    const otherPool = this.decodedByQuality[other]
+    for (const [key, buffer] of otherPool) {
+      if (used <= SAMPLE_BUDGET) return
+      otherPool.delete(key)
+      used -= size(buffer)
     }
   }
 

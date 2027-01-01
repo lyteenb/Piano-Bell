@@ -141,4 +141,15 @@ setCachedPianoAudio(mockSong, 'high', fake)
 assert.equal(hasCachedPianoAudio(mockSong, 'fast'), false)
 assert.equal(hasCachedPianoAudio(mockSong, 'high'), true)
 clearCachedPianoAudio()
+
+// 7. Compact pcm16Chunks cache slicing & 8/16 coexistence
+const pcm16 = new Int16Array([0, 0, 16384, -16384, 32767, -32768, 8192, -8192])
+setCachedPianoAudio(mockSong, 'fast', { totalFrames: 4, sampleRate: 48000, chunks: [], pcm16Chunks: [pcm16], wavBlob })
+setCachedPianoAudio(mockSong, 'high', { totalFrames: 4, sampleRate: 48000, chunks: [], pcm16Chunks: [pcm16], wavBlob })
+assert.equal(hasCachedPianoAudio(mockSong, 'fast'), true)
+assert.equal(hasCachedPianoAudio(mockSong, 'high'), true)
+const sliced16 = sliceCachedPcm(getCachedPianoAudio(mockSong, 'high'), 1 / 48000, 3 / 48000)
+assert.ok(sliced16 && Math.abs(sliced16.left[0] - 16384 / 32767) < 1e-4 && Math.abs(sliced16.right[1] + 1) < 1e-4)
+clearCachedPianoAudio()
+
 console.log('ALL OPTIMIZATION UNIT TESTS PASSED')

@@ -10,19 +10,27 @@ export interface CachedSynthesizedPiano {
   quality: PianoQuality
   sampleRate: number
   totalFrames: number
+  /** Legacy float32 chunks (kept optional for tests/compat). */
   chunks: PcmStereoChunk[]
+  /** Compact interleaved 16-bit stereo PCM chunks (4 bytes/frame, 3x smaller than float32+WAV). */
+  pcm16Chunks?: Int16Array[]
   wavBlob: Blob
   createdAt: number
 }
 
 const MAX_CACHED_SONGS = 4
 const memory = typeof navigator === 'undefined' ? undefined : (navigator as Navigator & { deviceMemory?: number }).deviceMemory
-export const AUDIO_BUDGET = (memory && memory >= 8 ? 192 : 64) * 1024 * 1024
-export const SAMPLE_BUDGET = AUDIO_BUDGET * 2
+// 4 bytes/frame compact PCM16: 256 MiB holds ~22 min of 48kHz stereo WAV (both 8-layer & 16-layer of two songs).
+export const AUDIO_BUDGET = (memory === undefined ? 192 : memory >= 8 ? 256 : 96) * 1024 * 1024
+// Decoded AudioBuffers: 16-layer (~800 MiB) + 8-layer (~200 MiB) must coexist on desktop without evicting each other.
+export const SAMPLE_BUDGET = (memory === undefined ? 1024 : memory >= 8 ? 1400 : 384) * 1024 * 1024
 let used = 0
 let generation = 0
 export function pianoCacheGeneration() { return generation }
 function bytes(entry: CachedSynthesizedPiano) {
+  if (entry.pcm16Chunks && entry.pcm16Chunks.length > 0 && entry.chunks.length === 0) {
+    return entry.pcm16Chunks.reduce((sum, c) => sum + c.byteLength, 44)
+  }
   return entry.chunks.reduce((sum, c) => sum + c.left.byteLength + c.right.byteLength, entry.wavBlob.size)
 }
 const cache = new Map<string, CachedSynthesizedPiano>()
@@ -84,7 +92,6 @@ export function getCachedPianoAudio(song: ParsedMidi, quality: PianoQuality): Ca
   const key = pianoAudioCacheKey(song, quality)
   const hit = cache.get(key)
   if (!hit) return null
-  // Refresh LRU order
   cache.delete(key)
   cache.set(key, hit)
   return hit
@@ -132,7 +139,7 @@ export function clearCachedPianoAudio(): void {
   notify()
 }
 
-/** Extract a time window [startSeconds, endSeconds] from cached PCM chunks into stereo Float32Arrays. */
+/** Extract a time window [startSeconds, endSeconds] from cached PCM (pcm16 or float32) into stereo Float32Arrays. */
 export function sliceCachedPcm(
   cached: CachedSynthesizedPiano,
   startSeconds: number,
@@ -145,6 +152,27 @@ export function sliceCachedPcm(
   const outLen = endFrame - startFrame
   const left = new Float32Array(outLen)
   const right = new Float32Array(outLen)
+  if (cached.pcm16Chunks && cached.pcm16Chunks.length > 0 && cached.chunks.length === 0) {
+    let chunkOffset = 0
+    for (const pcm of cached.pcm16Chunks) {
+      const chunkLen = pcm.length >> 1
+      const chunkEnd = chunkOffset + chunkLen
+      if (chunkEnd > startFrame && chunkOffset < endFrame) {
+        const srcStart = Math.max(0, startFrame - chunkOffset)
+        const srcEnd = Math.min(chunkLen, endFrame - chunkOffset)
+        const dstStart = Math.max(0, chunkOffset - startFrame)
+        for (let i = srcStart, d = dstStart; i < srcEnd; i++, d++) {
+          const l = pcm[i * 2]
+          const r = pcm[i * 2 + 1]
+          left[d] = l < 0 ? l / 32768 : l / 32767
+          right[d] = r < 0 ? r / 32768 : r / 32767
+        }
+      }
+      chunkOffset = chunkEnd
+      if (chunkOffset >= endFrame) break
+    }
+    return { left, right }
+  }
   let chunkOffset = 0
   for (const chunk of cached.chunks) {
     const chunkLen = Math.min(chunk.left.length, chunk.right.length)

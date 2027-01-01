@@ -37,7 +37,7 @@ export function wavHeader(totalFrames: number, sampleRate: number) {
   return header
 }
 
-export function encodeWavChunk(chunk: { left: Float32Array; right: Float32Array }) {
+export function encodeWavPcm16(chunk: { left: Float32Array; right: Float32Array }): Int16Array {
   const frames = Math.min(chunk.left.length, chunk.right.length)
   const pcm = new Int16Array(frames * 2)
   for (let i = 0; i < frames; i++) {
@@ -46,5 +46,10 @@ export function encodeWavChunk(chunk: { left: Float32Array; right: Float32Array 
     pcm[i * 2] = l < 0 ? Math.round(l * 32768) : Math.round(l * 32767)
     pcm[i * 2 + 1] = r < 0 ? Math.round(r * 32768) : Math.round(r * 32767)
   }
-  return new Blob([pcm.buffer])
+  return pcm
+}
+
+export function encodeWavChunk(chunk: { left: Float32Array; right: Float32Array }) {
+  const pcm = encodeWavPcm16(chunk)
+  return new Blob([pcm.buffer as ArrayBuffer])
 }
