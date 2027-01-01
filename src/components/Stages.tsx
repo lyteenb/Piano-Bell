@@ -1,7 +1,7 @@
 import bubblegum from '../assets/bubblegum.png'
 import { PlaybackTools, SeekBar, usePlaybackRate, usePreviewVolume } from './PlaybackRate'
 import { notifications } from '@mantine/notifications'
-import { lazy, Suspense, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import {
   ActionIcon, Alert, Badge, Button, Group, NumberInput, Paper, Popover, Progress,
   SegmentedControl, Slider, Stack, Switch, Text, ThemeIcon, Tooltip,
@@ -19,8 +19,7 @@ import { InfoTip } from './InfoTip'
 import { OfflineDinoGame } from './OfflineDinoGame'
 import { PianoSampleStatusLine } from './PianoSampleStatusLine'
 import type { ScorePageInfo, ScoreViewHandle } from './ScoreView'
-import { allowPrefetch, preloadAudioExporter, preloadPdfExporter, preloadScoreView } from '../lib/stagePreload'
-const ScoreView = lazy(() => preloadScoreView().then((m) => ({ default: m.ScoreView })))
+import { allowPrefetch, preloadAudioExporter, preloadPdfExporter, ScoreView, preloadProject } from '../lib/stagePreload'
 import { findPageForMeasure } from '../lib/scorePdfLayout'
 import { resolveScoreBars, scoreBeatToPerformanceTime } from '../lib/scoreSync'
 import { PlaybackEngine } from '../lib/visualizer/playback'
@@ -135,7 +134,8 @@ export function InputStage({ canInfer, transkunReady, duetReady, onModels, dragg
               <div className="project-list">
                 {visibleProjects.map((p) => (
                   <div className="project-row" key={p.id}>
-                    <button className="project-open" onClick={() => onOpenProject(p)}>
+                    <button className="project-open" onMouseEnter={() => preloadProject(p)}
+                      onFocus={() => preloadProject(p)} onPointerDown={() => preloadProject(p)} onClick={() => onOpenProject(p)}>
                       <ThemeIcon variant="light" color={p.sourceKind === 'midi' ? 'brass' : 'teal'} radius="lg"><IconFileMusic size={18} /></ThemeIcon>
                       <span className="project-meta"><strong>{p.name}</strong><small>{p.sourceKind.toUpperCase()} · {formatDuration(p.duration)} · {new Date(p.updatedAt).toLocaleString('zh-CN')}</small></span>
                       <Badge variant="dot" color={p.hasDuet ? 'teal' : 'gray'}>{p.hasDuet ? '乐谱已生成' : '仅演奏'}</Badge>
@@ -803,8 +803,7 @@ export function ScoreStage({ chordsPending, canSplitHandSolo = false, duet, duet
           </div>
 
           <div className="score-paper-frame">
-            <Suspense fallback={<div className="stage-loading">正在加载乐谱排版引擎…</div>}>
-            <ScoreView
+            {chordsPending ? <div className="stage-loading">正在分析和弦…</div> : <ScoreView fallback={<div className="stage-loading">正在加载乐谱排版引擎…</div>}
               ref={scoreRef}
               mode="page"
               musicxml={duet.musicxml}
@@ -818,8 +817,7 @@ export function ScoreStage({ chordsPending, canSplitHandSolo = false, duet, duet
               onAutoPageChange={setPage}
               onSeekTime={seek}
               onActiveMeasureChange={setActiveMeasure}
-            />
-            </Suspense>
+            />}
           </div>
 
           {pageInfo.totalPages > 1 && (

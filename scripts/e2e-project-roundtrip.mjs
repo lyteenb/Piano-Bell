@@ -74,6 +74,12 @@ try {
   await expect(recent).toHaveCount(2)
   // Old project without key signatures and a long synthetic score of repeated notes.
   manifest.project.performanceMidi.notes[0].pitch = 60
+  const perf = manifest.project.performanceMidi
+  perf.notes = Array.from({ length: 48 }, (_, i) => ({
+    ...perf.notes[0], id: String(i), pitch: [48, 60, 64, 67][i % 4],
+    start: Math.floor(i / 4) * 2, end: Math.floor(i / 4) * 2 + 1.8,
+  }))
+  perf.duration = 24
   delete manifest.project.performanceMidi.keySignatures
   manifest.project.skipDuet = false
   manifest.project.duet = {
@@ -85,15 +91,62 @@ try {
     (i ? '' : '<attributes><divisions>1</divisions><time><beats>4</beats><beat-type>4</beat-type></time><clef><sign>G</sign><line>2</line></clef></attributes>') +
     '<note><pitch><step>C</step><octave>4</octave></pitch><duration>4</duration><type>whole</type></note></measure>').join('')
   const xml = '<score-partwise version="3.1"><part-list><score-part id="P1"><part-name>Piano</part-name></score-part></part-list><part id="P1">' + measures + '</part></score-partwise>'
+  // Observe an actual frame, not just the presence of partial DOM during rendering.
+  await page.evaluate(() => {
+    window.previewCounts = []
+    const frame = () => {
+      const track = document.querySelector('.score-view-page .score-strip-track')
+      if (track?.dataset.ready === 'true') return
+      if (track?.dataset.progressive && track.getBoundingClientRect().height > 0 &&
+          Number(getComputedStyle(track).opacity) > 0) {
+        window.previewCounts.push(track.querySelectorAll('.vf-measure').length)
+      }
+      requestAnimationFrame(frame)
+    }
+    requestAnimationFrame(frame)
+  })
   await upload(zipSync({ ...files, 'manifest.json': strToU8(JSON.stringify(manifest)), 'score.musicxml': strToU8(xml) }))
   await expect(page.locator('.score-view-page .vf-measure').first()).toBeVisible({ timeout: 20000 })
   const groups = page.locator('.score-view-page .vf-measure')
+  await expect(page.locator('.score-view-page [data-ready=true] svg').first()).toBeVisible({ timeout: 20000 })
+  const partial = await page.evaluate(() => window.previewCounts)
+  expect(partial.some(n => n > 0 && n < 1200)).toBe(true)
+  await expect(groups).toHaveCount(1200)
   await expect(page.locator('.score-page-indicator')).toContainText('第 1 /')
   console.log('Grouped measures', await groups.count(), await page.locator('.score-page-indicator').innerText())
   await expect(groups.last()).toBeHidden()
   await page.locator('.score-pager-row button.score-page-pill').last().click()
   await expect(groups.last()).toBeVisible()
   await expect(groups.first()).toBeHidden()
+  const original = await page.locator('.score-view-page svg').first().elementHandle()
+  await tabs.nth(2).click()
+  await expect(page.locator('.review-grid')).toBeVisible()
+  await tabs.nth(3).click()
+  await expect(groups.first()).toBeVisible()
+  await expect(groups.last()).toBeHidden()
+  expect(await original.evaluate(svg => svg === document.querySelector('.score-view-page svg'))).toBe(true)
+  // A cached chord analysis can replace the SVG without a visible loading state.
+  const score = page.locator('.score-view-page')
+  const initialHeight = await score.evaluate(el => el.clientHeight)
+  const chordToggle = page.getByRole('switch', { name: /在乐谱中显示和弦标记/ })
+  for (const enabled of [true, false, true, false]) {
+    const before = await score.locator('svg').first().elementHandle()
+    await chordToggle.click()
+    await page.waitForFunction(old => !old.isConnected, before)
+    await before.dispose()
+    await expect(score.locator('[data-ready=true] svg').first()).toBeVisible({ timeout: 20000 })
+    await expect(score.locator('.osmd-chord-symbol').first())[enabled ? 'toBeVisible' : 'toBeHidden']()
+    await expect(groups.first()).toBeVisible()
+    await expect(groups.last()).toBeHidden()
+    if (!enabled) expect(await score.evaluate(el => el.clientHeight)).toBe(initialHeight)
+  }
+  const numbered = await score.locator('svg').first().elementHandle()
+  await page.getByRole('switch', { name: '显示小节号' }).click()
+  await page.waitForFunction(old => !old.isConnected, numbered)
+  await expect(page.locator('.score-view-page [data-ready=true] svg').first()).toBeVisible({ timeout: 20000 })
+  await expect(groups.last()).toBeHidden()
+  await numbered.dispose()
+  await original.dispose()
   expect(errors).toEqual([])
   console.log('Invalid MIDI, damaged project, ZIP round trip, reopen and aborted save passed')
 } finally {

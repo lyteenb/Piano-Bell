@@ -337,7 +337,7 @@ export interface SyncMap {
   engraved?: boolean
 }
 
-export type ProjectSummary = Pick<ProjectRecord, 'id' | 'name' | 'createdAt' | 'updatedAt' | 'sourceKind' | 'duration'> & { hasDuet: boolean }
+export type ProjectSummary = Pick<ProjectRecord, 'id' | 'name' | 'createdAt' | 'updatedAt' | 'sourceKind' | 'duration'> & { hasDuet: boolean; stage?: AppMode }
 
 export interface ProjectRecord {
   id: string

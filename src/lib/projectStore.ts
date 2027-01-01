@@ -6,8 +6,8 @@ import type { CleanedResult, DuetArtifacts, MidiNoteEvent, ParsedMidi, ProjectRe
 const DB_NAME = 'piano-bell-local'
 const DB_VERSION = 2
 
-function summarize({ id, name, createdAt, updatedAt, sourceKind, duration, duet }: ProjectRecord): ProjectSummary {
-  return { id, name, createdAt, updatedAt, sourceKind, duration, hasDuet: !!duet }
+function summarize({ id, name, createdAt, updatedAt, sourceKind, duration, duet, stage }: ProjectRecord): ProjectSummary {
+  return { id, name, createdAt, updatedAt, sourceKind, duration, stage, hasDuet: !!duet }
 }
 
 let dbPromise: Promise<IDBDatabase> | null = null
@@ -101,7 +101,7 @@ export async function savePreferences(id: string, preferences: Pick<ProjectRecor
     const current = store.get(id)
     current.onsuccess = () => {
       if (!current.result) { transaction.abort(); return }
-      store.put({ ...current.result, updatedAt: Date.now(), preferences })
+      store.put({ ...current.result, stage: preferences.stage, updatedAt: Date.now(), preferences })
     }
   })
 }

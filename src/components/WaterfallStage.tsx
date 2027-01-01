@@ -2,7 +2,7 @@ import { useMediaQuery } from '@mantine/hooks'
 import { VideoFollower } from '../lib/visualizer/videoTimeline'
 import { PlaybackTools, SeekBar, usePlaybackRate, usePreviewVolume } from './PlaybackRate'
 import { LiquidGlassBar } from './LiquidGlassBar'
-import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   ActionIcon, Badge, Button, ColorInput, Group, NumberInput, Progress, SegmentedControl,
   RangeSlider, Select, Slider, Stack, Switch, Text, TextInput, Tooltip,
@@ -29,8 +29,7 @@ import { encoderSupport, videoCapability, type VideoOptions, exportFrameCount, e
 import { LOSSLESS_KBPS } from '../lib/visualizer/exportAudio'
 import { PianoSampleStatusLine } from './PianoSampleStatusLine'
 import type { ScoreViewHandle } from './ScoreView'
-import { preloadScoreView } from '../lib/stagePreload'
-const ScoreView = lazy(() => preloadScoreView().then((m) => ({ default: m.ScoreView })))
+import { ScoreView } from '../lib/stagePreload'
 
 // Keep local selections across stage changes without persisting blob URLs.
 const PITCH_NAMES = ['C', 'C#', 'D', 'Eb', 'E', 'F', 'F#', 'G', 'Ab', 'A', 'Bb', 'B']
@@ -234,6 +233,7 @@ export function WaterfallStage({
   const [scrubbing, setScrubbing] = useState(false)
   const [inspector, setInspector] = useState<'settings' | 'export' | null>(null)
   const [inspectorTab, setInspectorTab] = useState<'visual' | 'score' | 'audio' | 'practice'>('visual')
+  const [settingsVisited, setSettingsVisited] = useState(false)
   const inspectorOpen = inspector !== null
   const settingsOpen = inspector === 'settings'
   const exportOpen = inspector === 'export'
@@ -1036,8 +1036,7 @@ export function WaterfallStage({
                 ['--score-cursor-color' as any]: cssColor(settings.score.cursorColor),
               }}
             >
-              <Suspense fallback={null}>
-                <ScoreView
+              <ScoreView fallback={null}
                   ref={scoreRef}
                   mode="strip"
                   musicxml={musicxml}
@@ -1045,7 +1044,6 @@ export function WaterfallStage({
                   scoreSettings={settings.score}
                   measureOffset={settings.scoreMeasureOffset}
                 />
-              </Suspense>
             </div>
           )}
           {hiddenUi && (
@@ -1074,7 +1072,7 @@ export function WaterfallStage({
                     leftSection={<IconAdjustmentsHorizontal size={15} />}
                     aria-label={settingsOpen ? '关闭画面设置' : '打开画面设置'}
                     aria-pressed={settingsOpen}
-                    onClick={() => setInspector(settingsOpen ? null : 'settings')}
+                    onClick={() => { setSettingsVisited(true); setInspector(settingsOpen ? null : 'settings') }}
                   >
                     <span className="stage-btn-label">画面设置</span>
                   </Button>
@@ -1182,7 +1180,7 @@ export function WaterfallStage({
                   </div>
                 )}
               </div>
-              <div className="inspector-scroll-body" hidden={exportOpen}>
+              {settingsVisited && <div className="inspector-scroll-body" hidden={exportOpen}>
                 {inspectorTab === 'visual' && (
                   <Stack gap="sm">
                     <div className="inspector-card">
@@ -1440,7 +1438,7 @@ export function WaterfallStage({
                     </div>
                   </Stack>
                 )}
-              </div>
+              </div>}
               {exportOpen && (
                 <div className="inspector-scroll-body export-panel">
                   {!exporting && resetButton('export', '视频导出')}

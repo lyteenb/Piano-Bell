@@ -1,40 +1,46 @@
-import type { AppMode } from './types'
+import { createElement, useEffect, useState, type ReactNode, type ComponentType } from 'react'
+import type { AppMode, ProjectSummary } from './types'
 
-let reviewPromise: Promise<typeof import('../components/ReviewStage')> | null = null
-let waterfallPromise: Promise<typeof import('../components/WaterfallStage')> | null = null
-let scoreViewPromise: Promise<typeof import('../components/ScoreView')> | null = null
+// Share the component itself across prefetch and render. A resolved import must
+// not suspend again on first mount, even when two stages use the score viewer.
+function stage<Props extends object>(load: () => Promise<ComponentType<Props>>) {
+  let ready: ComponentType<Props> | undefined
+  let pending: Promise<ComponentType<Props>> | undefined
+  function preload() {
+    return pending ??= load().then(component => {
+      ready = component
+      return component
+    }, error => {
+      pending = undefined
+      throw error
+    })
+  }
+  function Stage({ fallback, ...props }: Props & { fallback?: ReactNode }) {
+    const [loaded, setLoaded] = useState(!!ready)
+    const [failed, setFailed] = useState(false)
+    useEffect(() => {
+      if (loaded || failed) return
+      let active = true
+      preload().then(() => { if (active) setLoaded(true) }, () => { if (active) setFailed(true) })
+      return () => { active = false }
+    }, [loaded, failed])
+    if (failed) return createElement('button', {
+      type: 'button', onClick: () => setFailed(false),
+    }, '加载失败，点击重试')
+    return ready ? createElement(ready, props as Props) : fallback ?? null
+  }
+  return { Stage, preload }
+}
+
+export const { Stage: ReviewStage, preload: preloadReviewStage } =
+  stage(() => import('../components/ReviewStage').then(m => m.ReviewStage))
+export const { Stage: WaterfallStage, preload: preloadWaterfallStage } =
+  stage(() => import('../components/WaterfallStage').then(m => m.WaterfallStage))
+export const { Stage: ScoreView, preload: preloadScoreView } =
+  stage(() => import('../components/ScoreView').then(m => m.ScoreView))
+
 let pdfPromise: Promise<typeof import('./scorePdf')> | null = null
 let audioExportPromise: Promise<typeof import('./visualizer/exportAudio')> | null = null
-
-export function preloadReviewStage() {
-  if (!reviewPromise) {
-    reviewPromise = import('../components/ReviewStage').catch((err) => {
-      reviewPromise = null
-      throw err
-    })
-  }
-  return reviewPromise
-}
-
-export function preloadWaterfallStage() {
-  if (!waterfallPromise) {
-    waterfallPromise = import('../components/WaterfallStage').catch((err) => {
-      waterfallPromise = null
-      throw err
-    })
-  }
-  return waterfallPromise
-}
-
-export function preloadScoreView() {
-  if (!scoreViewPromise) {
-    scoreViewPromise = import('../components/ScoreView').catch((err) => {
-      scoreViewPromise = null
-      throw err
-    })
-  }
-  return scoreViewPromise
-}
 
 export function preloadPdfExporter() {
   if (!pdfPromise) {
@@ -72,4 +78,12 @@ export function preloadModeChunk(mode: AppMode, withScore = false): void {
 export function preloadForFile(): void {
   preloadModeChunk('review')
   preloadModeChunk('perform')
+}
+
+export function preloadProject(project: ProjectSummary) {
+  // Older summaries lack stage information. Wait for the full record in that case.
+  if (!project.stage) return
+  const target = project.stage === 'perform' ? 'perform'
+    : project.hasDuet || project.stage === 'score' ? 'score' : 'review'
+  preloadModeChunk(target, project.hasDuet)
 }

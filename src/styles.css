@@ -1223,12 +1223,15 @@ body:has(.mode-perform) .mantine-Notifications-root[data-position="bottom-left"]
 }
 
 /* Opacity leaves the score and canvas measurements unchanged. */
-.score-strip-track[data-ready="false"] { opacity: 0; }
+.score-strip-track[data-ready="false"]:not([data-progressive]) { opacity: 0; }
+.score-strip-track[data-progressive][data-ready="false"] { max-height: 75vh; overflow: hidden; cursor: progress; }
+.score-strip-track[data-progressive][data-ready="false"] .score-osmd-host > div { width: 100% !important; height: auto !important; }
+.score-preview-status { display: flex; gap: 8px; align-items: center; justify-content: center; position: absolute; bottom: 0; z-index: 8; width: 100%; padding: 6px; color: var(--ink-2); font-size: 12px; background: var(--surface); pointer-events: none; }
 @media (prefers-reduced-motion: no-preference) {
   @keyframes content-reveal { from { opacity: 0; } to { opacity: 1; } }
-  .lazy-reveal, .score-strip-track[data-ready="true"] {
-    animation: content-reveal 220ms ease-out;
-  }
+  @keyframes stage-reveal { from { opacity: .68; } to { opacity: 1; } }
+  .lazy-reveal { animation: stage-reveal 130ms cubic-bezier(.16, 1, .3, 1); }
+  .score-strip-track[data-ready="true"]:not([data-progressive]) { animation: content-reveal 150ms ease-out; }
   .pmc-side-panel, .pmc-repair-box { animation: content-reveal 160ms ease-out; }
   .stage-loading, .score-loading-overlay { animation: content-reveal 150ms ease-out 80ms backwards; }
 }

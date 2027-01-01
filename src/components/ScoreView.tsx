@@ -1,5 +1,5 @@
 import { Loader } from '@mantine/core'
-import { forwardRef, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react'
+import { forwardRef, useEffect, useLayoutEffect, useImperativeHandle, useMemo, useRef, useState } from 'react'
 import { OpenSheetMusicDisplay } from 'opensheetmusicdisplay'
 import type { EngravedBar, SyncMap } from '../lib/types'
 import { measureIndexAtBeat, performanceTimeToScoreBeat, resolveScoreBars, scoreBeatToPerformanceTime } from '../lib/scoreSync'
@@ -92,13 +92,14 @@ function liftWordExpressions(svg: SVGSVGElement | null, zoom: number): void {
     if (Number.isFinite(y)) el.setAttribute('y', (y + dy).toFixed(2))
   }
 
+  if (!words.length) return
+  for (const node of words) shiftY(node, -lift)
+  const chordBoxes = chords.map(safeBox)
   for (const node of words) {
-    shiftY(node, -lift)
     const wb = safeBox(node)
     if (!wb) continue
     // If word expression (e.g. Swing) overlaps a beat-1 chord symbol, lift the word cleanly above the chord
-    for (const ch of chords) {
-      const cb = safeBox(ch)
+    for (const cb of chordBoxes) {
       if (!cb) continue
       const xOverlap = wb.x < cb.x + cb.width + 4 && wb.x + wb.width > cb.x - 4
       const yOverlap = wb.y < cb.y + cb.height + 2 && wb.y + wb.height > cb.y - 2
@@ -192,6 +193,20 @@ function cropAndFitStripSvg(host: HTMLElement): void {
   svg.style.display = 'block'
 }
 
+type PageLayout = { vbX: number; svgW: number; svgH: number; slices: PlannedSlice[]; groups: ReturnType<typeof pageMeasures> }
+
+// Keep at most one detached page score. The project owns the weak key, so
+// unloading the project also releases the DOM, its page groups and its timeline.
+type SavedPage = {
+  xml: string
+  zoom: number
+  numbers: boolean
+  nodes: DocumentFragment
+  layout: PageLayout
+  timeline: ScoreTimelineIndex
+}
+let savedPage = new WeakMap<SyncMap, SavedPage>()
+
 export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function ScoreView(
   {
     musicxml,
@@ -225,12 +240,13 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
   const cursorRef = useRef<HTMLDivElement>(null)
   const osmdRef = useRef<OpenSheetMusicDisplay | null>(null)
   const timelineRef = useRef<ScoreTimelineIndex | null>(null)
-  const pageLayoutRef = useRef<{ vbX: number; svgW: number; svgH: number; slices: PlannedSlice[]; groups: ReturnType<typeof pageMeasures> } | null>(null)
+  const pageLayoutRef = useRef<PageLayout | null>(null)
   const activeSliceRef = useRef<{ y0: number; y1: number }>({ y0: 0, y1: 0 })
   const lastTimeRef = useRef(0)
   const lastReportedMeasureRef = useRef(-1)
   const resizeTimerRef = useRef<number | null>(null)
 
+  const [preview, setPreview] = useState(false)
   const [ready, setReady] = useState(false)
   const [error, setError] = useState('')
 
@@ -449,16 +465,63 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
     timelineRef.current = null
     pageLayoutRef.current = null
     activeSliceRef.current = { y0: 0, y1: 0 }
+    setPreview(false)
     setReady(false)
     setError('')
     if (!musicxml) return
 
+    const isStrip = effectiveMode === 'strip'
+    const firstLayout = !sync || !savedPage.has(sync)
+    const key = !isStrip ? sync : undefined
+    const previous = key && savedPage.get(key)
+    if (!isStrip) savedPage = new WeakMap()
+    let frame = 0
+    let resume: (() => void) | undefined
+    const yieldForPaint = () => new Promise<void>(resolve => {
+      resume = resolve
+      frame = requestAnimationFrame(() => {
+        frame = requestAnimationFrame(() => resolve())
+      })
+    })
+    const cleanup = () => {
+      disposed = true
+      cancelAnimationFrame(frame)
+      resume?.()
+      if (resizeTimerRef.current !== null) {
+        window.clearTimeout(resizeTimerRef.current)
+        resizeTimerRef.current = null
+      }
+      const layout = pageLayoutRef.current
+      const timeline = timelineRef.current
+      // Limit retained DOM on very large scores. Do not retain the OSMD instance.
+      if (key && layout && timeline && host.childElementCount &&
+          host.getElementsByTagName('*').length <= 50000) {
+        const nodes = document.createDocumentFragment()
+        nodes.append(...Array.from(host.childNodes))
+        savedPage.set(key, { xml: musicxml, zoom: layoutZoom, numbers: showMeasureNumbers, nodes, layout, timeline })
+      }
+      host.style.width = ''
+      osmdRef.current = null
+      timelineRef.current = null
+      pageLayoutRef.current = null
+      host.replaceChildren()
+    }
+    if (previous && previous.xml === musicxml && previous.zoom === layoutZoom &&
+        previous.numbers === showMeasureNumbers) {
+      host.appendChild(previous.nodes)
+      timelineRef.current = previous.timeline
+      pageLayoutRef.current = previous.layout
+      applyPageSlice(refs.current.safePage)
+      setReady(true)
+      return cleanup
+    }
+
     try {
-      const isStrip = effectiveMode === 'strip'
       const mainHex = isStrip ? `#${(scoreSettings?.mainColor ?? 'ffffffff').replace('#', '').slice(0, 6)}` : '#111820'
       const osmd = new OpenSheetMusicDisplay(host, {
         backend: 'svg',
         autoResize: false,
+        disableCursor: true,
         drawTitle: !isStrip,
         drawSubtitle: false,
         drawComposer: false,
@@ -507,14 +570,32 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
       }
       osmdRef.current = osmd
 
-      osmd.load(musicxml).then(() => {
+      osmd.load(musicxml).then(async () => {
         if (disposed) return
         if (!isStrip) {
-          host.style.width = `${PDF_RENDER_WIDTH_PX}px`
-          try {
-            osmd.render()
-          } finally {
-            host.style.width = ''
+          // Give the opening systems one paint before finishing the layout.
+          // Always measure at the same width as the PDF, including after yielding.
+          const renderAtPageWidth = <T,>(draw: () => T) => {
+            host.style.width = `${PDF_RENDER_WIDTH_PX}px`
+            try { return draw() } finally { host.style.width = '' }
+          }
+          if (refs.current.safePage === 1 && refs.current.bars.length >= 96 && !document.hidden && firstLayout) {
+            try {
+              const batch = renderAtPageWidth(() => osmd.renderNext({ measures: 24 }))
+              if (!batch.done && batch.renderedMeasures > 0) {
+                setPreview(true)
+                await yieldForPaint()
+                if (disposed) return
+                renderAtPageWidth(() => osmd.renderRemaining())
+              } else if (!batch.renderedMeasures) {
+                renderAtPageWidth(() => osmd.render())
+              }
+            } catch {
+              if (disposed) return
+              renderAtPageWidth(() => osmd.render())
+            }
+          } else {
+            renderAtPageWidth(() => osmd.render())
           }
           const svgEl = host.querySelector('svg') as SVGSVGElement | null
           if (svgEl) {
@@ -532,6 +613,8 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
             const systems = extractSystemBounds(osmd, svgEl, svgW, svgH)
             const slices = planVerticalSlices(svgW, svgH, systems)
             pageLayoutRef.current = { vbX, svgW, svgH, slices, groups: pageMeasures(svgEl, slices) }
+            // A fast re-layout can batch ready=false and ready=true into one React commit.
+            // Clip the new SVG now, even when neither the page nor readiness changed.
             applyPageSlice(refs.current.safePage)
           }
           setReady(true)
@@ -551,25 +634,13 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
       setError(err instanceof Error ? err.message : String(err))
     }
 
-    return () => {
-      disposed = true
-      if (resizeTimerRef.current !== null) {
-        window.clearTimeout(resizeTimerRef.current)
-        resizeTimerRef.current = null
-      }
-      host.style.width = ''
-      osmdRef.current = null
-      timelineRef.current = null
-      pageLayoutRef.current = null
-      host.innerHTML = ''
-    }
-  }, [musicxml, effectiveMode, showMeasureNumbers, layoutZoom])
+    return cleanup
+  }, [musicxml, effectiveMode, showMeasureNumbers, layoutZoom, sync?.bars])
 
   // Switch page slice instantaneously without reloading MusicXML or re-rendering OSMD
-  useEffect(() => {
-    if (!ready || effectiveMode !== 'page') return
-    applyPageSlice(safePage)
-  }, [ready, effectiveMode, safePage])
+  useLayoutEffect(() => {
+    if (effectiveMode === 'page') applyPageSlice(safePage)
+  }, [effectiveMode, safePage])
 
   // Re-apply strip color without reloading MusicXML
   useEffect(() => {
@@ -584,7 +655,7 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
   }, [ready, scoreSettings?.cursorColor, scoreSettings?.cursorBrightness, measureOffset])
 
   const handleClick = (event: React.MouseEvent<HTMLDivElement>) => {
-    if (!onSeekTime || effectiveMode !== 'page') return
+    if (!ready || !onSeekTime || effectiveMode !== 'page') return
     const timeline = timelineRef.current
     const scaleInfo = getScaleInfo()
     if (!timeline || !scaleInfo) return
@@ -603,9 +674,9 @@ export const ScoreView = forwardRef<ScoreViewHandle, ScoreViewProps>(function Sc
       onClick={handleClick}
     >
       {!musicxml && <div className="score-empty">完成 DuET 规范化后，这里会显示可读乐谱。</div>}
-      {musicxml && !ready && !error && <div className="score-loading-overlay" role="status"><Loader size="sm" color="felt" /><span>正在排版乐谱…</span></div>}
+      {musicxml && !ready && !error && <div className={preview ? 'score-preview-status' : 'score-loading-overlay'} role="status"><Loader size="sm" color="felt" /><span>{preview ? '正在排版其余小节…' : '正在排版乐谱…'}</span></div>}
       {error && <div className="score-error">乐谱渲染失败：{error}</div>}
-      <div ref={trackRef} className="score-strip-track" data-ready={ready && !error}>
+      <div ref={trackRef} className="score-strip-track" data-ready={ready && !error} data-progressive={preview && !error ? true : undefined}>
         <div ref={hostRef} className="score-osmd-host" aria-label="MusicXML 乐谱" />
         <div ref={cursorRef} className="score-playhead-cursor" aria-hidden="true" />
       </div>

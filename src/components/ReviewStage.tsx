@@ -226,6 +226,7 @@ export function ReviewStage({
   onReengrave: () => void
   onOpenScore: () => void
 }) {
+  const [advancedVisited, setAdvancedVisited] = useState(false)
   const [advancedTab, setAdvancedTab] = useState<'split' | 'trim_gliss'>(
     !skipDuet && cleanup.useDuetMidi ? 'trim_gliss' : 'split',
   )
@@ -1235,13 +1236,13 @@ export function ReviewStage({
 
               {/* Single Clean Collapsible Advanced Parameters Drawer */}
               {showAdvancedParams && (
-                <details className="review-fold">
+                <details className="review-fold" onToggle={e => { if (e.currentTarget.open) setAdvancedVisited(true) }}>
                   <summary>
                     <IconChevronDown size={16} />
                     <span>高级阈值与算法参数</span>
                     <small>手指跨度、连续性、延音与滑音细调</small>
                   </summary>
-                  <div className="pmc-advanced-shell">
+                  {advancedVisited && <div className="pmc-advanced-shell">
                     <div className="algorithm-panel-head">
                       <SegmentedControl
                         size="xs"
@@ -1395,7 +1396,7 @@ export function ReviewStage({
                         </div>
                       </div>
                     )}
-                  </div>
+                  </div>}
                 </details>
               )}
             </Paper>
